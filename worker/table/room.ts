@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import wasm from "../../engine-wasm/target/wasm32-unknown-unknown/release/chinitsu_engine_wasm.wasm";
 import { createRoundEngine } from "../../engine-wasm/src/bridge.ts";
 import { confirmSeat, currentSeat, releaseSeat, type Reservation } from "../accounts/seats.ts";
+import type { RecoveryReservation } from "../accounts/recovery.ts";
 import { releaseInvalid } from "../accounts/invalid.ts";
 import { finishMatch } from "../accounts/finished.ts";
 import { createClock, type Seat } from "./deadlines.ts";
@@ -21,7 +22,7 @@ type Command = {
   nickname: string;
   revision: number;
 };
-type Recovery = Pick<Reservation, "playerId" | "roomId" | "reservationId">;
+
 type Access = Omit<Attachment, "generation" | "count" | "windowAt"> & { previous: number | null };
 
 function blocked(status = 409) {
@@ -35,7 +36,7 @@ function send(ws: WebSocket, message: unknown) {
     ws.close(1011, "resync");
   }
 }
-function attachment(ws: WebSocket): Attachment {
+function attachment(ws: WebSocket): Attachment & { lobbyRevision?: number } {
   return ws.deserializeAttachment();
 }
 function replace(ws: WebSocket) {
@@ -66,6 +67,7 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     if (!isCurrent(link, room.lobby.members[seat], current, Date.now())) return replace(ws);
     if (!hand) {
       send(ws, { type: "lobby", generation, room: lobbyView(room.lobby, playerId, reservationId) });
+      ws.serializeAttachment({ ...link, lobbyRevision: room.lobby.revision });
       return;
     }
     if (notice) {
@@ -80,7 +82,10 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     send(ws, { type: "snapshot", generation, snapshot: this.flow.view(hand, seat) });
   }
 
-  private async finish(before: Hand): Promise<Notice | null> {
+  private async finish(
+    before: Hand,
+    source: "event" | "recovery" = "event",
+  ): Promise<Notice | null> {
     const hand = this.store.load();
     if (!hand) throw Error("Missing hand");
     // 新規受付は prepareOpen で通知済み。同じ受付での最初の申告は本人にだけ返す。
@@ -123,6 +128,8 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
         );
       }
     } catch {
+      // 巡回では次の周に再試行する。既存のAlarmやクライアントの通知は更新しない。
+      if (source === "recovery") throw Error("Result recovery incomplete");
       // 成功後の応答消失とも区別できない。同じ対戦・予約で再照合する。
       const now = Date.now();
       const retryAt = now + Math.min(3_600_000, Math.max(20_000, now - result.at));
@@ -199,7 +206,7 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     });
   }
 
-  private async recover({ playerId, roomId, reservationId }: Recovery, at: number) {
+  private async recover({ playerId, roomId, reservationId }: RecoveryReservation, at: number) {
     // 巡回から卓への到着までに、退室や別卓への再着席が先行し得る。
     const seat = await currentSeat(this.env.DB, playerId);
     if (seat?.reservationId !== reservationId || seat.roomId !== roomId) return;
@@ -212,17 +219,24 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     const { lobby } = room;
     if (lobby.roomId !== roomId) throw Error("Unexpected room");
     const member = lobby.members[seat.seat];
-    if (member?.reservationId !== reservationId || member.playerId !== playerId) {
-      if (lobby.status === "starting") throw Error("Unexpected active seat");
-      if (seat.confirmed || at >= seat.expiresAt || lobby.status !== "waiting")
-        await releaseSeat(this.env.DB, seat);
+    const matches = member?.reservationId === reservationId && member.playerId === playerId;
+    if (await this.expire(room, at)) {
+      if (!matches) await releaseSeat(this.env.DB, seat);
       return;
     }
-    if (await this.expire(room, at)) return;
-    if (!seat.confirmed && !(await confirmSeat(this.env.DB, seat))) return;
-    if (lobby.status !== "starting") return;
+    if (!matches) {
+      if (lobby.status !== "waiting") throw Error("Unexpected active seat");
+      if (seat.confirmed || at >= seat.expiresAt) await releaseSeat(this.env.DB, seat);
+    } else if (!seat.confirmed && !(await confirmSeat(this.env.DB, seat))) return;
+    if (lobby.status === "waiting") {
+      // D1の応答が失われた場合、入退室を保存しても相手への通知に届かない。
+      for (const ws of this.ctx.getWebSockets()) {
+        if (attachment(ws).lobbyRevision !== lobby.revision) this.update(ws, room, null);
+      }
+      return;
+    }
     const hand = this.store.load();
-    if (hand?.clock.result) await this.finish(hand);
+    if (hand?.clock.result) await this.finish(hand, "recovery");
   }
 
   private async lobby(command: Command, at: number) {
@@ -331,7 +345,7 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
         if (request.headers.get("Upgrade") === "websocket")
           return await this.openSocket(JSON.parse(request.headers.get("X-Table-Access")!), at);
         if (new URL(request.url).pathname === "/recover") {
-          await this.recover(await request.json<Recovery>(), at);
+          await this.recover(await request.json<RecoveryReservation>(), at);
           return new Response(null, { status: 204 });
         }
         return await this.lobby(await request.json<Command>(), at);

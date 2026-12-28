@@ -70,6 +70,10 @@ before(async () => {
     WHEN NEW.player_id IN (SELECT player_id FROM players WHERE nickname = '巡回待ち')
       AND NOT EXISTS (SELECT 1 FROM players WHERE nickname = '巡回再開')
     BEGIN SELECT RAISE(ABORT, 'release unavailable'); END;
+    CREATE TRIGGER interrupt_join BEFORE UPDATE OF confirmed ON seat_reservations
+    WHEN OLD.player_id IN (SELECT player_id FROM players WHERE nickname = '退出保留')
+      AND NOT EXISTS (SELECT 1 FROM players WHERE nickname = '参加再開')
+    BEGIN SELECT RAISE(ABORT, 'join unavailable'); END;
     CREATE TRIGGER interrupt_leave BEFORE DELETE ON seat_reservations
     WHEN OLD.player_id IN (SELECT player_id FROM players WHERE nickname = '退出保留')
       AND NOT EXISTS (SELECT 1 FROM players WHERE nickname = '退出再開')
@@ -245,12 +249,12 @@ async function frames(a, b) {
   return { A: left.snapshot, B: right.snapshot };
 }
 
-async function scheduled() {
+async function scheduled(expected = "ok") {
   const response = await fetch(`${origin}/cdn-cgi/local/scheduled?format=json`, {
     redirect: "error",
   });
-  assert.equal(response.status, 200);
-  assert.equal((await response.json()).outcome, "ok");
+  assert.equal(response.status, expected === "ok" ? 200 : 500);
+  assert.equal((await response.json()).outcome, expected);
 }
 
 test("T11/T20/T22 再接続なしで未到着・確定待ち・戦績反映後の席を照合し進行中の席を保つ", async () => {
@@ -261,6 +265,7 @@ test("T11/T20/T22 再接続なしで未到着・確定待ち・戦績反映後�
   await guest("確定再開");
   const playing = await start("進行中");
   await guest("期限経過");
+  const startedAt = Date.now();
   const unrecorded = await start("未集計");
   const snapshot = unrecorded.initial.snapshot;
   unrecorded.a.send({
@@ -278,14 +283,17 @@ test("T11/T20/T22 再接続なしで未到着・確定待ち・戦績反映後�
   assert.deepEqual((await b.next("pending")).result, result);
   await visitor.call("create", {}, 409);
   assert.equal((await visitor.statistics()).overall.wins, 1);
+  await scheduled("exception");
+  await guest("照合確認");
   await guest("巡回再開");
   await scheduled();
   for (const socket of [a, b]) assert.deepEqual((await socket.next("ended")).result, result);
   await unrecorded.b.next("ended");
+  // 初回受付の早いAlarmと終了の再試行は、どちらも最短20秒後。
+  assert.ok(Date.now() - startedAt < 20_000, "cannot exclude alarm retry");
   assert.equal((await unrecorded.visitor.statistics()).overall.wins, 1);
   assert.equal((await unrecorded.host.statistics()).overall.losses, 1);
   assert.equal((await orphan.call("create")).room.seat, "A");
-  await guest("照合確認");
   await waiting.call("create", {}, 409);
   assert.equal((await playing.visitor.call("refresh")).room.roomId, playing.roomId);
   const next = await host.call("create");
@@ -304,12 +312,25 @@ test("T10/T20 退室の保存後に停止してもその予約だけを解放し
   const { room, invitation } = await host.call("create");
   const roomId = room.roomId;
   const request = { roomId, invite: { code: invitation.code } };
-  const joined = await visitor.call("join", request);
+  const socket = host.connect(roomId);
+  await socket.next("lobby");
+  await visitor.call("join", request, 503);
+  await guest("参加再開");
+  await scheduled();
+  await scheduled();
+  const joined = await socket.next("lobby");
+  assert.equal(joined.room.names.B, "退出保留");
+  await host.call("ready", { roomId, revision: joined.room.revision });
+  assert.equal((await socket.next("lobby")).room.ready.A, true);
   await visitor.call("leave", { roomId, revision: joined.room.revision }, 503);
   await visitor.call("create", {}, 409);
   await guest("退出再開");
   await scheduled();
   await scheduled();
+  const left = await socket.next("lobby");
+  assert.equal(left.room.names.B, null);
+  assert.equal(left.room.ready.A, false);
+  assert.ok(left.room.revision > joined.room.revision);
   const rejoined = await visitor.call("join", request);
   assert.ok(rejoined.room.revision > joined.room.revision);
   await scheduled();
@@ -586,6 +607,7 @@ test("T10 退出で準備を解除し、削除後に両者の席と招待を残�
 
 test("T23 両者の接続を閉じて10秒経過後に卓の無効を確認する", async () => {
   const { roomId, host, visitor, a, b } = await start();
+  const pendingAt = Date.now();
   const pending = await start("無効保留");
   a.close();
   b.close();
@@ -611,6 +633,7 @@ test("T23 両者の接続を閉じて10秒経過後に卓の無効を確認す�
     const { invalid, room } = await client.call("refresh");
     assert.equal(room, null);
     assert.equal(invalid.reason, "bothMissing");
+    assert.ok(Date.now() - pendingAt < 30_000, "cannot exclude invalid release retry");
     assert.equal((await client.statistics()).overall.scoredGames, 0);
   }
 });

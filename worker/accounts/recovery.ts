@@ -5,7 +5,7 @@ interface RecoveryDatabase<Statement> {
   batch<T = unknown>(statements: Statement[]): Promise<{ results: T[] }[]>;
 }
 
-type RecoveryReservation = Pick<Reservation, "roomId" | "playerId" | "reservationId">;
+export type RecoveryReservation = Pick<Reservation, "roomId" | "playerId" | "reservationId">;
 
 // rowid は一巡するための位置だけに使う。再利用や再編成があっても卓では必ず予約IDを照合する。
 const page = `FROM seat_reservations
