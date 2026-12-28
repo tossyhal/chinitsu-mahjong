@@ -1,0 +1,407 @@
+import { createComputed, createSignal, Match, Show, Switch } from "solid-js";
+import {
+  initialInteraction,
+  previewKey,
+  roomKey,
+  transition,
+  validNickname,
+  type LobbyContext,
+  type LobbyEvent,
+} from "./interaction";
+import type { LobbyProps } from "./protocol";
+import "./lobby.css";
+
+export type { LobbyCommand, LobbyProps, RoomView } from "./protocol";
+
+export function invitationUrl(origin: string, token: string): string {
+  return `${origin}/#invite=${token}`;
+}
+
+function Rules() {
+  return (
+    <div class="lobby-rules">
+      <strong>デスマッチ</strong>
+      <span>各100,000点・鳴きあり</span>
+      <span>動作検証版では最初の一局まで遊べます。槓・流局精算・次局は開発中です。</span>
+      <span>持ち時間 1回20秒＋局内40秒</span>
+    </div>
+  );
+}
+
+function expiresAt(value: number): string {
+  return new Date(value).toLocaleString("ja-JP");
+}
+
+export function Lobby(props: LobbyProps) {
+  const [state, setState] = createSignal(initialInteraction);
+  const [nickname, setNickname] = createSignal("");
+  const [code, setCode] = createSignal("");
+  const [nicknameError, setNicknameError] = createSignal("");
+  const [codeError, setCodeError] = createSignal("");
+  const [localError, setLocalError] = createSignal("");
+  const [copyStatus, setCopyStatus] = createSignal("");
+  const disabled = () => props.busy || state().pending !== null;
+  const context = (): LobbyContext => ({
+    session: props.session,
+    room: props.room,
+    preview: props.preview,
+    busy: props.busy,
+    error: props.error,
+  });
+  const url = () =>
+    props.invitation && typeof location !== "undefined"
+      ? invitationUrl(location.origin, props.invitation.token)
+      : "";
+
+  createComputed(() => {
+    const current = context();
+    const connected = props.connected;
+    setState((previous) => {
+      const next = transition(previous, { type: "sync" }, current).state;
+      return connected ? next : { ...next, confirmation: null };
+    });
+  });
+
+  let copyKey = "";
+  createComputed(() => {
+    const key = JSON.stringify([props.room?.roomId, props.invitation?.token]);
+    if (key !== copyKey) {
+      copyKey = key;
+      setCopyStatus("");
+    }
+  });
+
+  function dispatch(event: LobbyEvent) {
+    if (event.type === "confirm" && !props.connected) return;
+    const result = transition(state(), event, context());
+    setState(result.state);
+    if (!result.effect) return;
+    setLocalError("");
+    try {
+      props.onCommand(result.effect);
+    } catch {
+      setState((previous) => transition(previous, { type: "failed" }, context()).state);
+      setLocalError("操作を開始できませんでした。もう一度お試しください。");
+    }
+  }
+
+  async function copyInvitation() {
+    const value = url();
+    const key = copyKey;
+    try {
+      if (!value || !navigator.clipboard) throw new Error("clipboard unavailable");
+      await navigator.clipboard.writeText(value);
+      if (value === url() && key === copyKey) setCopyStatus("招待URLをコピーしました。");
+    } catch {
+      if (value === url() && key === copyKey) {
+        setCopyStatus("コピーできませんでした。招待URLを選択してコピーしてください。");
+      }
+    }
+  }
+
+  return (
+    <main
+      class="temporary-lobby"
+      onKeyDown={(event) => {
+        if (event.key === "Escape") dispatch({ type: "cancel" });
+      }}
+    >
+      <header class="lobby-header">
+        <div>
+          <h1>CHINITSU</h1>
+          <p>二人対戦・動作検証用</p>
+        </div>
+        <Show when={props.session}>
+          {(session) => <p class="lobby-current-user">{session().nickname} で参加中</p>}
+        </Show>
+      </header>
+      <Show when={disabled()}>
+        <p class="lobby-status" role="status">
+          通信中・操作結果を待っています
+        </p>
+      </Show>
+      <Show when={props.error || localError()}>
+        <p class="lobby-error" role="alert">
+          {props.error || localError()}
+        </p>
+      </Show>
+      <Switch>
+        <Match when={!props.session}>
+          <section class="lobby-section" aria-labelledby="guest-heading">
+            <h2 id="guest-heading">ゲストで始める</h2>
+            <p>
+              同じブラウザのセッションで再開できます。ブラウザデータを削除すると復元できません。
+            </p>
+            <form
+              novalidate
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!validNickname(nickname())) {
+                  setNicknameError("表示できる文字を1〜12文字で入力してください。");
+                  return;
+                }
+                setNicknameError("");
+                dispatch({ type: "request", command: { type: "guest", nickname: nickname() } });
+              }}
+            >
+              <label for="lobby-nickname">ニックネーム</label>
+              <p id="lobby-nickname-hint" class="lobby-hint">
+                1〜12文字。ほかの人と同じ名前も使えます。
+              </p>
+              <input
+                id="lobby-nickname"
+                autocomplete="nickname"
+                value={nickname()}
+                aria-invalid={nicknameError() !== ""}
+                aria-describedby="lobby-nickname-hint lobby-nickname-error"
+                disabled={disabled()}
+                onInput={(event) => {
+                  setNickname(event.currentTarget.value);
+                  setNicknameError("");
+                }}
+              />
+              <p id="lobby-nickname-error" class="lobby-error" aria-live="polite">
+                {nicknameError()}
+              </p>
+              <button type="submit" disabled={disabled()}>
+                ゲストで始める
+              </button>
+            </form>
+          </section>
+        </Match>
+        <Match when={roomKey(props.room)} keyed>
+          {(key) => (
+            <section class="lobby-section" aria-labelledby="room-heading">
+              <h2 id="room-heading">待機室</h2>
+              <Switch>
+                <Match when={props.room?.status === "waiting"}>
+                  <Rules />
+                  <p class="lobby-hint">待機期限 {expiresAt(props.room!.expiresAt)}</p>
+                  <ul class="lobby-players" aria-label="参加者と準備状況" aria-live="polite">
+                    <li>
+                      <span>
+                        <strong>{props.room!.names.A}</strong>（部屋主
+                        {props.room!.seat === "A" ? "・自分" : ""}）
+                      </span>
+                      <span>{props.room!.ready.A ? "準備完了" : "未準備"}</span>
+                    </li>
+                    <li>
+                      <span>
+                        <strong>{props.room!.names.B ?? "参加者を待っています"}</strong>
+                        {props.room!.seat === "B" ? "（自分）" : ""}
+                      </span>
+                      <span>
+                        {props.room!.names.B === null
+                          ? "空席"
+                          : props.room!.ready.B
+                            ? "準備完了"
+                            : "未準備"}
+                      </span>
+                    </li>
+                  </ul>
+                  <Show when={props.room?.seat === "A" && props.invitation}>
+                    {(invite) => (
+                      <div class="lobby-invitation">
+                        <h3>友人を招待</h3>
+                        <label for="lobby-url">招待URL</label>
+                        <div class="lobby-copy-row">
+                          <input
+                            id="lobby-url"
+                            readonly
+                            value={url()}
+                            onFocus={(event) => event.currentTarget.select()}
+                          />
+                          <button
+                            type="button"
+                            disabled={disabled() || !url()}
+                            onClick={copyInvitation}
+                          >
+                            URLをコピー
+                          </button>
+                        </div>
+                        <p>
+                          招待コード <strong>{invite().code}</strong>
+                        </p>
+                        <p class="lobby-hint">
+                          招待先の本人確認はできません。知らない人が入った場合は開始前に部屋を削除してください。
+                        </p>
+                        <p class="lobby-hint" role="status">
+                          {copyStatus()}
+                        </p>
+                      </div>
+                    )}
+                  </Show>
+                  <p>
+                    {props.connected
+                      ? "両者が準備完了すると対局が始まります。"
+                      : "卓への接続を待っています。"}
+                  </p>
+                  <div class="lobby-actions">
+                    <button
+                      type="button"
+                      disabled={
+                        disabled() ||
+                        !props.connected ||
+                        !props.room?.names.B ||
+                        props.room.ready[props.room.seat]
+                      }
+                      aria-expanded={state().confirmation?.type === "ready"}
+                      onClick={() => dispatch({ type: "request", command: { type: "ready" }, key })}
+                    >
+                      {props.room?.ready[props.room.seat] ? "準備完了" : "準備する"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={disabled() || !props.connected}
+                      aria-expanded={state().confirmation?.type === "leave"}
+                      onClick={() => dispatch({ type: "request", command: { type: "leave" }, key })}
+                    >
+                      {props.room?.seat === "A" ? "部屋を削除" : "部屋から退出"}
+                    </button>
+                  </div>
+                  <Show when={props.connected && state().confirmation}>
+                    {(confirmation) => (
+                      <div class="lobby-confirm" role="group" aria-label="操作の確認">
+                        <p>
+                          {confirmation().type === "ready"
+                            ? "準備を確定しますか？"
+                            : props.room?.seat === "A"
+                              ? "部屋を削除しますか？招待も無効になります。"
+                              : "部屋から退出しますか？"}
+                        </p>
+                        <div class="lobby-actions">
+                          <button
+                            type="button"
+                            disabled={disabled()}
+                            onClick={() => dispatch({ type: "cancel" })}
+                          >
+                            取消
+                          </button>
+                          <button
+                            type="button"
+                            disabled={disabled()}
+                            onClick={() => dispatch({ type: "confirm", key })}
+                          >
+                            {confirmation().type === "ready"
+                              ? "準備を確定"
+                              : props.room?.seat === "A"
+                                ? "削除を確定"
+                                : "退出を確定"}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </Show>
+                </Match>
+                <Match when={props.room?.status === "starting"}>
+                  <p role="status">対局の開始処理中です。更新して対局盤を開いてください。</p>
+                </Match>
+                <Match when={props.room?.status === "deleted" || props.room?.status === "expired"}>
+                  <p>
+                    {props.room?.status === "deleted"
+                      ? "この部屋は削除されました。"
+                      : "この部屋は期限切れです。"}
+                    更新して状態を確認してください。
+                  </p>
+                </Match>
+              </Switch>
+              <div class="lobby-actions lobby-refresh">
+                <button
+                  type="button"
+                  disabled={disabled()}
+                  onClick={() => dispatch({ type: "request", command: { type: "refresh" }, key })}
+                >
+                  {props.room?.status === "starting" ? "更新して対局に戻る" : "状況を更新"}
+                </button>
+              </div>
+            </section>
+          )}
+        </Match>
+        <Match when={previewKey(props.preview)} keyed>
+          {(key) => (
+            <section class="lobby-section" aria-labelledby="preview-heading">
+              <h2 id="preview-heading">参加前の確認</h2>
+              <p>
+                部屋主 <strong class="lobby-name">{props.preview!.nickname}</strong>
+              </p>
+              <Rules />
+              <p class="lobby-hint">待機期限 {expiresAt(props.preview!.expiresAt)}</p>
+              <p>
+                この画面を開いただけでは参加しません。部屋主と条件を確認してから参加してください。
+              </p>
+              <div class="lobby-actions">
+                <button
+                  type="button"
+                  disabled={disabled()}
+                  onClick={() => dispatch({ type: "request", command: { type: "join" }, key })}
+                >
+                  参加する
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled()}
+                  onClick={() =>
+                    dispatch({ type: "request", command: { type: "cancelPreview" }, key })
+                  }
+                >
+                  戻る
+                </button>
+              </div>
+            </section>
+          )}
+        </Match>
+        <Match when={props.session}>
+          <section class="lobby-section" aria-labelledby="create-heading">
+            <h2 id="create-heading">対局を始める</h2>
+            <Rules />
+            <button
+              type="button"
+              disabled={disabled()}
+              onClick={() => dispatch({ type: "request", command: { type: "create" } })}
+            >
+              部屋を作る
+            </button>
+            <form
+              class="lobby-code-form"
+              novalidate
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!/^[0-9]{6}$/.test(code())) {
+                  setCodeError("半角数字6桁で入力してください。");
+                  return;
+                }
+                setCodeError("");
+                dispatch({ type: "request", command: { type: "preview", code: code() } });
+              }}
+            >
+              <label for="lobby-code">招待コード</label>
+              <p id="lobby-code-hint" class="lobby-hint">
+                友人から受け取った半角数字6桁
+              </p>
+              <input
+                id="lobby-code"
+                inputmode="numeric"
+                autocomplete="off"
+                maxlength={6}
+                value={code()}
+                aria-invalid={codeError() !== ""}
+                aria-describedby="lobby-code-hint lobby-code-error"
+                disabled={disabled()}
+                onInput={(event) => {
+                  setCode(event.currentTarget.value);
+                  setCodeError("");
+                }}
+              />
+              <p id="lobby-code-error" class="lobby-error" aria-live="polite">
+                {codeError()}
+              </p>
+              <button type="submit" disabled={disabled()}>
+                部屋を確認
+              </button>
+            </form>
+          </section>
+        </Match>
+      </Switch>
+    </main>
+  );
+}

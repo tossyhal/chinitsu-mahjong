@@ -1,0 +1,235 @@
+import { renderToString } from "solid-js/web";
+import { afterEach, expect, it, vi } from "vitest";
+import { Lobby, invitationUrl } from "./Lobby";
+import {
+  initialInteraction,
+  previewKey,
+  roomKey,
+  transition,
+  validNickname,
+  type LobbyContext,
+} from "./interaction";
+import type { LobbyProps, RoomView } from "./protocol";
+
+afterEach(() => vi.unstubAllGlobals());
+
+const session = { nickname: "自分" };
+const preview = { roomId: "room-1", nickname: "部屋主", expiresAt: 1_700_000_000_000 };
+
+function room(seat: "A" | "B" = "A"): RoomView {
+  return {
+    roomId: "room-1",
+    status: "waiting",
+    expiresAt: 1_700_000_000_000,
+    revision: 1,
+    seat,
+    names: { A: "部屋主", B: "参加者" },
+    ready: { A: false, B: false },
+  };
+}
+
+function context(overrides: Partial<LobbyContext> = {}): LobbyContext {
+  return { session, room: null, preview: null, busy: false, error: "", ...overrides };
+}
+
+function render(overrides: Partial<LobbyProps> = {}) {
+  const props: LobbyProps = {
+    ...context(),
+    invitation: null,
+    connected: true,
+    onCommand: () => {},
+    ...overrides,
+  };
+  return renderToString(() => <Lobby {...props} />).replace(/<!--.*?-->/g, "");
+}
+
+it("ゲスト登録の連打は親へ一度だけ渡す", () => {
+  const context: LobbyContext = {
+    session: null,
+    room: null,
+    preview: null,
+    busy: false,
+    error: "",
+  };
+  const event = { type: "request", command: { type: "guest", nickname: "たろう" } } as const;
+  const first = transition(initialInteraction, event, context);
+  expect(first.effect).toEqual(event.command);
+  expect(transition(first.state, event, context).effect).toBeUndefined();
+});
+
+it("名前は見た目の文字数で検証し、空白・制御文字・13文字を拒否する", () => {
+  for (const name of ["", "　 ", "a\n", "a\u202e", "あ".repeat(13), "\u0301"]) {
+    expect(validNickname(name)).toBe(false);
+  }
+  expect(validNickname("👨‍👩‍👧‍👦".repeat(12))).toBe(true);
+  expect(validNickname("か\u3099")).toBe(true);
+});
+
+it("コード照合では入室せず、表示したプレビューへの明示参加だけを送る", () => {
+  const idle = context();
+  const bad = transition(
+    initialInteraction,
+    { type: "request", command: { type: "preview", code: "12345" } },
+    idle,
+  );
+  expect(bad.effect).toBeUndefined();
+  const lookup = transition(
+    initialInteraction,
+    { type: "request", command: { type: "preview", code: "001234" } },
+    idle,
+  );
+  expect(lookup.effect).toEqual({ type: "preview", code: "001234" });
+  expect(
+    transition(initialInteraction, { type: "request", command: { type: "join" } }, idle).effect,
+  ).toBeUndefined();
+  const showing = context({ preview });
+  const settled = transition(lookup.state, { type: "sync" }, showing).state;
+  expect(
+    transition(settled, { type: "request", command: { type: "join" }, key: "old" }, showing).effect,
+  ).toBeUndefined();
+  const join = transition(
+    settled,
+    { type: "request", command: { type: "join" }, key: previewKey(preview) },
+    showing,
+  );
+  expect(join.effect).toEqual({ type: "join" });
+  expect(
+    transition(
+      join.state,
+      { type: "request", command: { type: "join" }, key: previewKey(preview) },
+      showing,
+    ).effect,
+  ).toBeUndefined();
+  expect(
+    transition(
+      initialInteraction,
+      { type: "request", command: { type: "cancelPreview" }, key: previewKey(preview) },
+      showing,
+    ).effect,
+  ).toEqual({ type: "cancelPreview" });
+});
+
+it("失敗・busy解除後には再試行でき、処理中はほかの要求も遮断する", () => {
+  const idle = context();
+  const create = { type: "request", command: { type: "create" } } as const;
+  const first = transition(initialInteraction, create, idle);
+  expect(first.effect).toEqual({ type: "create" });
+  expect(
+    transition(first.state, { type: "request", command: { type: "preview", code: "123456" } }, idle)
+      .effect,
+  ).toBeUndefined();
+  const inFlight = transition(first.state, { type: "sync" }, { ...idle, busy: true }).state;
+  const failed = transition(inFlight, { type: "sync" }, { ...idle, error: "通信失敗" }).state;
+  expect(transition(failed, create, { ...idle, error: "通信失敗" }).effect).toEqual({
+    type: "create",
+  });
+  const caught = transition(first.state, { type: "failed" }, idle).state;
+  expect(transition(caught, create, idle).effect).toEqual({ type: "create" });
+  const previousError = context({ error: "前のエラー" });
+  const retried = transition(initialInteraction, create, previousError).state;
+  const errorCleared = transition(retried, { type: "sync" }, idle).state;
+  expect(transition(errorCleared, create, idle).effect).toBeUndefined();
+});
+
+it("準備・削除・退出は確認が必要で、取消と部屋更新後の古い確認は送られない", () => {
+  for (const seat of ["A", "B"] as const) {
+    const current = room(seat);
+    const ctx = context({ room: current });
+    const key = roomKey(current);
+    for (const type of ["ready", "leave"] as const) {
+      const proposed = transition(
+        initialInteraction,
+        { type: "request", command: { type }, key },
+        ctx,
+      );
+      expect(proposed.effect).toBeUndefined();
+      expect(proposed.state.confirmation?.type).toBe(type);
+      const canceled = transition(proposed.state, { type: "cancel" }, ctx);
+      expect(transition(canceled.state, { type: "confirm", key }, ctx).effect).toBeUndefined();
+      expect(transition(proposed.state, { type: "confirm", key }, ctx).effect).toEqual({ type });
+      const changed = context({
+        room: { ...current, revision: 2, names: { ...current.names, B: "別の人" } },
+      });
+      expect(transition(proposed.state, { type: "confirm", key }, changed).effect).toBeUndefined();
+    }
+  }
+});
+
+it("空席・自分の準備完了後は準備できず、開始済みは更新だけを受け付ける", () => {
+  for (const current of [
+    { ...room(), names: { A: "部屋主", B: null } },
+    { ...room(), ready: { A: true, B: false } },
+  ]) {
+    const ctx = context({ room: current });
+    const ready = transition(
+      initialInteraction,
+      { type: "request", command: { type: "ready" }, key: roomKey(current) },
+      ctx,
+    );
+    expect(ready.state.confirmation).toBeNull();
+  }
+  const started = { ...room(), status: "starting" } as const;
+  const ctx = context({ room: started });
+  for (const type of ["ready", "leave"] as const) {
+    expect(
+      transition(
+        initialInteraction,
+        { type: "request", command: { type }, key: roomKey(started) },
+        ctx,
+      ).state.confirmation,
+    ).toBeNull();
+  }
+  expect(
+    transition(
+      initialInteraction,
+      { type: "request", command: { type: "refresh" }, key: roomKey(started) },
+      ctx,
+    ).effect,
+  ).toEqual({ type: "refresh" });
+});
+
+it("画面はゲスト、コード照合、参加確認、進行中を区別し、条件と状態を表示する", () => {
+  const guest = render({ session: null });
+  expect(guest).toContain("ゲストで始める");
+  expect(guest).toContain('for="lobby-nickname"');
+  const start = render();
+  expect(start).toContain("部屋を作る");
+  expect(start).toContain("部屋を確認");
+  expect(start).not.toContain("参加する");
+  const confirmation = render({ preview });
+  for (const text of ["部屋主", "デスマッチ", "100,000点", "20秒＋局内40秒", "参加する", "戻る"])
+    expect(confirmation).toContain(text);
+  const started = render({ room: { ...room(), status: "starting" } });
+  expect(started).toContain("更新して対局に戻る");
+  expect(started).not.toContain("部屋を削除");
+  expect(started).not.toContain("準備する");
+  expect(render({ room: { ...room(), status: "deleted" } })).toContain("この部屋は削除されました");
+  expect(render({ room: { ...room(), status: "expired" } })).toContain("この部屋は期限切れです");
+  expect(render({ room: room("B") })).toContain("部屋から退出");
+});
+
+it("接続の確認前は準備と退出を禁止し、状況の更新は許可する", () => {
+  const html = render({ room: room("B"), connected: false });
+  expect(html).toMatch(/<button[^>]*disabled[^>]*>準備する<\/button>/);
+  expect(html).toMatch(/<button[^>]*disabled[^>]*>部屋から退出<\/button>/);
+  expect(html).toMatch(/<button type="button">状況を更新<\/button>/);
+});
+
+it("招待は部屋主だけに表示し、名前はテキストとして扱い、通信中・失敗を示す", () => {
+  vi.stubGlobal("location", { origin: "https://game.example" });
+  const invitation = { token: "a_b-c", code: "001234" };
+  expect(invitationUrl("https://game.example", invitation.token)).toBe(
+    "https://game.example/#invite=a_b-c",
+  );
+  const host = render({ room: { ...room(), names: { A: "<script>", B: "参加者" } }, invitation });
+  expect(host).toContain("https://game.example/#invite=a_b-c");
+  expect(host).toContain("001234");
+  expect(host).toContain("&lt;script>");
+  expect(host).not.toContain("<script>");
+  expect(render({ room: room("B"), invitation })).not.toContain("001234");
+  const busy = render({ room: room(), busy: true, error: "更新できません" });
+  expect(busy).toContain('role="status"');
+  expect(busy).toContain('role="alert"');
+  expect(busy).toContain("更新できません");
+  expect(busy).toMatch(/<button[^>]*disabled/);
+});

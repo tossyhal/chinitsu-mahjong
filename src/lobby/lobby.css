@@ -1,0 +1,176 @@
+.temporary-lobby {
+  box-sizing: border-box;
+  max-width: 960px;
+  min-height: 100vh;
+  margin: 0 auto;
+  padding: 1rem;
+  background: #e7efed;
+  color: #162d2b;
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.temporary-lobby *,
+.temporary-lobby *::before,
+.temporary-lobby *::after {
+  box-sizing: border-box;
+}
+
+.temporary-lobby h1,
+.temporary-lobby h2,
+.temporary-lobby h3,
+.temporary-lobby p {
+  margin: 0;
+}
+
+.temporary-lobby h1 {
+  font-size: 1.25rem;
+}
+.temporary-lobby h2 {
+  font-size: 1rem;
+}
+.temporary-lobby h3 {
+  font-size: 0.95rem;
+}
+.temporary-lobby button,
+.temporary-lobby input {
+  font: inherit;
+}
+.temporary-lobby button {
+  min-height: 44px;
+  padding: 0.4rem 0.65rem;
+  border: 1px solid #63847a;
+  border-radius: 4px;
+  background: #fff;
+  color: #173b31;
+  cursor: pointer;
+}
+.temporary-lobby button:not(:disabled):hover {
+  background: #dbece3;
+}
+.temporary-lobby button:disabled {
+  color: #65736f;
+  background: #e7ece9;
+  border-color: #c3ceca;
+  cursor: not-allowed;
+}
+.temporary-lobby input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid #63847a;
+  border-radius: 4px;
+  background: #fff;
+  color: #162d2b;
+}
+.temporary-lobby :is(button, input):focus-visible {
+  outline: 3px solid #b33f23;
+  outline-offset: 2px;
+}
+
+.lobby-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin-bottom: 0.75rem;
+}
+.lobby-header p,
+.lobby-hint {
+  color: #425c58;
+  font-size: 0.875rem;
+}
+.lobby-current-user {
+  max-width: 100%;
+}
+.lobby-section {
+  max-width: 640px;
+  padding: 0.75rem;
+  background: #f7faf8;
+  border: 1px solid #b3c7c0;
+}
+.temporary-lobby .lobby-section > * + *,
+.temporary-lobby .lobby-invitation > * + *,
+.temporary-lobby .lobby-confirm > * + * {
+  margin-top: 0.75rem;
+}
+.lobby-section form label,
+.lobby-invitation label {
+  display: block;
+  font-weight: 600;
+}
+.lobby-section form input {
+  max-width: 24rem;
+  margin-top: 0.35rem;
+}
+.lobby-section form button {
+  margin-top: 0.5rem;
+}
+.lobby-section form .lobby-error:empty {
+  display: none;
+}
+.lobby-rules {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  padding: 0.6rem;
+  background: #d4e3de;
+}
+.lobby-rules strong {
+  width: 100%;
+}
+.lobby-code-form,
+.lobby-invitation {
+  padding-top: 0.75rem;
+  border-top: 1px solid #b3c7c0;
+}
+.lobby-players {
+  margin: 0.75rem 0 0;
+  padding: 0;
+  list-style: none;
+  background: #d4e3de;
+}
+.lobby-players li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
+  padding: 0.5rem 0.6rem;
+}
+.lobby-players li + li {
+  border-top: 1px solid #b3c7c0;
+}
+.lobby-copy-row,
+.lobby-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+.lobby-copy-row input {
+  flex: 1 1 15rem;
+}
+.lobby-confirm {
+  padding: 0.75rem;
+  background: #dbece3;
+}
+.temporary-lobby > .lobby-status,
+.temporary-lobby > .lobby-error {
+  margin-bottom: 0.75rem;
+}
+.lobby-error {
+  color: #9a2b1c;
+}
+
+@media (max-width: 560px) {
+  .temporary-lobby {
+    padding: 0.5rem;
+  }
+  .lobby-section {
+    padding: 0.5rem;
+  }
+}

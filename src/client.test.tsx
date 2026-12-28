@@ -1,0 +1,412 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { createClient, type State } from "./client";
+import type { RoomView } from "./lobby/protocol";
+import type { BoardSnapshot, ConfirmedInput } from "./board/protocol";
+
+const session = { nickname: "友人", sessionId: crypto.randomUUID() };
+const preview = { roomId: crypto.randomUUID(), nickname: "部屋主", expiresAt: 100_000 };
+const token = "a".repeat(64);
+const room: RoomView = {
+  roomId: preview.roomId,
+  status: "waiting",
+  expiresAt: preview.expiresAt,
+  revision: 1,
+  seat: "B",
+  names: { A: preview.nickname, B: session.nickname },
+  ready: { A: false, B: false },
+};
+
+class Socket extends EventTarget {
+  readyState = 1;
+  send = vi.fn();
+  constructor(
+    readonly url: string,
+    readonly protocols: string[],
+  ) {
+    super();
+    sockets.push(this);
+  }
+  message(data: unknown) {
+    this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(data) }));
+  }
+  close(code = 1006) {
+    this.readyState = 3;
+    this.dispatchEvent(Object.assign(new Event("close"), { code }));
+  }
+}
+
+const sockets: Socket[] = [];
+function setup(hash = "") {
+  const location = new URL(`https://example.test/${hash}`);
+  const replaceState = vi.fn();
+  const requests: { path: string; body: unknown }[] = [];
+  const replies: (Response | Promise<Response>)[] = [];
+  const fetch = vi.fn(async (path: string, init: RequestInit) => {
+    requests.push({ path, body: JSON.parse(String(init.body)) });
+    const reply = replies.shift();
+    if (!reply) throw new Error("通信失敗");
+    return reply;
+  });
+  vi.stubGlobal("location", location);
+  vi.stubGlobal("history", { replaceState });
+  vi.stubGlobal("fetch", fetch);
+  vi.stubGlobal("WebSocket", Socket);
+  let state: State;
+  const client = createClient((next) => (state = next));
+  return {
+    client,
+    fetch,
+    requests,
+    replaceState,
+    get state() {
+      return state;
+    },
+    reply(body: unknown, status = 200) {
+      replies.push(Response.json(body, { status }));
+    },
+    defer() {
+      let send!: (response: Response) => void;
+      replies.push(
+        new Promise<Response>((resolve) => {
+          send = resolve;
+        }),
+      );
+      return send;
+    },
+  };
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+  sockets.length = 0;
+});
+
+it("招待を履歴から除き、再開時には確認だけを行い、明示参加で初めて席を要求する", async () => {
+  const app = setup(`#invite=${token}`);
+  app.reply({ ...session, generation: 99, expiresAt: 10_000 });
+  app.reply({ preview });
+  await app.client.start();
+  expect(app.replaceState).toHaveBeenCalledWith(null, "", "/");
+  expect(app.state.session).toEqual(session);
+  expect(app.state.preview).toEqual(preview);
+  expect(app.state.invitation).toBeNull();
+  const invite = { token };
+  const { sessionId } = session;
+  expect(app.requests).toEqual([
+    { path: "/api/session", body: { type: "resume" } },
+    { path: "/api/room", body: { type: "preview", sessionId, invite } },
+  ]);
+  expect(sockets).toHaveLength(0);
+  app.reply({ room });
+  await Promise.all([app.client.run({ type: "join" }), app.client.run({ type: "join" })]);
+  expect(app.requests.slice(2)).toEqual([
+    { path: "/api/room", body: { type: "join", sessionId, roomId: preview.roomId, invite } },
+  ]);
+  for (const [, init] of app.fetch.mock.calls) {
+    expect(init.method).toBe("POST");
+    expect(new Headers(init.headers).get("X-Chinitsu")).toBe("1");
+    expect(new Headers(init.headers).get("Content-Type")).toBe("application/json");
+  }
+  expect(app.state.preview).toBeNull();
+  expect(app.state.room).toEqual(room);
+  expect(sockets).toHaveLength(1);
+  expect(sockets[0].url).toBe("wss://example.test/api/socket");
+  expect(sockets[0].protocols).toEqual([
+    "chinitsu-v1",
+    `s.${sessionId}`,
+    `r.${room.roomId}`,
+    "open",
+  ]);
+});
+
+const player = { points: 100_000, handCount: 13, riichi: null, river: [], melds: [] };
+const snapshot: BoardSnapshot = {
+  matchId: "match",
+  handId: "hand",
+  version: 1,
+  board: {
+    seat: "B",
+    dealer: "B",
+    honba: 0,
+    deposits: 0,
+    wallRemaining: 9,
+    players: { A: player, B: player },
+    status: "ongoing",
+    hand: { concealed: [], drawn: { id: "drawn", rank: 3 } },
+    phase: { kind: "discard", seat: "B" },
+  },
+  decision: { receiptId: 1, seat: "B", openedAt: 10, deadline: 60_010, phase: "discard" },
+  reserveMs: { A: 40_000, B: 40_000 },
+  lastOperationId: null,
+};
+const input: ConfirmedInput = {
+  matchId: "match",
+  handId: "hand",
+  version: 1,
+  receiptId: 1,
+  operationId: "op",
+  action: { type: "discard" },
+  tileIds: ["drawn"],
+};
+
+async function resume() {
+  vi.useFakeTimers();
+  const app = setup();
+  app.reply(session);
+  app.reply({ room });
+  await app.client.start();
+  expect(app.requests[1].body).toEqual({ type: "refresh", sessionId: session.sessionId });
+  return app;
+}
+
+it("待機中に確定した世代で復帰し、同じ接続で対局へ移り、未達の入力だけを再送する", async () => {
+  const app = await resume();
+  const first = sockets[0];
+  first.message({ type: "lobby", room, generation: 4 });
+  first.close();
+  vi.runAllTimers();
+  const second = sockets[1];
+  expect(second.protocols.at(-1)).toBe("g.4");
+  second.message({ type: "lobby", room, generation: 5 });
+  first.message({ type: "lobby", room: { ...room, status: "expired" }, generation: 4 });
+  first.close(4001);
+  second.message({ type: "snapshot", generation: 4, snapshot });
+  expect(app.client.confirm(input)).toBe(false);
+  second.message({ type: "snapshot", generation: 5, snapshot });
+  expect(app.state.room?.status).toBe("starting");
+  expect(app.state.board.snapshot).toEqual(snapshot);
+  expect(app.client.confirm(input)).toBe(true);
+  expect(app.client.confirm(input)).toBe(false);
+  expect(second.send.mock.calls).toEqual([[JSON.stringify(input)]]);
+  second.close();
+  vi.runAllTimers();
+  const third = sockets[2];
+  expect(third.protocols.at(-1)).toBe("g.5");
+  expect(third.send).not.toHaveBeenCalled();
+  third.message({ type: "snapshot", generation: 6, snapshot });
+  expect(third.send.mock.calls).toEqual([[JSON.stringify(input)]]);
+  third.close();
+  vi.runAllTimers();
+  sockets[3].message({ type: "snapshot", generation: 7, snapshot });
+  expect(sockets[3].send).not.toHaveBeenCalled();
+});
+
+it.each(["replaced", "4001", "rejected", "unconfirmed"])(
+  "失効・未確定時は明示更新まで接続しない: %s",
+  async (reason) => {
+    const app = await resume();
+    const first = sockets[0];
+    if (reason === "4001" || reason === "replaced")
+      first.message({ type: "lobby", room, generation: 3 });
+    if (reason === "replaced" || reason === "rejected") first.message({ type: reason });
+    first.close(reason === "4001" ? 4001 : 1006);
+    vi.runAllTimers();
+    expect(sockets).toHaveLength(1);
+    expect(app.state.error).not.toBe("");
+    expect(app.client.confirm(input)).toBe(false);
+    app.reply({ room });
+    await app.client.run({ type: "refresh" });
+    expect(sockets[1].protocols.at(-1)).toBe("open");
+    sockets[1].message({ type: "snapshot", generation: 7, snapshot });
+    expect(app.state.board.connection).toBe("connected");
+  },
+);
+
+it("準備の応答が遅れても局面を戻さず、双方切断の無効試合後は復帰しない", async () => {
+  const app = await resume();
+  const ws = sockets[0];
+  ws.message({ type: "lobby", room, generation: 1 });
+  const send = app.defer();
+  const ready = app.client.run({ type: "ready" });
+  expect(app.requests.at(-1)?.body).toEqual({
+    type: "ready",
+    roomId: room.roomId,
+    revision: 1,
+    sessionId: session.sessionId,
+  });
+  ws.message({ type: "snapshot", generation: 1, snapshot });
+  send(Response.json({ room }));
+  await ready;
+  expect(app.state.room?.status).toBe("starting");
+  ws.message({ type: "ended", result: { kind: "invalid", reason: "bothMissing", at: 10_000 } });
+  expect(app.state.ended).toContain("無効試合");
+  expect(app.state.ended).toContain("切断");
+  expect(app.client.confirm(input)).toBe(false);
+  ws.close();
+  vi.runAllTimers();
+  expect(sockets).toHaveLength(1);
+});
+
+it("対局が始まったら待機中の操作を打ち切り、失敗応答で局面や案内を戻さない", async () => {
+  const app = await resume();
+  sockets[0].message({ type: "lobby", room, generation: 1 });
+  const send = app.defer();
+  const pending = app.client.run({ type: "leave" });
+  sockets[0].message({ type: "snapshot", generation: 1, snapshot });
+  expect(app.state.busy).toBe(false);
+  send(Response.json({}, { status: 409 }));
+  await pending;
+  expect(app.state.error).toBe("");
+  expect(app.state.board.snapshot).toEqual(snapshot);
+});
+
+it("交代通知の後に更新応答が届いても現在の端末を奪い返さない", async () => {
+  const app = await resume();
+  sockets[0].message({ type: "snapshot", generation: 1, snapshot });
+  const send = app.defer();
+  const pending = app.client.run({ type: "refresh" });
+  sockets[0].message({ type: "replaced" });
+  send(Response.json({ room: { ...room, status: "starting" } }));
+  await pending;
+  vi.runAllTimers();
+  expect(app.state.board.connection).toBe("replaced");
+  expect(app.client.confirm(input)).toBe(false);
+  expect(sockets).toHaveLength(1);
+});
+
+it("未登録ならゲスト登録後にURL招待を確認し、取り消し後は参加しない", async () => {
+  const app = setup(`#invite=${token}`);
+  app.reply({}, 401);
+  await app.client.start();
+  expect(app.state.error).toBe("");
+  expect(app.state.session).toBeNull();
+  app.reply(session, 201);
+  app.reply({ preview });
+  await app.client.run({ type: "guest", nickname: session.nickname });
+  expect(app.requests.slice(1).map((r) => r.body)).toEqual([
+    { type: "guest", nickname: session.nickname },
+    { type: "preview", sessionId: session.sessionId, invite: { token } },
+  ]);
+  await app.client.run({ type: "cancelPreview" });
+  await app.client.run({ type: "join" });
+  expect(app.state.preview).toBeNull();
+  expect(app.requests).toHaveLength(3);
+});
+
+it("先頭ゼロのコードと確認した部屋IDを渡し、競合時は再参加せず更新で予約を照合する", async () => {
+  const app = setup();
+  app.reply(session);
+  app.reply({ room: null });
+  await app.client.start();
+  app.reply({ preview });
+  await app.client.run({ type: "preview", code: "001234" });
+  app.reply({}, 409);
+  await app.client.run({ type: "join" });
+  expect(app.state.error).toContain("更新");
+  expect(app.state.preview).toBeNull();
+  await app.client.run({ type: "join" });
+  expect(sockets).toHaveLength(0);
+  const { sessionId } = session;
+  const invite = { code: "001234" };
+  expect(app.requests.slice(2).map((r) => r.body)).toEqual([
+    { type: "preview", sessionId, invite },
+    { type: "join", sessionId, invite, roomId: room.roomId },
+  ]);
+  app.reply({ room });
+  await app.client.run({ type: "refresh" });
+  expect(app.state.room).toEqual(room);
+  expect(sockets).toHaveLength(1);
+});
+
+it("作成者の招待は待機中だけ保ち、削除の通知を遅いHTTP応答で覆さない", async () => {
+  vi.useFakeTimers();
+  const app = setup();
+  app.reply(session);
+  app.reply({ room: null });
+  await app.client.start();
+  const host = { ...room, seat: "A" };
+  const invitation = { token, code: "000001" };
+  app.reply({ room: host, invitation });
+  await app.client.run({ type: "create" });
+  const ws = sockets[0];
+  ws.message({ type: "lobby", room: host, generation: 1 });
+  expect(app.state.invitation).toEqual(invitation);
+  const send = app.defer();
+  const pending = app.client.run({ type: "refresh" });
+  ws.message({ type: "lobby", generation: 1, room: { ...host, status: "deleted", revision: 2 } });
+  expect(app.state.invitation).toBeNull();
+  expect(app.state.busy).toBe(false);
+  app.reply({ room: { ...host, roomId: crypto.randomUUID() }, invitation });
+  await app.client.run({ type: "create" });
+  const current = app.state;
+  send(Response.json({ room: host }));
+  await pending;
+  vi.runAllTimers();
+  expect(sockets).toHaveLength(2);
+  expect(app.state).toBe(current);
+});
+
+it("同じ版の古い準備情報を捨て、退出のHTTP応答より先に届いた失効を処理する", async () => {
+  const app = await resume();
+  const ws = sockets[0];
+  ws.message({ type: "lobby", generation: 1, room });
+  const send = app.defer();
+  const pending = app.client.run({ type: "refresh" });
+  ws.message({ type: "lobby", generation: 1, room: { ...room, ready: { A: true, B: false } } });
+  send(Response.json({ room }));
+  await pending;
+  expect(app.state.room?.ready.A).toBe(true);
+  app.reply({ room: null });
+  const leaving = app.client.run({ type: "leave" });
+  ws.message({ type: "replaced" });
+  await leaving;
+  expect(app.requests.at(-1)?.body).toEqual({
+    type: "leave",
+    revision: 1,
+    roomId: room.roomId,
+    sessionId: session.sessionId,
+  });
+  expect(app.state.room).toBeNull();
+  expect(app.state.error).toBe("");
+  vi.runAllTimers();
+  expect(sockets).toHaveLength(1);
+});
+
+it("復帰時の拒否は古い世代を再利用せず明示更新でのみ再開する", async () => {
+  const app = await resume();
+  sockets[0].message({ type: "snapshot", generation: 4, snapshot });
+  sockets[0].close();
+  vi.runAllTimers();
+  sockets[1].message({ type: "rejected" });
+  sockets[1].close();
+  vi.runAllTimers();
+  expect(sockets).toHaveLength(2);
+  app.reply({ room: { ...room, status: "starting" } });
+  await app.client.run({ type: "refresh" });
+  sockets[2].message({ type: "snapshot", generation: 8, snapshot });
+  expect(app.state.board.connection).toBe("connected");
+});
+
+it("通信失敗・回数制限では秘密を含む応答を画面に出さず、認証失効時には接続を破棄する", async () => {
+  const app = await resume();
+  sockets[0].message({ type: "lobby", generation: 4, room });
+  for (const status of [0, 429, 401]) {
+    if (status) app.reply({ error: token }, status);
+    await app.client.run({ type: "refresh" });
+    expect(app.state.error).not.toBe("");
+    expect(app.state.error).not.toContain(token);
+    expect(app.state.busy).toBe(false);
+  }
+  vi.runAllTimers();
+  expect(app.state.session).toBeNull();
+  expect(app.state.room).toBeNull();
+  expect(sockets[0].readyState).toBe(3);
+  expect(sockets).toHaveLength(1);
+});
+
+it("破棄後は遅れた応答・通知・復帰タイマーで再開しない", async () => {
+  const app = await resume();
+  sockets[0].message({ type: "lobby", generation: 4, room });
+  sockets[0].close();
+  const send = app.defer();
+  const pending = app.client.run({ type: "refresh" });
+  const before = app.state;
+  app.client.dispose();
+  send(Response.json({ room }));
+  await pending;
+  sockets[0].message({ type: "snapshot", generation: 4, snapshot });
+  vi.runAllTimers();
+  expect(app.state).toBe(before);
+  expect(sockets).toHaveLength(1);
+});
