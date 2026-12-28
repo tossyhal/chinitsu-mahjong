@@ -1187,11 +1187,28 @@ test("T20/T22 局間の未提示で続行不能でも精算を維持し、確定
     await t.start(B, C, "5", { points: [points, 200000 - points] });
     const before = t.current();
     before.clock.connections.B.disconnectedAt = 100;
-    const flow = createHandFlow(engine, memoryStore(t.writes), () => 60100);
-    await flow.receive(before, 101, { seat: "A", generation: 1 }, t.input("A", "tsumo"));
+    const interrupted = createHandFlow(
+      engine,
+      memoryStore(t.writes, {
+        prepareOpen: async () => {
+          throw Error("prepare failed");
+        },
+      }),
+      () => 101,
+    );
+    const received = interrupted.receive(
+      before,
+      101,
+      { seat: "A", generation: 1 },
+      t.input("A", "tsumo"),
+    );
+    if (points === 47000) await received;
+    else await assert.rejects(received, /prepare failed/);
     const saved = t.current();
     assert.equal(saved.kind, "settled");
     assert.equal(saved.clock.decision, null);
+    const flow = createHandFlow(engine, memoryStore(t.writes), () => 60101);
+    assert.equal(await flow.recover(saved), points === 47000 ? "ignored" : "held");
     const result = await flow.resolveHeld(saved, 60101);
     const after = t.current();
     assert.equal(after.kind, "settled");
