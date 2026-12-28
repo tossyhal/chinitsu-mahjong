@@ -2,7 +2,8 @@
   "extends": "../tsconfig.json",
   "compilerOptions": {
     "lib": ["ES2023"],
+    "allowImportingTsExtensions": true,
     "types": ["@cloudflare/workers-types", "node"]
   },
-  "include": ["index.ts", "index.test.ts"]
+  "include": ["**/*.ts"]
 }
