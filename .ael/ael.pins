@@ -179,6 +179,9 @@
     },
     "requirement.t22": {
       "verifier_files": {
+        "worker/accounts/admission.test.ts": {
+          "content_hash": "e76dd1d755d8cc3d282df6125952bf26bc4d532896ecd2dd9e74a0ed788c146f"
+        },
         "worker/accounts/seats.test.ts": {
           "content_hash": "c1ca26315eb646a54393b4942461a08f101ee6a2d0ea64fe79fbbca5898ce7f9"
         },
@@ -207,6 +210,13 @@
         }
       }
     },
+    "constraint.free_plan": {
+      "verifier_files": {
+        "worker/accounts/admission.test.ts": {
+          "content_hash": "e76dd1d755d8cc3d282df6125952bf26bc4d532896ecd2dd9e74a0ed788c146f"
+        }
+      }
+    },
     "invariant.commit_before_send": {
       "verifier_files": {
         "worker/table/hand-storage.test.ts": {
@@ -224,6 +234,14 @@
         },
         "worker/table/seat-view.test.ts": {
           "content_hash": "dc58d0da6b98ec2f3d0bae7ecf8b58a235eeabe93c9889ba3a1c53e0c037a87d"
+        }
+      }
+    },
+    "component.accounts": {
+      "signatures": {
+        "worker::accounts::admission::hasCapacity": {
+          "file": "worker/accounts/admission.ts",
+          "signature_hash": "0bb0a805c9262769d5b31b4623108de0c16d329580b95e6a191053c1b79f4a22"
         }
       }
     },
@@ -367,6 +385,10 @@
     },
     "operation.accounts::authorize": {
       "signatures": {
+        "worker::accounts::admission::admit": {
+          "file": "worker/accounts/admission.ts",
+          "signature_hash": "4d72cc4f599f10a3f4f274c2321fbde87b401a39c979112d04fc8a53c7aecb66"
+        },
         "worker::accounts::guests::authenticateGuest": {
           "file": "worker/accounts/guests.ts",
           "signature_hash": "48385a291c217038ff86088abd2c5a9232f4a5045db08103ac22268575aad1b5"
@@ -401,6 +423,9 @@
         }
       },
       "verifier_files": {
+        "worker/accounts/admission.test.ts": {
+          "content_hash": "e76dd1d755d8cc3d282df6125952bf26bc4d532896ecd2dd9e74a0ed788c146f"
+        },
         "worker/accounts/guests.test.ts": {
           "content_hash": "795a7c3cfffa7daeea1baf4fb4ca5214a08cd309fbaccff3b46b5d63129d153d"
         },
