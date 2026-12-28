@@ -2,4 +2,36 @@
 
 索子36枚で遊ぶ、二人用のオンライン清一色麻雀です。聴牌も和了も自分で判断し、誤った宣言には原則としてその場で役満払いを適用します。
 
-友人対戦のMVPを開発中です。ルールと受け入れ条件は[仕様書](docs/specification.md)、開発環境と契約の検査方法は[開発手順](AGENTS.md)を参照してください。
+友人対戦のMVPを開発中です。ルールと受け入れ条件は[仕様書](docs/specification.md)、契約の検査・レビュー方法は[開発手順](AGENTS.md)を参照してください。
+
+## ローカル開発
+
+Linux（glibc）またはmacOSのx86_64・ARM64で、mise、Git、Bash、curl、tar、SHA-256検査コマンドを用意します。
+
+```sh
+mise install --locked
+pnpm install --frozen-lockfile
+./scripts/ael bootstrap
+mise run dev
+```
+
+`http://127.0.0.1:8787/` に仮の起動画面が表示されます。対局や認証は未実装で、デザインは未決定です。終了するには `Ctrl-C` を押します。ポートが使用中なら起動は失敗します。
+
+Workerの疎通は別のターミナルから確認できます。
+
+```sh
+curl -i http://127.0.0.1:8787/api/health
+```
+
+`200` と `{"status":"ok"}` が返ります。これはWorkerの応答確認であり、ゲームや外部サービスの稼働確認ではありません。
+
+```sh
+mise run check  # 型・lint・format・Vitest
+mise run test   # Vitestのみ
+mise run build  # cf build。成果物は .cloudflare/output/v1/
+mise run spec   # AELと受け入れ条件のID・名称を照合
+```
+
+Vitestの対象は仮画面と `worker/` 直下の疎通テストです。卓の処理には別途Node.js標準のテストランナーを使用します。`mise run spec` はAELの契約変更が未承認の場合、終了コード3になります。試験実行や契約承認の代わりにはなりません。
+
+ローカル開発とビルドはCloudflare公式 `cf` CLIとViteプラグインを使い、ログインやデプロイを必要としません。タスクはCLIのテレメトリーを無効にし、Miniflareの `Request.cf` 情報の取得を抑止して既定の代替データを使います。デプロイ元は将来も `main` のみとし、実デプロイやCloudflareの設定変更は別途承認を得ます。

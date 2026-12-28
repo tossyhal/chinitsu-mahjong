@@ -35,6 +35,20 @@
         }
       }
     },
+    "component.client": {
+      "verifier_files": {
+        "src/App.test.tsx": {
+          "content_hash": "f74e07055cae5be642a1492eb0b53aede93610ece30792aca78492518410716b"
+        }
+      }
+    },
+    "component.gateway": {
+      "verifier_files": {
+        "worker/index.test.ts": {
+          "content_hash": "05eedd228a50e30b35cd3b7163b5c472fb1291f4182877ae70f40e2b01b1ec0a"
+        }
+      }
+    },
     "component.rules": {
       "signatures": {
         "engine::src::hand::is_complete": {
