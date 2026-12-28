@@ -129,15 +129,18 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
         );
       }
     } catch {
-      // 巡回では次の周に再試行する。既存のAlarmやクライアントの通知は更新しない。
-      if (source === "recovery") throw Error("Result recovery incomplete");
-      // 成功後の応答消失とも区別できない。同じ対戦・予約で再照合する。
+      // 無効は卓で確定済み。席解放後に応答を失うと次の巡回では拾えない。
+      if (result.kind === "invalid") this.publish(hand, notice);
+      // 戦績の反映を確認できない間は次戦を許可せず、同じ対戦・予約で再照合する。
       const now = Date.now();
       const retryAt = now + Math.min(3_600_000, Math.max(20_000, now - result.at));
       const alarm = await this.ctx.storage.getAlarm();
       if (alarm === null || alarm > retryAt) await this.ctx.storage.setAlarm(retryAt);
-      if (result.kind !== "invalid") notice.type = "pending";
-      this.publish(hand, notice);
+      if (source === "recovery") throw Error("Result recovery incomplete");
+      if (result.kind !== "invalid") {
+        notice.type = "pending";
+        this.publish(hand, notice);
+      }
       return notice;
     }
     this.publish(hand, notice);
