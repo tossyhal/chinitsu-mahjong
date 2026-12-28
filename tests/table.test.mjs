@@ -657,7 +657,8 @@ test("T10/T17 待機室の引き継ぎ後は旧接続や他席からの準備・
   } = await visitor.call("join", { roomId, invite: { code } });
   const old = host.connect(roomId);
   const previous = await old.next("lobby");
-  const other = await visitor.connect(roomId).next("lobby");
+  const visitorSocket = visitor.connect(roomId);
+  const other = await visitorSocket.next("lobby");
   const next = host.connect(roomId);
   const current = await next.next("lobby");
   assert.equal(current.generation, previous.generation + 1);
@@ -672,7 +673,14 @@ test("T10/T17 待機室の引き継ぎ後は旧接続や他席からの準備・
   assert.ok(!JSON.stringify(refreshed).includes(current.connectionId));
   assert.deepEqual(refreshed.room.ready, { A: false, B: false });
   await host.call("ready", { roomId, revision, connectionId: current.connectionId });
-  assert.equal((await next.next("lobby")).room.ready.A, true);
+  const [ready, seen] = await Promise.all([next.next("lobby"), visitorSocket.next("lobby")]);
+  assert.equal(ready.room.ready.A, true);
+  assert.equal(seen.room.ready.A, true);
+  assert.ok(
+    ready.connectionId === current.connectionId && seen.connectionId === other.connectionId,
+  );
+  assert.ok(!JSON.stringify(ready).includes(other.connectionId));
+  assert.ok(!JSON.stringify(seen).includes(current.connectionId));
   await host.call("leave", { roomId, revision, connectionId: current.connectionId });
   assert.equal((await visitor.call("refresh")).room, null);
 });
