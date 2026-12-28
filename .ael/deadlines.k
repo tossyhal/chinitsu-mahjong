@@ -24,5 +24,5 @@ impl.Bind(ref.component("table").operation("presence_changed")) {
 impl.Bind(ref.component("table").operation("accept")) {
     code = [impl.symbol("adjudicate", "worker/table/deadlines.ts")]
     verified_by = [impl.file("worker/table/deadlines.test.ts", "T16・T17：受付時刻、接続世代、局面版と席ごとの受付の照合。")]
-    unverified = [impl.Gap { reason = "認証、操作IDと内容による重複判定、形式・実牌の検証は未試験。" }]
+    unverified = [impl.Gap { reason = "受付済み操作の保持期間・容量、再起動後の再送は実際の卓では未検証。" }]
 }

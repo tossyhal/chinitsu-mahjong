@@ -103,11 +103,18 @@
         "worker::table::deadlines::adjudicate": {
           "file": "worker/table/deadlines.ts",
           "signature_hash": "e2727ca0456aaeb4a558b3e9de2a8fe5646cf5e1435e46fcd7a28d33f70d135f"
+        },
+        "worker::table::receipts::acceptAction": {
+          "file": "worker/table/receipts.ts",
+          "signature_hash": "5c572d086874f802215675f36652e41dd46d13884deb5307d17f47001035fa94"
         }
       },
       "verifier_files": {
         "worker/table/deadlines.test.ts": {
           "content_hash": "2f502870ae8679beb30a5907cd68a84f75061d6f2734379754caba7306f7051c"
+        },
+        "worker/table/receipts.test.ts": {
+          "content_hash": "838c016ede55ef0a7cdad885e2e98d18c3f4ad7b495737f95e2376f14cf9f4d4"
         }
       }
     },
