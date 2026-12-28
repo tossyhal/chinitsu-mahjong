@@ -1,5 +1,33 @@
 {
   "entities": {
+    "requirement.t01": {
+      "verifier_files": {
+        "engine/tests/round.rs": {
+          "content_hash": "cf7267a39e8cc5c6c8114c8934db426bf29b85d6d6e4a946dc9d2e55840073d4"
+        }
+      }
+    },
+    "requirement.t02": {
+      "verifier_files": {
+        "engine/tests/round.rs": {
+          "content_hash": "cf7267a39e8cc5c6c8114c8934db426bf29b85d6d6e4a946dc9d2e55840073d4"
+        }
+      }
+    },
+    "requirement.t03": {
+      "verifier_files": {
+        "engine/tests/round.rs": {
+          "content_hash": "cf7267a39e8cc5c6c8114c8934db426bf29b85d6d6e4a946dc9d2e55840073d4"
+        }
+      }
+    },
+    "requirement.t04": {
+      "verifier_files": {
+        "engine/tests/round.rs": {
+          "content_hash": "cf7267a39e8cc5c6c8114c8934db426bf29b85d6d6e4a946dc9d2e55840073d4"
+        }
+      }
+    },
     "constraint.acceptance_index": {
       "verifier_files": {
         ".mise/tasks/spec": {
@@ -18,6 +46,55 @@
       "verifier_files": {
         "worker/index.test.ts": {
           "content_hash": "05eedd228a50e30b35cd3b7163b5c472fb1291f4182877ae70f40e2b01b1ec0a"
+        }
+      }
+    },
+    "component.rules": {
+      "signatures": {
+        "engine::src::hand::is_complete": {
+          "file": "engine/src/hand.rs",
+          "signature_hash": "9cbad125981332ed99f06124f4f90f68e0e3fb821a113c27d8b548be4f0d377e"
+        },
+        "engine::src::hand::waits": {
+          "file": "engine/src/hand.rs",
+          "signature_hash": "63bbae4e0579e3515fc52d01b9b2f5f5959b41dd23e3d5487f8a804f33cc6fe3"
+        },
+        "engine::src::round::Round": {
+          "file": "engine/src/round.rs",
+          "signature_hash": "ccc8294caedc3b69138d6dacf0a8a9ab1c6821b66fa777f766f3988d27b05dbc"
+        },
+        "engine::src::tiles::Deal": {
+          "file": "engine/src/tiles.rs",
+          "signature_hash": "0435b2594601771f8d7645edd25f06362dd846501951e7c22732f529610b71d1"
+        }
+      },
+      "verifier_files": {
+        "engine/tests/exhaustive.rs": {
+          "content_hash": "fac19f1b20443b1e53dd7b6e0784a060f53c8e70e66f84a81e064c93c8fac72c"
+        },
+        "engine/tests/round.rs": {
+          "content_hash": "cf7267a39e8cc5c6c8114c8934db426bf29b85d6d6e4a946dc9d2e55840073d4"
+        }
+      }
+    },
+    "operation.rules::judge": {
+      "signatures": {
+        "engine::src::round::Round::apply": {
+          "file": "engine/src/round.rs",
+          "signature_hash": "72702654e82659beaa5e28a81b485caa961c83711e07dde423e09c0ffbd293c9"
+        },
+        "engine::src::round::Round::claim": {
+          "file": "engine/src/round.rs",
+          "signature_hash": "a2bef51286423ef66318d6bd42595a0662d164ffceddfe0a2892f5044c45481c"
+        },
+        "engine::src::round::Round::respond": {
+          "file": "engine/src/round.rs",
+          "signature_hash": "aeb9e5f78470268a753cd66a71355b64cd6aa13765bbbc7eebe4588fa7c53f97"
+        }
+      },
+      "verifier_files": {
+        "engine/tests/round.rs": {
+          "content_hash": "cf7267a39e8cc5c6c8114c8934db426bf29b85d6d6e4a946dc9d2e55840073d4"
         }
       }
     }
