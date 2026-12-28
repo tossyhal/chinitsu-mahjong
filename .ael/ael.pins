@@ -74,6 +74,13 @@
         }
       }
     },
+    "requirement.t11": {
+      "verifier_files": {
+        "worker/table/hand-storage.test.ts": {
+          "content_hash": "4c2c25aae2956129df129e7f56d51dafbf8cd5ce21e7d1fd8433dde84e0487a8"
+        }
+      }
+    },
     "requirement.t12": {
       "verifier_files": {
         "worker/table/hand.wasm.test.mts": {
@@ -89,8 +96,18 @@
     },
     "requirement.t16": {
       "verifier_files": {
+        "worker/table/hand-storage.test.ts": {
+          "content_hash": "4c2c25aae2956129df129e7f56d51dafbf8cd5ce21e7d1fd8433dde84e0487a8"
+        },
         "worker/table/hand.wasm.test.mts": {
           "content_hash": "3985a88a545817e115500b9f8dfd111111f7531c59d4ee29192cba7edfc78916"
+        }
+      }
+    },
+    "requirement.t17": {
+      "verifier_files": {
+        "worker/table/hand-storage.test.ts": {
+          "content_hash": "4c2c25aae2956129df129e7f56d51dafbf8cd5ce21e7d1fd8433dde84e0487a8"
         }
       }
     },
@@ -111,10 +128,31 @@
         }
       }
     },
+    "requirement.t22": {
+      "verifier_files": {
+        "worker/table/hand-storage.test.ts": {
+          "content_hash": "4c2c25aae2956129df129e7f56d51dafbf8cd5ce21e7d1fd8433dde84e0487a8"
+        }
+      }
+    },
+    "requirement.t23": {
+      "verifier_files": {
+        "worker/table/hand-storage.test.ts": {
+          "content_hash": "4c2c25aae2956129df129e7f56d51dafbf8cd5ce21e7d1fd8433dde84e0487a8"
+        }
+      }
+    },
     "constraint.acceptance_index": {
       "verifier_files": {
         ".mise/tasks/spec": {
           "content_hash": "6f0ffa2b5c7b1a99c1d1d90b49526f91c28e16fad0f709c2dbd4fd9039028e34"
+        }
+      }
+    },
+    "invariant.commit_before_send": {
+      "verifier_files": {
+        "worker/table/hand-storage.test.ts": {
+          "content_hash": "4c2c25aae2956129df129e7f56d51dafbf8cd5ce21e7d1fd8433dde84e0487a8"
         }
       }
     },
@@ -194,6 +232,10 @@
     },
     "component.table": {
       "signatures": {
+        "worker::table::hand-storage::createHandStorage": {
+          "file": "worker/table/hand-storage.ts",
+          "signature_hash": "65a2ef0eecd5f1852a7917bbe0a370d23eeb6d7618475da0afdd560976941e05"
+        },
         "worker::table::hand::createHandFlow": {
           "file": "worker/table/hand.ts",
           "signature_hash": "0a05bd5e8d52d4e327bf5b621d3cb39e72ba04f1703284a88635374bc1d41d0c"
@@ -208,6 +250,9 @@
         }
       },
       "verifier_files": {
+        "worker/table/hand-storage.test.ts": {
+          "content_hash": "4c2c25aae2956129df129e7f56d51dafbf8cd5ce21e7d1fd8433dde84e0487a8"
+        },
         "worker/table/hand.wasm.test.mts": {
           "content_hash": "3985a88a545817e115500b9f8dfd111111f7531c59d4ee29192cba7edfc78916"
         },
@@ -307,12 +352,19 @@
     },
     "operation.table::commit": {
       "signatures": {
+        "worker::table::hand-storage::createHandStorage": {
+          "file": "worker/table/hand-storage.ts",
+          "signature_hash": "65a2ef0eecd5f1852a7917bbe0a370d23eeb6d7618475da0afdd560976941e05"
+        },
         "worker::table::hand::createHandFlow": {
           "file": "worker/table/hand.ts",
           "signature_hash": "0a05bd5e8d52d4e327bf5b621d3cb39e72ba04f1703284a88635374bc1d41d0c"
         }
       },
       "verifier_files": {
+        "worker/table/hand-storage.test.ts": {
+          "content_hash": "4c2c25aae2956129df129e7f56d51dafbf8cd5ce21e7d1fd8433dde84e0487a8"
+        },
         "worker/table/hand.wasm.test.mts": {
           "content_hash": "3985a88a545817e115500b9f8dfd111111f7531c59d4ee29192cba7edfc78916"
         }

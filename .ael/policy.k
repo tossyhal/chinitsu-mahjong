@@ -64,7 +64,7 @@ ael.Invariant("commit_before_send") {
 }
 
 impl.Bind(ref.invariant("commit_before_send")) {
-    unverified = [impl.Gap { reason = "T11・T16・T20・T22・T23：遅延、切断、保存失敗、再起動からの復旧試験は未実装。" }]
+    unverified = [impl.Gap { reason = "T11・T16・T20・T22・T23：実卓の永続化と配信の境界、戦績反映を含む障害復旧は未検証。" }]
 }
 
 ael.Invariant("result_once") {

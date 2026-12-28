@@ -1,0 +1,34 @@
+import ael.impl
+import ael.ref
+
+impl.Bind(ref.component("table")) {
+    owns = [impl.glob("worker/table/hand-storage.ts")]
+    code = [impl.symbol("createHandStorage", "worker/table/hand-storage.ts")]
+    verified_by = [impl.file("worker/table/hand-storage.test.ts", "Node SQLite で現局の一行保存、20回の二段保存の更新行数と物理予約の再利用を確認する。")]
+}
+
+impl.Bind(ref.component("table").operation("commit")) {
+    code = [impl.symbol("createHandStorage", "worker/table/hand-storage.ts")]
+    verified_by = [impl.file("worker/table/hand-storage.test.ts", "現局の形式・ルール版、処理済み操作、未提示と受付開始、保存失敗時の復元を検査する。")]
+    unverified = [impl.Gap { reason = "本番DOの永続化・出力ゲートと配信、形式移行、局間・新局開始前をまたぐ保存と再送、独立した障害照合は対象外。" }]
+}
+
+impl.Bind(ref.invariant("commit_before_send")) {
+    verified_by = [impl.file("worker/table/hand-storage.test.ts", "SQLiteの書込・同期と通知準備の失敗時に未保存の判断を通知しない。復元時に残り考慮時間と合わない期限を拒否する。")]
+}
+
+impl.Bind(ref.requirement("t11")) {
+    verified_by = [impl.file("worker/table/hand-storage.test.ts", "局面の保存後にアダプターを再生成し、接続世代と元の受付・期限を再読込する。")]
+}
+impl.Bind(ref.requirement("t16")) {
+    verified_by = [impl.file("worker/table/hand-storage.test.ts", "保存・通知準備の後に起算し、早い予約では判断を更新せず、切断期限を優先する。")]
+}
+impl.Bind(ref.requirement("t17")) {
+    verified_by = [impl.file("worker/table/hand-storage.test.ts", "世代交代後も同じ局面版・確定済み操作を復元し、旧世代の入力と現世代の再送を区別する。")]
+}
+impl.Bind(ref.requirement("t22")) {
+    verified_by = [impl.file("worker/table/hand-storage.test.ts", "模擬Alarmの登録失敗で一括保存を戻し、未提示中の切断期限到来は敗北でなく保留する。")]
+}
+impl.Bind(ref.requirement("t23")) {
+    verified_by = [impl.file("worker/table/hand-storage.test.ts", "双方不在の保存で予約を早め、10秒での無効確定後は再起動でも再予約しない。")]
+}
