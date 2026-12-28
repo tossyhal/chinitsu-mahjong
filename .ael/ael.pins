@@ -216,6 +216,19 @@
         }
       }
     },
+    "operation.accounts::record_result": {
+      "signatures": {
+        "worker::accounts::results::recordResult": {
+          "file": "worker/accounts/results.ts",
+          "signature_hash": "4bc6f53593aca2ccf77a5ec85d6e6dc0d1cbc83bba1fa3f9ff1bfd6afd6aee58"
+        }
+      },
+      "verifier_files": {
+        "worker/accounts/results.test.ts": {
+          "content_hash": "9de5d32bce9697102babf10b07aabbe20c7041fc2fd70a3cc8cb93db698739b1"
+        }
+      }
+    },
     "operation.rules::judge": {
       "signatures": {
         "engine::src::round::Round::apply": {

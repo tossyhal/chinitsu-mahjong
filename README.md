@@ -27,14 +27,14 @@ curl -i http://127.0.0.1:8787/api/health
 
 ```sh
 mise run check  # 型・lint・formatと下記のテスト
-mise run test   # Vitestと卓のNode.jsテスト
+mise run test   # Vitestと卓・戦績のNode.jsテスト
 mise run build  # cf build。成果物は .cloudflare/output/v1/
 mise run spec   # AELと受け入れ条件のID・名称を照合
 ```
 
 `mise run test-wasm` では実Wasmを使い、卓の入力受付・時計・精算・席別表示を通して仕様書のT01〜T04の基本経路を検証します。保存先はテスト用のメモリです。実際の通信や永続化、流局申告、槓、対戦全体の進行は対象外です。
 
-Vitestの対象は仮画面と `worker/` 直下の疎通テストです。卓の処理には別途Node.js標準のテストランナーを使用します。`mise run spec` はAELの契約変更が未承認の場合、終了コード3になります。試験実行や契約承認の代わりにはなりません。
+Vitestの対象は仮画面と `worker/` 直下の疎通テストです。卓と戦績の処理にはNode.js標準のテストランナーを使用します。戦績の試験は `worker/accounts/results.sql` を一時的なSQLiteに適用し、勝敗・引き分けと連勝の一括反映、応答消失後の再送を検証します。実際のD1への接続や設定変更は行いません。`mise run spec` はAELの契約変更が未承認の場合、終了コード3になります。試験実行や契約承認の代わりにはなりません。
 
 PRのCIでは上記の検査に加え、Rust 1.93.1のfmt・clippy・テスト・Wasmビルドと、ネイティブ版とWasm版の局再生の照合を実行します。ローカルで照合と転送込みの計測を行うには、Rustと `wasm32-unknown-unknown` ターゲットを用意し、`mise run test-wasm` を実行します。[ルールエンジン](engine/README.md)と[サーバー専用Wasm](engine-wasm/README.md)に検査範囲を記載しています。
 
