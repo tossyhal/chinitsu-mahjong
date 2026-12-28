@@ -47,9 +47,9 @@ furiten, the wall, detailed engine errors or declaration validity to clients.
   tracks ippatsu through the next draw unless a call interrupts it.
 - Kan, rinshan, chankan, post-riichi kan, exhaustive-draw declarations and
   settlement, next-round/match progression, clocks, networking, random
-  shuffling, persistent serialization and a Wasm interface are not implemented.
-  A successful `wasm32-unknown-unknown` crate build is not an integration or
-  native-versus-Wasm runtime equivalence test.
+  shuffling and persistent serialization are not implemented in this crate.
+- The [server-only Wasm adapter](../engine-wasm/README.md) runs the same
+  engine. Use `mise run test-wasm` to compare native and Wasm replay.
 - The crate does not decide which actions to display. The table and client must
   satisfy the no-hints and public-information rules independently.
 

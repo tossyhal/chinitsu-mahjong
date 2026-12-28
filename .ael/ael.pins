@@ -2,6 +2,9 @@
   "entities": {
     "requirement.t01": {
       "verifier_files": {
+        "engine-wasm/tests/wasm.test.mjs": {
+          "content_hash": "9c7e09297dc0dacff25945271e0bbf2a0facd239142fd4ceef8c31aaf54d1523"
+        },
         "engine/tests/round.rs": {
           "content_hash": "f74470abf0b31c914025610b4b4d179e6ace90611fc2431ebd45216630f045c6"
         }
@@ -9,6 +12,9 @@
     },
     "requirement.t02": {
       "verifier_files": {
+        "engine-wasm/tests/wasm.test.mjs": {
+          "content_hash": "9c7e09297dc0dacff25945271e0bbf2a0facd239142fd4ceef8c31aaf54d1523"
+        },
         "engine/tests/round.rs": {
           "content_hash": "f74470abf0b31c914025610b4b4d179e6ace90611fc2431ebd45216630f045c6"
         }
@@ -16,6 +22,9 @@
     },
     "requirement.t03": {
       "verifier_files": {
+        "engine-wasm/tests/wasm.test.mjs": {
+          "content_hash": "9c7e09297dc0dacff25945271e0bbf2a0facd239142fd4ceef8c31aaf54d1523"
+        },
         "engine/tests/round.rs": {
           "content_hash": "f74470abf0b31c914025610b4b4d179e6ace90611fc2431ebd45216630f045c6"
         }
@@ -23,6 +32,9 @@
     },
     "requirement.t04": {
       "verifier_files": {
+        "engine-wasm/tests/wasm.test.mjs": {
+          "content_hash": "9c7e09297dc0dacff25945271e0bbf2a0facd239142fd4ceef8c31aaf54d1523"
+        },
         "engine/tests/round.rs": {
           "content_hash": "f74470abf0b31c914025610b4b4d179e6ace90611fc2431ebd45216630f045c6"
         }
@@ -68,6 +80,18 @@
     },
     "component.rules": {
       "signatures": {
+        "engine-wasm::src::bridge::createRoundEngine": {
+          "file": "engine-wasm/src/bridge.ts",
+          "signature_hash": "8b02ec525687e4dfb8dbfc04e3705ee383acc76f0b83d3ecbde3146ebe2afe8c"
+        },
+        "engine-wasm::src::bridge::encodeRequest": {
+          "file": "engine-wasm/src/bridge.ts",
+          "signature_hash": "92517b723a290169f50560d99fe708417f8e6b1d60141cc75ab0894b74b4b0e8"
+        },
+        "engine-wasm::src::lib::evaluate": {
+          "file": "engine-wasm/src/lib.rs",
+          "signature_hash": "d0fce99bf29594ef48ad6efa541b5e2d12e8ae1d6c6cc0ffe4a3e8f6e1c24de7"
+        },
         "engine::src::hand::any_decomposition": {
           "file": "engine/src/hand.rs",
           "signature_hash": "2dde8d82875e4edb76e328357fec79ccf3a551d247506c321c58d041894f6870"
@@ -90,6 +114,12 @@
         }
       },
       "verifier_files": {
+        "engine-wasm/tests/boundary.rs": {
+          "content_hash": "1b963cbf1174167b22c00042a581f973941a2c6ce1358a76fd27676b36dfd156"
+        },
+        "engine-wasm/tests/wasm.test.mjs": {
+          "content_hash": "9c7e09297dc0dacff25945271e0bbf2a0facd239142fd4ceef8c31aaf54d1523"
+        },
         "engine/tests/exhaustive.rs": {
           "content_hash": "fac19f1b20443b1e53dd7b6e0784a060f53c8e70e66f84a81e064c93c8fac72c"
         },
