@@ -1,0 +1,28 @@
+import ael.ref
+import ael.impl
+
+impl.Bind(ref.component("table")) {
+    owns = [impl.glob("worker/table/deadlines.ts")]
+}
+
+impl.Bind(ref.component("table").operation("expire")) {
+    code = [
+        impl.symbol("nextDeadline", "worker/table/deadlines.ts")
+        impl.symbol("adjudicate", "worker/table/deadlines.ts")
+        impl.symbol("markSettled", "worker/table/deadlines.ts")
+    ]
+    verified_by = [impl.file("worker/table/deadlines.test.ts", "T09・T11・T16・T23：判断と切断の論理期限、同時到来、遅延と終局の優先順。")]
+    unverified = [impl.Gap { reason = "時間切れ後のルール裁定、卓の保存・物理アラームとの統合は未試験。" }]
+}
+
+impl.Bind(ref.component("table").operation("presence_changed")) {
+    code = [impl.symbol("adjudicate", "worker/table/deadlines.ts")]
+    verified_by = [impl.file("worker/table/deadlines.test.ts", "T11・T17・T23：世代交代、片側60秒と双方連続10秒、元の期限の復元。")]
+    unverified = [impl.Gap { reason = "接続の検出、認証済み世代の一括保存と再送は未試験。" }]
+}
+
+impl.Bind(ref.component("table").operation("accept")) {
+    code = [impl.symbol("adjudicate", "worker/table/deadlines.ts")]
+    verified_by = [impl.file("worker/table/deadlines.test.ts", "T16・T17：受付時刻、接続世代、局面版と席ごとの受付の照合。")]
+    unverified = [impl.Gap { reason = "認証、操作IDと内容による重複判定、形式・実牌の検証は未試験。" }]
+}
