@@ -10,4 +10,4 @@ cargo clippy --manifest-path "$manifest" --locked --lib --target wasm32-unknown-
 cargo test --manifest-path "$manifest" --locked
 cargo build --manifest-path "$manifest" --locked --release --lib --target wasm32-unknown-unknown
 cargo build --manifest-path "$manifest" --locked --release --example native-replay
-node --test engine-wasm/tests/wasm.test.mjs
+node --test --test-concurrency=1 engine-wasm/tests/wasm.test.mjs worker/table/*.wasm.test.mts

@@ -1,7 +1,7 @@
 import type { Position, RoundState, Scoring } from "../../engine-wasm/src/bridge.ts";
 import type { Seat } from "./deadlines.ts";
 
-type Context = { dealer: Seat; honba: number; tileIds: readonly string[] };
+type Context = { dealer: Seat; honba: number; tileIds: readonly string[] | null };
 type Player = RoundState["players"][number];
 const ranks = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
 
@@ -233,13 +233,15 @@ export function seatView(state: RoundState, seat: Seat, { tileIds, dealer, honba
   check(dealer === "A" || dealer === "B");
   checkInventory(state);
   check(Array.isArray(state.points) && state.points.length === 2);
-  check(Array.isArray(tileIds) && tileIds.length === 36);
-  const ids = new Set<string>();
-  for (const id of tileIds) {
-    check(typeof id === "string" && /^[0-9a-f]{32}$/i.test(id));
-    ids.add(id.toLowerCase());
+  if (tileIds !== null) {
+    check(Array.isArray(tileIds) && tileIds.length === 36);
+    const ids = new Set<string>();
+    for (const id of tileIds) {
+      check(typeof id === "string" && /^[0-9a-f]{32}$/i.test(id));
+      ids.add(id.toLowerCase());
+    }
+    check(ids.size === 36);
   }
-  check(ids.size === 36);
   const [a, b] = state.players;
   const common = {
     seat,
@@ -250,6 +252,7 @@ export function seatView(state: RoundState, seat: Seat, { tileIds, dealer, honba
     players: { A: publicPlayer(a, state.points[0]), B: publicPlayer(b, state.points[1]) },
   };
   if (state.status === "ongoing" || state.status === "draw_pending") {
+    check(tileIds !== null);
     const hand = privateHand(seat === "A" ? a : b, tileIds);
     if (state.status === "draw_pending") {
       check(
