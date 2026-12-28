@@ -33,7 +33,7 @@ ael.Invariant("no_hints") {
     statement = "公開条件が等しいなら、宣言前の操作、応答時間、通信、復帰経路から正誤を判別できない。"
 }
 impl.Bind(ref.invariant("no_hints")) {
-    unverified = [impl.Gap { reason = "T02・T03・T05・T12・T14：画面と通信の対照試験は未実装。" }]
+    unverified = [impl.Gap { reason = "T02・T03・T05・T12・T14：実卓の通信・復帰後の時間、音、フォーカスと通知の対照は未検証。" }]
 }
 
 ael.Invariant("receipt_before_penalty") {
