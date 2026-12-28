@@ -5,5 +5,5 @@
     "allowImportingTsExtensions": true,
     "types": ["@cloudflare/workers-types", "node"]
   },
-  "include": ["**/*.ts"]
+  "include": ["**/*.ts", "../engine-wasm/src/bridge.ts"]
 }

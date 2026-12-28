@@ -1,0 +1,373 @@
+//! Server-only, deterministic replay of an initial deal and accepted actions.
+
+use std::fmt::Write;
+
+use chinitsu_engine::{
+    round::{
+        Action, ChomboReason, Error, MeldKind, Outcome, Phase, RiichiKind, Round, Scoring, Seat,
+        WinMethod, WinningGroup, WinningShape, Yaku, Yakuman,
+    },
+    tiles::{Deal, Tile},
+};
+
+const HEADER_BYTES: usize = 51;
+const ACTION_BYTES: usize = 4;
+pub const MAX_ACTIONS: usize = 64;
+pub const MAX_INPUT_BYTES: usize = HEADER_BYTES + ACTION_BYTES * MAX_ACTIONS;
+const UNUSED: u8 = u8::MAX;
+
+fn error(reason: &str, action_index: Option<usize>) -> Vec<u8> {
+    match action_index {
+        Some(index) => {
+            format!("{{\"status\":\"error\",\"error\":\"{reason}\",\"action_index\":{index}}}")
+        }
+        None => format!("{{\"status\":\"error\",\"error\":\"{reason}\"}}"),
+    }
+    .into_bytes()
+}
+
+fn seat(value: u8) -> Option<Seat> {
+    match value {
+        0 => Some(Seat::First),
+        1 => Some(Seat::Second),
+        _ => None,
+    }
+}
+
+fn seat_number(value: Seat) -> u8 {
+    match value {
+        Seat::First => 0,
+        Seat::Second => 1,
+    }
+}
+
+fn engine_error(value: Error) -> &'static str {
+    match value {
+        Error::InvalidBalances => "invalid_balances",
+        Error::WrongSeatOrPhase => "wrong_seat_or_phase",
+        Error::TileNotOwned => "tile_not_owned",
+        Error::DuplicateTile => "duplicate_tile",
+        Error::ForbiddenDiscard => "forbidden_discard",
+    }
+}
+
+fn action(bytes: &[u8]) -> Result<(Seat, Action), &'static str> {
+    let actor = seat(bytes[0]).ok_or("invalid_seat")?;
+    let tile = |value| Tile::new(value).ok_or("invalid_tile");
+    let action = match (bytes[1], bytes[2], bytes[3]) {
+        (0, id, UNUSED) => Action::Discard(tile(id)?),
+        (1, id, UNUSED) => Action::Riichi(tile(id)?),
+        (2, UNUSED, UNUSED) => Action::Tsumo,
+        (3, UNUSED, UNUSED) => Action::Ron,
+        (4, UNUSED, UNUSED) => Action::Pass,
+        (5, first, second) => Action::Chi([tile(first)?, tile(second)?]),
+        (6, first, second) => Action::Pon([tile(first)?, tile(second)?]),
+        _ => return Err("invalid_action_encoding"),
+    };
+    Ok((actor, action))
+}
+
+/// Replays a bounded binary request. The returned JSON is secret server data.
+/// Invalid input returns an error and never a round result.
+pub fn evaluate(input: &[u8]) -> Vec<u8> {
+    if input.len() < HEADER_BYTES || input.len() > MAX_INPUT_BYTES {
+        return error("invalid_length", None);
+    }
+    if input[0] != 1 {
+        return error("unsupported_version", None);
+    }
+    let count = usize::from(input[50]);
+    if count > MAX_ACTIONS || input.len() != HEADER_BYTES + count * ACTION_BYTES {
+        return error("invalid_length", None);
+    }
+    let mut order = [Tile::new(0).unwrap(); 36];
+    for (slot, &id) in order.iter_mut().zip(&input[1..37]) {
+        let Some(tile) = Tile::new(id) else {
+            return error("invalid_tile", None);
+        };
+        *slot = tile;
+    }
+    let Some(dealer) = seat(input[37]) else {
+        return error("invalid_seat", None);
+    };
+    let deal = match Deal::new(order) {
+        Ok(deal) => deal,
+        Err(_) => return error("invalid_deal", None),
+    };
+    let points = [
+        i32::from_le_bytes(input[38..42].try_into().unwrap()),
+        i32::from_le_bytes(input[42..46].try_into().unwrap()),
+    ];
+    let deposits = u16::from_le_bytes(input[46..48].try_into().unwrap());
+    let honba = u16::from_le_bytes(input[48..50].try_into().unwrap());
+    let actions = match input[HEADER_BYTES..]
+        .chunks_exact(ACTION_BYTES)
+        .enumerate()
+        .map(|(index, bytes)| action(bytes).map_err(|reason| (index, reason)))
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(actions) => actions,
+        Err((index, reason)) => return error(reason, Some(index)),
+    };
+    let mut round = match Round::start(deal, dealer, points, deposits, honba) {
+        Ok(round) => round,
+        Err(reason) => return error(engine_error(reason), None),
+    };
+    for (index, (actor, action)) in actions.into_iter().enumerate() {
+        round = match round.apply(actor, action) {
+            Ok(next) => next,
+            Err(reason) => return error(engine_error(reason), Some(index)),
+        };
+    }
+    result_json(&round).into_bytes()
+}
+
+fn yaku_name(yaku: &Yaku) -> &'static str {
+    match yaku {
+        Yaku::Riichi => "riichi",
+        Yaku::Ippatsu => "ippatsu",
+        Yaku::MenzenTsumo => "menzen_tsumo",
+        Yaku::Pinfu => "pinfu",
+        Yaku::Iipeikou => "iipeikou",
+        Yaku::Tanyao => "tanyao",
+        Yaku::Haitei => "haitei",
+        Yaku::Houtei => "houtei",
+        Yaku::DoubleRiichi => "double_riichi",
+        Yaku::Chiitoitsu => "chiitoitsu",
+        Yaku::Toitoi => "toitoi",
+        Yaku::Sanankou => "sanankou",
+        Yaku::Ittsu => "ittsu",
+        Yaku::Ryanpeikou => "ryanpeikou",
+        Yaku::Junchan => "junchan",
+        Yaku::Chinitsu => "chinitsu",
+    }
+}
+
+fn yakuman_name(yaku: &Yakuman) -> &'static str {
+    match yaku {
+        Yakuman::HeavenlyHand => "heavenly_hand",
+        Yakuman::EarthlyHand => "earthly_hand",
+        Yakuman::FourConcealedTriplets => "four_concealed_triplets",
+        Yakuman::AllGreen => "all_green",
+        Yakuman::NineGates => "nine_gates",
+        Yakuman::FourConcealedTripletsSingleWait => "four_concealed_triplets_single_wait",
+        Yakuman::PureNineGates => "pure_nine_gates",
+    }
+}
+
+fn write_scoring(json: &mut String, scoring: &Scoring) {
+    let (shape, deposits) = match scoring {
+        Scoring::Normal {
+            yaku,
+            han,
+            deposits,
+            shape,
+            ..
+        } => {
+            let names: Vec<_> = yaku.iter().map(yaku_name).collect();
+            write!(json, r#"{{"kind":"normal","yaku":{names:?},"han":{han}"#).unwrap();
+            (shape, deposits)
+        }
+        Scoring::Settled {
+            yakuman,
+            multiplier,
+            deposits,
+            shape,
+            ..
+        } => {
+            let names: Vec<_> = yakuman.iter().map(yakuman_name).collect();
+            write!(
+                json,
+                r#"{{"kind":"yakuman","yakuman":{names:?},"multiplier":{multiplier}"#
+            )
+            .unwrap();
+            (shape, deposits)
+        }
+    };
+    write!(
+        json,
+        r#","payment":{},"deposits":{deposits},"shape":"#,
+        scoring.payment()
+    )
+    .unwrap();
+    match shape {
+        WinningShape::Standard {
+            pair,
+            melds,
+            winning,
+        } => {
+            write!(
+                json,
+                r#"{{"kind":"standard","pair":{pair},"melds":{melds:?},"winning":"#
+            )
+            .unwrap();
+            match winning {
+                WinningGroup::Pair => json.push_str("\"pair\""),
+                WinningGroup::Meld(index) => write!(json, "{index}").unwrap(),
+            }
+        }
+        WinningShape::SevenPairs {
+            pairs,
+            winning_pair,
+        } => {
+            write!(
+                json,
+                r#"{{"kind":"seven_pairs","pairs":{pairs:?},"winning_pair":{winning_pair}"#
+            )
+            .unwrap();
+        }
+    }
+    json.push_str("}}");
+}
+
+fn result_json(round: &Round) -> String {
+    let status = match round.phase() {
+        Phase::Ended(Outcome::Win { .. }) => "win_settled",
+        Phase::Ended(Outcome::Chombo { .. }) => "chombo",
+        Phase::Ended(Outcome::ExhaustiveDraw) => "draw_pending",
+        _ => "ongoing",
+    };
+    let mut json = format!(
+        "{{\"status\":\"{status}\",\"points\":{:?},\"deposits\":{},\"wall_remaining\":{},\"inventory_valid\":{},\"players\":[",
+        round.points(),
+        round.deposits(),
+        round.wall_len(),
+        round.inventory_is_valid()
+    );
+    for (index, position) in [Seat::First, Seat::Second].into_iter().enumerate() {
+        if index > 0 {
+            json.push(',');
+        }
+        let player = round.player(position);
+        let concealed: Vec<_> = player.concealed().iter().map(|tile| tile.id()).collect();
+        write!(json, "{{\"concealed\":{concealed:?},\"drawn\":").unwrap();
+        match player.drawn() {
+            Some(tile) => write!(json, "{}", tile.id()).unwrap(),
+            None => json.push_str("null"),
+        }
+        json.push_str(",\"river\":[");
+        for (index, discard) in player.river().iter().enumerate() {
+            if index > 0 {
+                json.push(',');
+            }
+            write!(
+                json,
+                "{{\"tile\":{},\"claimed\":{}}}",
+                discard.tile.id(),
+                discard.claimed
+            )
+            .unwrap();
+        }
+        json.push_str("],\"melds\":[");
+        for (index, meld) in player.melds().iter().enumerate() {
+            if index > 0 {
+                json.push(',');
+            }
+            let kind = match meld.kind {
+                MeldKind::Chi => "chi",
+                MeldKind::Pon => "pon",
+            };
+            let tiles = meld.tiles.map(|tile| tile.id());
+            write!(json, "{{\"kind\":\"{kind}\",\"tiles\":{tiles:?}}}").unwrap();
+        }
+        let riichi = match player.riichi() {
+            Some(RiichiKind::Single) => "\"single\"",
+            Some(RiichiKind::Double) => "\"double\"",
+            None => "null",
+        };
+        write!(json, "],\"riichi\":{riichi}}}").unwrap();
+    }
+    json.push_str("],\"phase\":");
+    match round.phase() {
+        Phase::Discard { seat, forbidden } => {
+            write!(
+                json,
+                "{{\"kind\":\"discard\",\"seat\":{},\"forbidden\":{forbidden:?}}}",
+                seat_number(*seat)
+            )
+            .unwrap();
+        }
+        Phase::Response {
+            discarder,
+            tile,
+            riichi_pending,
+        } => {
+            write!(json, "{{\"kind\":\"response\",\"discarder\":{},\"tile\":{},\"riichi_pending\":{riichi_pending}}}", seat_number(*discarder), tile.id()).unwrap();
+        }
+        Phase::Ended(outcome) => {
+            json.push_str("{\"kind\":\"ended\",\"outcome\":");
+            match outcome {
+                Outcome::ExhaustiveDraw => json.push_str("{\"kind\":\"exhaustive_draw\"}"),
+                Outcome::Chombo {
+                    offender,
+                    reason,
+                    payment,
+                } => {
+                    let reason = match reason {
+                        ChomboReason::InvalidTsumo => "invalid_tsumo",
+                        ChomboReason::InvalidRon => "invalid_ron",
+                        ChomboReason::NotenRiichi => "noten_riichi",
+                        ChomboReason::InvalidCall => "invalid_call",
+                    };
+                    write!(json, "{{\"kind\":\"chombo\",\"offender\":{},\"reason\":\"{reason}\",\"payment\":{payment}}}", seat_number(*offender)).unwrap();
+                }
+                Outcome::Win {
+                    winner,
+                    method,
+                    tile,
+                    scoring,
+                } => {
+                    let method = match method {
+                        WinMethod::Tsumo => "tsumo",
+                        WinMethod::Ron => "ron",
+                    };
+                    write!(json, "{{\"kind\":\"win\",\"winner\":{},\"method\":\"{method}\",\"tile\":{},\"scoring\":", seat_number(*winner), tile.id()).unwrap();
+                    write_scoring(&mut json, scoring);
+                    json.push('}');
+                }
+            }
+            json.push('}');
+        }
+    }
+    json.push('}');
+    json
+}
+
+#[cfg(target_arch = "wasm32")]
+mod wasm {
+    use super::{MAX_INPUT_BYTES, error, evaluate};
+
+    #[link(wasm_import_module = "chinitsu_host")]
+    unsafe extern "C" {
+        fn read_word(offset: u32) -> u32;
+        fn write_word(offset: u32, word: u32, len: u32);
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn chinitsu_run(input_len: u32) -> u32 {
+        let output = if input_len as usize > MAX_INPUT_BYTES {
+            error("invalid_length", None)
+        } else {
+            let mut input = vec![0; input_len as usize];
+            for (index, chunk) in input.chunks_mut(4).enumerate() {
+                // The host supplies a value, not a pointer, and owns the input buffer.
+                let word = unsafe { read_word((index * 4) as u32) }.to_le_bytes();
+                chunk.copy_from_slice(&word[..chunk.len()]);
+            }
+            evaluate(&input)
+        };
+        for (index, chunk) in output.chunks(4).enumerate() {
+            let mut bytes = [0; 4];
+            bytes[..chunk.len()].copy_from_slice(chunk);
+            // The host checks output offsets and copies the value into its own buffer.
+            unsafe {
+                write_word(
+                    (index * 4) as u32,
+                    u32::from_le_bytes(bytes),
+                    chunk.len() as u32,
+                )
+            };
+        }
+        output.len() as u32
+    }
+}
