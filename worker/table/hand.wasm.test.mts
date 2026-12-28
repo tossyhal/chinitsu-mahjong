@@ -94,6 +94,10 @@ function table() {
     view,
     input,
     send,
+    presence(at: number, seat: Seat, type: "disconnect" | "reconnect", generation = 1) {
+      time = at;
+      return flow.presence(current(), at, { seat, generation }, type);
+    },
     setTime: (now: number) => {
       time = now;
     },
@@ -212,6 +216,51 @@ test("T12/T17 別席、旧世代、偽の点数と他席の牌は裁定せず、
   assert.equal(t.view("B").lastOperationId, null);
 });
 
+test("T17 引き継ぎ後は旧端末の誤ロン・切断・自動復帰を無視し、新端末だけが元の受付で確定", async () => {
+  const t = table();
+  await t.start(C, B, "5");
+  await t.send("A", "discard");
+  const before = t.current();
+  const request = t.input("B", "draw");
+  assert.equal(await t.presence(200, "B", "reconnect"), "accepted");
+  before.clock.connections.B.generation = 2;
+  const count = t.writes.length;
+  const old = { seat: "B", generation: 1 } as const;
+  assert.equal(await t.flow.receive(t.current(), 201, old, t.input("B", "ron")), "rejected");
+  assert.equal(await t.presence(202, "B", "disconnect"), "ignored");
+  assert.equal(await t.presence(203, "B", "reconnect"), "ignored");
+  assert.equal(t.writes.length, count);
+  assert.deepEqual(t.current(), before);
+  const mobile = { seat: "B", generation: 2 } as const;
+  assert.equal(await t.flow.receive(t.current(), 204, mobile, request), "accepted");
+  assert.equal(await t.flow.receive(t.current(), 205, mobile, request), "duplicate");
+  assert.equal(t.view("B").board.players.B.handCount, 14);
+  assert.equal(t.current().version, 2);
+});
+
+test("T11 切断で山も受付も変えず、重複通知があっても60秒ちょうどから復帰より敗北を優先", async () => {
+  for (const elapsed of [59000, 59999, 60000, 60001]) {
+    const t = table();
+    await t.start(A, C, "5");
+    const before = t.current();
+    assert.equal(await t.presence(100, "A", "disconnect"), "accepted");
+    assert.equal(await t.presence(200, "A", "disconnect"), "ignored");
+    before.clock.connections.A.disconnectedAt = 100;
+    assert.deepEqual(t.current(), before);
+    const result = await t.presence(100 + elapsed, "A", "reconnect");
+    if (elapsed < 60000) {
+      assert.equal(result, "accepted");
+      before.clock.connections.A.generation = 2;
+      before.clock.connections.A.disconnectedAt = null;
+      assert.deepEqual(t.current(), before);
+    } else {
+      assert.equal(result, "ended");
+      assert.equal(t.current().version, 0);
+      assert.deepEqual(t.current().clock.result, { kind: "disconnect", loser: "A", at: 60100 });
+    }
+  }
+});
+
 test("T16 保存後だけ次の判断を開き、遅延した時間切れは次の打牌まで進めない", async () => {
   const t = table();
   await t.start(A, C, "5");
@@ -233,6 +282,36 @@ test("T16 保存後だけ次の判断を開き、遅延した時間切れは次�
   assert.equal(view.decision?.phase, "discard");
   assert.equal(view.board.players.B.handCount, 14);
   assert.equal(view.board.players.B.river.length, 0);
+});
+
+test("T16 判断期限以降の切断は自動打牌と同時に保存し、次の提示が遅れても入口から60秒", async () => {
+  for (const delay of [0, 1, 30000]) {
+    const t = table();
+    await t.start(A, C, "5");
+    const hand = t.current();
+    const at = hand.clock.decision!.deadline + delay;
+    t.setTime(at + 5000);
+    const connection = { seat: "A", generation: 1 } as const;
+    assert.equal(await t.flow.presence(hand, at, connection, "disconnect"), "accepted");
+    const pending = t.writes.at(-2)!;
+    assert.equal(pending.version, 1);
+    assert.equal(pending.clock.decision, null);
+    assert.equal(pending.clock.connections.A.disconnectedAt, at);
+    assert.equal(t.view("B").board.players.A.river.length, 1);
+    assert.equal(t.view("B").decision?.openedAt, at + 5000);
+    assert.equal(await t.flow.alarm(t.current(), at + 60000), "ended");
+    assert.deepEqual(t.current().clock.result, { kind: "disconnect", loser: "A", at: at + 60000 });
+  }
+});
+
+test("T16/T17 旧世代の切断でも到来済みの判断だけを進め、現世代の切断時計は始めない", async () => {
+  const t = table();
+  await t.start(A, C, "5");
+  await t.presence(200, "A", "reconnect");
+  assert.equal(await t.presence(60100, "A", "disconnect"), "ignored");
+  assert.equal(t.current().version, 1);
+  assert.deepEqual(t.current().clock.connections.A, { generation: 2, disconnectedAt: null });
+  assert.equal(t.view("B").decision?.phase, "response");
 });
 
 test("T16 操作の到着から保存完了までに期限を過ぎても受理し、保存前の時刻を次の時計に使わない", async () => {
@@ -318,6 +397,38 @@ test("T11/T22 受付開始の保存に失敗したまま切断期限を迎えて
   assert.equal(await t.flow.alarm(pending, 60100), "held");
   assert.equal(t.current().clock.result, null);
   assert.equal(await t.flow.receive(pending, 60100, { seat: "A", generation: 1 }, {}), "held");
+  assert.equal(await t.presence(60100, "B", "reconnect"), "held");
+  assert.equal(await t.presence(60100, "A", "disconnect"), "held");
+  assert.deepEqual(t.current(), pending);
+});
+
+test("T11/T22 復帰保存の失敗は呼び出し元に伝え、保存前後どちらの停止でも再読込から一度だけ交代", async () => {
+  const t = table();
+  await t.start(A, C, "5");
+  await t.presence(100, "A", "disconnect");
+  const before = t.current();
+  const store = memoryStore(t.writes);
+  for (const saved of [false, true]) {
+    const flow = createHandFlow(
+      engine,
+      {
+        ...store,
+        save: async (next) => {
+          if (saved) await store.save(next);
+          throw new Error("save failed");
+        },
+      },
+      () => 60101,
+    );
+    await assert.rejects(
+      flow.presence(t.current(), 60099, { seat: "A", generation: 1 }, "reconnect"),
+      /save failed/,
+    );
+    if (!saved) assert.deepEqual(t.current(), before);
+  }
+  assert.equal(await t.presence(60099, "A", "reconnect"), "ignored");
+  assert.deepEqual(t.current().clock.connections.A, { generation: 2, disconnectedAt: null });
+  assert.deepEqual(t.current().clock.decision, before.clock.decision);
   assert.equal(t.current().clock.result, null);
 });
 
@@ -421,14 +532,91 @@ test("T18 鳴き後の時間切れは食い替えを避け、保存後の復元�
 test("T23 双方不在の期限は手番より先に処理し、未精算の山と操作を残さない", async () => {
   const t = table();
   await t.start(A, C, "5");
-  const disconnected = t.current();
-  disconnected.clock.connections = {
-    A: { generation: 1, disconnectedAt: 100 },
-    B: { generation: 1, disconnectedAt: 100 },
-  };
-  assert.equal(await t.flow.alarm(disconnected, 62000), "ended");
+  assert.equal(await t.presence(100, "A", "disconnect"), "accepted");
+  assert.equal(await t.presence(100, "B", "disconnect"), "accepted");
+  assert.equal(await t.flow.alarm(t.current(), 62000), "ended");
   const ended = t.current();
   assert.deepEqual(ended.clock.result, { kind: "invalid", reason: "bothMissing", at: 10100 });
   assert.equal("replay" in ended, false);
   assert.throws(() => t.flow.view(ended, "A"));
+  const count = t.writes.length;
+  assert.equal(await t.presence(62001, "B", "reconnect"), "ended");
+  assert.equal(await t.presence(62002, "A", "disconnect"), "ended");
+  assert.equal(t.writes.length, count);
+});
+
+test("T23 後の切断から連続10秒で無効。復帰と再切断では古い双方不在の予約を破棄", async () => {
+  for (const at of [30099, 30100, 30101]) {
+    const t = table();
+    await t.start(A, C, "5");
+    await t.presence(100, "A", "disconnect");
+    await t.presence(20100, "B", "disconnect");
+    const result = await t.presence(at, "B", "reconnect");
+    if (at < 30100) {
+      assert.equal(result, "accepted");
+      assert.equal(await t.presence(30100, "B", "disconnect", 2), "accepted");
+      assert.equal(await t.flow.alarm(t.current(), 30100), "ignored");
+      assert.equal(await t.flow.alarm(t.current(), 40100), "ended");
+    } else assert.equal(result, "ended");
+    assert.deepEqual(t.current().clock.result, {
+      kind: "invalid",
+      reason: "bothMissing",
+      at: at < 30100 ? 40100 : 30100,
+    });
+  }
+});
+
+test("T11/T23 片側満了と同時の相手の切断は双方不在に移らず、先に切れた席が敗北", async () => {
+  const t = table();
+  await t.start(A, C, "5");
+  await t.presence(100, "A", "disconnect");
+  assert.equal(await t.presence(60100, "B", "disconnect"), "ended");
+  assert.deepEqual(t.current().clock.result, { kind: "disconnect", loser: "A", at: 60100 });
+  assert.equal(t.current().clock.connections.B.disconnectedAt, null);
+});
+
+test("T16/T23 双方不在のまま判断期限を過ぎたら自動打牌し、元の受付時刻と復帰席で裁定", async () => {
+  for (const seat of ["A", "B"] as const) {
+    const t = table();
+    await t.start(A, C, "5");
+    await t.presence(100, "A", "disconnect");
+    await t.presence(55100, "B", "disconnect");
+    t.setTime(66100);
+    const result = await t.flow.presence(t.current(), 62100, { seat, generation: 1 }, "reconnect");
+    assert.equal(t.current().version, 1);
+    if (seat === "B") {
+      assert.equal(result, "ended");
+      assert.deepEqual(t.current().clock.result, { kind: "disconnect", loser: "A", at: 62100 });
+    } else {
+      assert.equal(result, "accepted");
+      assert.equal(t.view("B").decision?.openedAt, 66100);
+      assert.equal(t.current().clock.connections.B.disconnectedAt, 55100);
+      assert.equal(await t.flow.alarm(t.current(), 115100), "ended");
+      assert.deepEqual(t.current().clock.result, { kind: "disconnect", loser: "B", at: 115100 });
+    }
+  }
+});
+
+test("T16/T23 判断期限と双方不在期限を過ぎた入力は自動打牌の後に無効を確定し、次の受付を開かない", async () => {
+  for (const event of ["alarm", "receive", "reconnect"]) {
+    const t = table();
+    await t.start(A, C, "5");
+    await t.presence(100, "A", "disconnect");
+    await t.presence(55100, "B", "disconnect");
+    t.setTime(66100);
+    const count = t.writes.length;
+    const hand = t.current();
+    if (event === "alarm") assert.equal(await t.flow.alarm(hand, 66100), "ended");
+    else if (event === "receive") {
+      const connection = { seat: "A", generation: 1 } as const;
+      assert.equal(await t.flow.receive(hand, 66100, connection, t.input("A", "tsumo")), "ended");
+    } else assert.equal(await t.presence(66100, "B", "reconnect"), "ended");
+    assert.equal(t.writes.length, count + 1);
+    assert.equal(t.current().version, 1);
+    assert.deepEqual(t.current().clock.result, {
+      kind: "invalid",
+      reason: "bothMissing",
+      at: 65100,
+    });
+  }
 });
