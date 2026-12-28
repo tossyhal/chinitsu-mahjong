@@ -26,8 +26,8 @@ curl -i http://127.0.0.1:8787/api/health
 `200` と `{"status":"ok"}` が返ります。これはWorkerの応答確認であり、ゲームや外部サービスの稼働確認ではありません。
 
 ```sh
-mise run check  # 型・lint・format・Vitest
-mise run test   # Vitestのみ
+mise run check  # 型・lint・formatと下記のテスト
+mise run test   # Vitestと卓のNode.jsテスト
 mise run build  # cf build。成果物は .cloudflare/output/v1/
 mise run spec   # AELと受け入れ条件のID・名称を照合
 ```

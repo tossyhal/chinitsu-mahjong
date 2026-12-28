@@ -97,6 +97,53 @@
           "content_hash": "cf7267a39e8cc5c6c8114c8934db426bf29b85d6d6e4a946dc9d2e55840073d4"
         }
       }
+    },
+    "operation.table::accept": {
+      "signatures": {
+        "worker::table::deadlines::adjudicate": {
+          "file": "worker/table/deadlines.ts",
+          "signature_hash": "e2727ca0456aaeb4a558b3e9de2a8fe5646cf5e1435e46fcd7a28d33f70d135f"
+        }
+      },
+      "verifier_files": {
+        "worker/table/deadlines.test.ts": {
+          "content_hash": "2f502870ae8679beb30a5907cd68a84f75061d6f2734379754caba7306f7051c"
+        }
+      }
+    },
+    "operation.table::expire": {
+      "signatures": {
+        "worker::table::deadlines::adjudicate": {
+          "file": "worker/table/deadlines.ts",
+          "signature_hash": "e2727ca0456aaeb4a558b3e9de2a8fe5646cf5e1435e46fcd7a28d33f70d135f"
+        },
+        "worker::table::deadlines::markSettled": {
+          "file": "worker/table/deadlines.ts",
+          "signature_hash": "88adabfc7154170347ab7bfd3d37e69e645ecee7a30b84cfd89a54b8660ed106"
+        },
+        "worker::table::deadlines::nextDeadline": {
+          "file": "worker/table/deadlines.ts",
+          "signature_hash": "febdf52f8720938e11a928114ee539ced2317dd10b62bca4f83f948d9bb72a6e"
+        }
+      },
+      "verifier_files": {
+        "worker/table/deadlines.test.ts": {
+          "content_hash": "2f502870ae8679beb30a5907cd68a84f75061d6f2734379754caba7306f7051c"
+        }
+      }
+    },
+    "operation.table::presence_changed": {
+      "signatures": {
+        "worker::table::deadlines::adjudicate": {
+          "file": "worker/table/deadlines.ts",
+          "signature_hash": "e2727ca0456aaeb4a558b3e9de2a8fe5646cf5e1435e46fcd7a28d33f70d135f"
+        }
+      },
+      "verifier_files": {
+        "worker/table/deadlines.test.ts": {
+          "content_hash": "2f502870ae8679beb30a5907cd68a84f75061d6f2734379754caba7306f7051c"
+        }
+      }
     }
   }
 }

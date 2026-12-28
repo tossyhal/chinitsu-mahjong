@@ -5,8 +5,8 @@
   "scripts": {
     "dev": "test -f cloudflare.config.ts && CI=1 DO_NOT_TRACK=1 CLOUDFLARE_CF_FETCH_ENABLED=false cf dev --host 127.0.0.1 --port 8787 --strictPort",
     "build": "test -f cloudflare.config.ts && CI=1 DO_NOT_TRACK=1 CLOUDFLARE_CF_FETCH_ENABLED=false cf build",
-    "test": "vitest run",
-    "check": "tsc --noEmit && tsc -p worker --noEmit && oxlint --deny-warnings src worker/index.ts worker/index.test.ts cloudflare.config.ts vite.config.ts vitest.config.ts && oxfmt --check src worker/index.ts worker/index.test.ts worker/tsconfig.json cloudflare.config.ts vite.config.ts vitest.config.ts tsconfig.json package.json README.md"
+    "test": "vitest run && node --test worker/table/*.test.ts",
+    "check": "tsc --noEmit && tsc -p worker --noEmit && oxlint --deny-warnings src worker cloudflare.config.ts vite.config.ts vitest.config.ts && oxfmt --check src worker cloudflare.config.ts vite.config.ts vitest.config.ts tsconfig.json package.json README.md"
   },
   "dependencies": {
     "solid-js": "^1.9.21"
