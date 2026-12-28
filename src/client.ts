@@ -328,6 +328,7 @@ export function createClient(onState: (state: State) => void) {
       return;
     }
     if (type === "guest" && session) return;
+    if (type === "rename" && (!session || room || preview || state.finished)) return;
     if (!session && type !== "guest" && type !== "refresh") return;
     if (room && (type === "create" || type === "preview" || type === "join")) return;
     let target: object = type === "refresh" && room ? { roomId: room.roomId } : {};
@@ -354,6 +355,15 @@ export function createClient(onState: (state: State) => void) {
     update({ busy: true, error: "" });
     try {
       let sessionId = session?.sessionId;
+      if (type === "rename") {
+        const body = { type, sessionId, nickname: command.nickname };
+        const data = await post("/api/session", body, signal);
+        signal.throwIfAborted();
+        if (!sessionId || data.sessionId !== sessionId || data.nickname !== command.nickname)
+          throw new Error();
+        update({ session: { nickname: command.nickname, sessionId } });
+        return;
+      }
       if (!sessionId) {
         const body = type === "guest" ? command : { type: "resume" };
         const guest = await post("/api/session", body, signal);
@@ -463,13 +473,20 @@ export function createClient(onState: (state: State) => void) {
       ) {
         invitation = { token: info.token, code: info.code };
       }
+      const nickname = next.names[next.seat];
+      if (nickname === null) throw new Error();
       if (
         !sameSeat ||
         channel.state.connection === "disposed" ||
         channel.state.connection === "held" ||
         state.finished?.status === "pending"
       )
-        reset({ room: next, invitation, finished: sameSeat ? state.finished : null });
+        reset({
+          session: { sessionId, nickname },
+          room: next,
+          invitation,
+          finished: sameSeat ? state.finished : null,
+        });
       else update({ room: next, invitation });
       if (type === "create" || type === "join" || type === "refresh") connect(null);
     } catch (cause) {
@@ -486,7 +503,7 @@ export function createClient(onState: (state: State) => void) {
         update({ preview: null, error: "招待が無効か、期限が切れています。" });
       } else if (status === 429) {
         update({ error: "操作が続いています。少し待ってからお試しください。" });
-      } else if (status === 400 && type === "guest") {
+      } else if (status === 400 && (type === "guest" || type === "rename")) {
         update({ error: "ニックネームは1〜12文字で入力してください。" });
       } else update({ error: offline });
     } finally {

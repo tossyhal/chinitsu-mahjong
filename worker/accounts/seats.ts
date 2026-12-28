@@ -41,7 +41,7 @@ async function tokenHash(token: string) {
 const activeGuest = `EXISTS (
   SELECT 1 FROM sessions s JOIN players p ON p.player_id = s.player_id
   WHERE s.session_id = ? AND s.player_id = ? AND s.generation = ?
-    AND s.generation = p.session_generation AND s.expires_at > ?
+    AND s.generation = p.session_generation AND s.expires_at > ? AND p.nickname = ?
 )`;
 
 export async function createRoom(
@@ -50,7 +50,7 @@ export async function createRoom(
   now: number,
   mode: GameMode = "deathmatch",
 ): Promise<{ reservation: Reservation; token: string; code: string } | null> {
-  const { playerId, sessionId, generation } = guest;
+  const { playerId, sessionId, generation, nickname } = guest;
   const roomId = crypto.randomUUID();
   const reservationId = crypto.randomUUID();
   const expiresAt = now + waitingTime;
@@ -79,6 +79,7 @@ export async function createRoom(
         playerId,
         generation,
         now,
+        nickname,
       )
       .first();
     if (created) {
@@ -146,7 +147,7 @@ export async function reserveSeat(
 ): Promise<Reservation | null> {
   const key = await inviteKey(invite);
   if (!key) return null;
-  const { playerId, sessionId, generation } = guest;
+  const { playerId, sessionId, generation, nickname } = guest;
   const reservationId = crypto.randomUUID();
   const row = await db
     .prepare(
@@ -155,7 +156,18 @@ export async function reserveSeat(
        WHERE h.room_id = ? AND h.${key.column} = ? AND ${openHost} AND ${activeGuest}
        ON CONFLICT DO NOTHING RETURNING expires_at AS expiresAt, mode`,
     )
-    .bind(reservationId, playerId, roomId, key.value, now, sessionId, playerId, generation, now)
+    .bind(
+      reservationId,
+      playerId,
+      roomId,
+      key.value,
+      now,
+      sessionId,
+      playerId,
+      generation,
+      now,
+      nickname,
+    )
     .first<{ expiresAt: number; mode: GameMode }>();
   return (
     row && {

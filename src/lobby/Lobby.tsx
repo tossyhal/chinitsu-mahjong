@@ -39,6 +39,53 @@ function expiresAt(value: number): string {
   return new Date(value).toLocaleString("ja-JP");
 }
 
+export function RenameForm(props: {
+  nickname: string;
+  invalid: boolean;
+  disabled: boolean;
+  onEdit: (nickname: string) => void;
+  onSave: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <section class="lobby-section" aria-labelledby="rename-heading">
+      <h2 id="rename-heading">名前を変更</h2>
+      <form
+        novalidate
+        onSubmit={(event) => {
+          event.preventDefault();
+          props.onSave();
+        }}
+      >
+        <label for="lobby-rename">ニックネーム</label>
+        <p id="lobby-rename-hint" class="lobby-hint">
+          1〜12文字。ほかの人と同じ名前も使えます。
+        </p>
+        <input
+          id="lobby-rename"
+          autocomplete="nickname"
+          value={props.nickname}
+          aria-invalid={props.invalid}
+          aria-describedby="lobby-rename-hint lobby-rename-error"
+          disabled={props.disabled}
+          onInput={(event) => props.onEdit(event.currentTarget.value)}
+        />
+        <p id="lobby-rename-error" class="lobby-error" aria-live="polite">
+          {props.invalid ? "表示できる文字を1〜12文字で入力してください。" : ""}
+        </p>
+        <div class="lobby-actions">
+          <button type="button" disabled={props.disabled} onClick={props.onCancel}>
+            取消
+          </button>
+          <button type="submit" disabled={props.disabled}>
+            保存
+          </button>
+        </div>
+      </form>
+    </section>
+  );
+}
+
 export function Lobby(props: LobbyProps) {
   const [state, setState] = createSignal(initialInteraction);
   const [nickname, setNickname] = createSignal("");
@@ -55,6 +102,7 @@ export function Lobby(props: LobbyProps) {
     preview: props.preview,
     busy: props.busy,
     error: props.error,
+    statistics: props.statistics,
   });
   const url = () =>
     props.invitation && typeof location !== "undefined"
@@ -91,6 +139,18 @@ export function Lobby(props: LobbyProps) {
       setState((previous) => transition(previous, { type: "failed" }, context()).state);
       setLocalError("操作を開始できませんでした。もう一度お試しください。");
     }
+  }
+
+  function openStatistics() {
+    if (
+      !disabled() &&
+      !state().rename &&
+      props.session &&
+      !props.room &&
+      !props.preview &&
+      (props.statistics.status === "closed" || props.statistics.status === "error")
+    )
+      props.onOpenStatistics();
   }
 
   async function copyInvitation() {
@@ -332,7 +392,7 @@ export function Lobby(props: LobbyProps) {
         >
           <Statistics
             state={props.statistics}
-            onRetry={props.onOpenStatistics}
+            onRetry={openStatistics}
             onClose={props.onCloseStatistics}
           />
         </Match>
@@ -369,10 +429,38 @@ export function Lobby(props: LobbyProps) {
             </section>
           )}
         </Match>
+        <Match when={state().rename}>
+          {(rename) => {
+            const key = rename().key;
+            const current = () => (state().rename?.key === key ? state().rename : null);
+            return (
+              <RenameForm
+                nickname={rename().nickname}
+                invalid={rename().invalid}
+                disabled={disabled()}
+                onEdit={(nickname) => {
+                  if (current()) dispatch({ type: "editRename", nickname });
+                }}
+                onSave={() => {
+                  const editing = current();
+                  if (editing) {
+                    dispatch({
+                      type: "request",
+                      command: { type: "rename", nickname: editing.nickname },
+                    });
+                  }
+                }}
+                onCancel={() => {
+                  if (current()) dispatch({ type: "cancel" });
+                }}
+              />
+            );
+          }}
+        </Match>
         <Match when={props.session}>
           <section class="lobby-section" aria-labelledby="create-heading">
             <h2 id="create-heading">対局を始める</h2>
-            <button type="button" disabled={disabled()} onClick={props.onOpenStatistics}>
+            <button type="button" disabled={disabled()} onClick={openStatistics}>
               自分の戦績を見る
             </button>
             <label for="lobby-mode">対局形式</label>
@@ -440,6 +528,16 @@ export function Lobby(props: LobbyProps) {
                 部屋を確認
               </button>
             </form>
+            <div class="lobby-code-form">
+              <h3>設定</h3>
+              <button
+                type="button"
+                disabled={disabled()}
+                onClick={() => dispatch({ type: "openRename" })}
+              >
+                名前を変更
+              </button>
+            </div>
           </section>
         </Match>
       </Switch>

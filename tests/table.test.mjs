@@ -181,7 +181,13 @@ async function guest(nickname) {
     assert.equal(response.headers.get("Cache-Control"), "no-store");
     return response.json();
   }
-  return { call, connect, statistics, sessionId };
+  async function session(type, fields = {}, status = 200) {
+    const body = type === "resume" ? { type } : { type, sessionId, ...fields };
+    const response = await post("session", body, cookie, status);
+    assert.equal(response.headers.has("Set-Cookie"), false);
+    return response.json();
+  }
+  return { call, connect, statistics, session, sessionId };
 }
 
 async function start(visitorName = "西", mode) {
@@ -415,6 +421,34 @@ for (const [mode, hands] of [
     }
   });
 }
+
+test("T10/T13/T21 本人の名前変更後も戦績を保持し、着席中の招待名は固定する", async () => {
+  const { host, visitor, a, b, initial } = await start();
+  const before = await host.session("resume");
+  await host.session("rename", { nickname: "対戦中" }, 409);
+  const { matchId, handId, version } = initial.snapshot;
+  a.send({ type: "surrender", matchId, handId, version });
+  await Promise.all([a.next("ended"), b.next("ended")]);
+  const stats = await host.statistics();
+  assert.equal(stats.overall.losses, 1);
+  const nickname = "👨‍👩‍👧‍👦".repeat(12);
+  await host.session("rename", { nickname, sessionId: visitor.sessionId }, 401);
+  await host.session("rename", { nickname: `${nickname}長` }, 400);
+  await host.session("rename", { nickname: "東\u202e西" }, 400);
+  assert.deepEqual(await host.session("resume"), before);
+  const renamed = { ...before, nickname };
+  assert.deepEqual(await host.session("rename", { nickname }), renamed);
+  assert.deepEqual(await host.session("resume"), renamed);
+  assert.deepEqual(await host.statistics(), stats);
+  const { room, invitation } = await host.call("create");
+  assert.equal(room.names.A, nickname);
+  await host.session("rename", { nickname: "待機中" }, 409);
+  const invite = { code: invitation.code };
+  assert.equal((await visitor.call("preview", { invite })).preview.nickname, nickname);
+  await visitor.session("rename", { nickname });
+  const joined = await visitor.call("join", { roomId: room.roomId, invite });
+  assert.deepEqual(joined.room.names, { A: nickname, B: nickname });
+});
 
 test("T13 本人の戦績は現セッションでのみ取得でき、別のIDや旧タブを受け付けない", async () => {
   const a = await guest("東"),

@@ -1,4 +1,4 @@
-import { authenticateGuest, createGuest, type Guest } from "./accounts/guests.ts";
+import { authenticateGuest, createGuest, renameGuest, type Guest } from "./accounts/guests.ts";
 import { playerStatistics } from "./accounts/statistics.ts";
 
 const MAX_BODY_BYTES = 2048;
@@ -75,15 +75,28 @@ export async function session(request: Request, db: D1Database | undefined): Pro
   const input = await command(request);
   if (input instanceof Response) return input;
   const size = Object.keys(input).length;
-  const register = input.type === "guest" && size === 2 && typeof input.nickname === "string";
-  if (!register && !(input.type === "resume" && size === 1)) return reply(400);
+  const { type, nickname, sessionId } = input;
+  const register = type === "guest" && size === 2 && typeof nickname === "string";
+  const rename =
+    type === "rename" &&
+    size === 3 &&
+    typeof nickname === "string" &&
+    typeof sessionId === "string";
+  if (!register && !rename && !(type === "resume" && size === 1)) return reply(400);
   if (!db) return reply(503);
   try {
     const now = Date.now();
     const current = await authenticateGuest(db, request.headers.get("Cookie"), now);
+    if (rename) {
+      if (!current || current.sessionId !== sessionId) return reply(401);
+      const result = await renameGuest(db, current, nickname, Date.now());
+      if (result === "invalid") return reply(400);
+      if (result !== "renamed") return reply(409);
+      return reply(200, sessionView({ ...current, nickname }));
+    }
     if (!register) return current ? reply(200, sessionView(current)) : reply(401);
     if (current) return reply(409);
-    const result = await createGuest(db, input.nickname, now);
+    const result = await createGuest(db, nickname, now);
     return result ? reply(201, sessionView(result.guest), result.cookie) : reply(400);
   } catch {
     return reply(503);

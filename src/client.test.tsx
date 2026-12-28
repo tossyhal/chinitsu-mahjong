@@ -119,6 +119,89 @@ afterEach(() => {
   sockets.length = 0;
 });
 
+const rename = { type: "rename", nickname: "新しい名前" } as const;
+
+it("名前変更は本人のセッションに一度だけ送り、成功を確認して反映する", async () => {
+  const app = setup();
+  app.reply(session);
+  app.reply({ room: null });
+  await app.client.start();
+  const respond = app.defer();
+  const pending = app.client.run(rename);
+  await app.client.run(rename);
+  expect(app.requests.slice(2)).toEqual([
+    { path: "/api/session", body: { ...rename, sessionId: session.sessionId } },
+  ]);
+  expect(app.state.busy).toBe(true);
+  expect(app.state.session).toEqual(session);
+  const renamed = { ...session, nickname: rename.nickname };
+  respond(Response.json({ ...renamed, generation: 1, expiresAt: 100_000 }));
+  await pending;
+  expect(app.state.session).toEqual(renamed);
+  expect(app.state.busy).toBe(false);
+  expect(app.state.error).toBe("");
+  expect(sockets).toHaveLength(0);
+});
+
+it("名前変更に失敗したり、応答が要求と違ったりしても別の名前や本人に切り替えない", async () => {
+  const app = setup();
+  app.reply(session);
+  app.reply({ room: null });
+  await app.client.start();
+  for (const status of [400, 409, 503]) {
+    app.reply({ error: "secret" }, status);
+    await app.client.run(rename);
+    expect(app.state.session).toEqual(session);
+    expect(app.state.error).not.toBe("");
+    expect(app.state.error).not.toContain("secret");
+  }
+  for (const invalid of [session, { sessionId: "other", nickname: rename.nickname }]) {
+    app.reply(invalid);
+    await app.client.run(rename);
+    expect(app.state.session).toEqual(session);
+    expect(app.state.error).not.toBe("");
+  }
+  app.reply({}, 401);
+  await app.client.run(rename);
+  expect(app.state.session).toBeNull();
+  const count = app.requests.length;
+  await app.client.run(rename);
+  expect(app.requests).toHaveLength(count);
+});
+
+it("別タブでの改名後に待機室を開いたときは本人の表示名も合わせる", async () => {
+  const app = setup();
+  app.reply(session);
+  app.reply({ room: { ...room, names: { ...room.names, B: rename.nickname } } });
+  await app.client.start();
+  expect(app.state.session).toEqual({ ...session, nickname: rename.nickname });
+});
+
+it("招待確認中・着席中は名前変更を送らず、破棄後の応答も反映しない", async () => {
+  const app = setup(`#invite=${token}`);
+  app.reply(session);
+  app.reply({ preview });
+  await app.client.start();
+  await app.client.run(rename);
+  expect(app.requests).toHaveLength(2);
+  app.reply({ room });
+  await app.client.run({ type: "join" });
+  await app.client.run(rename);
+  expect(app.requests).toHaveLength(3);
+  app.client.dispose();
+
+  const lobby = setup();
+  lobby.reply(session);
+  lobby.reply({ room: null });
+  await lobby.client.start();
+  const respond = lobby.defer();
+  const pending = lobby.client.run(rename);
+  lobby.client.dispose();
+  respond(Response.json({ ...session, nickname: rename.nickname }));
+  await pending;
+  expect(lobby.state.session).toEqual(session);
+});
+
 it("本人がロビーで戦績を開いたときだけ一度取得する", async () => {
   const app = setup();
   app.reply(session);

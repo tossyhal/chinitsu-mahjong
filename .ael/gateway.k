@@ -4,7 +4,7 @@ import ael.ref
 impl.Bind(ref.component("gateway")) {
     owns = [impl.glob("worker/gateway.ts")]
     code = [impl.symbol("session", "worker/gateway.ts")]
-    verified_by = [impl.file("worker/gateway.test.ts", "ゲスト登録と再開のHTTP入口で送信元・CSRF対策・本文の上限とエラー応答を検査する。")]
+    verified_by = [impl.file("worker/gateway.test.ts", "ゲスト登録・再開・名前変更のHTTP入口で送信元・CSRF対策・本文の上限とエラー応答を検査する。")]
 }
 
 impl.Bind(ref.component("gateway").operation("admit")) {

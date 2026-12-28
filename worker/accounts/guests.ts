@@ -70,6 +70,31 @@ export async function createGuest(
   return { guest, cookie };
 }
 
+export async function renameGuest(
+  db: GuestDatabase,
+  guest: Guest,
+  nickname: unknown,
+  now: number,
+): Promise<"renamed" | "invalid" | "conflict"> {
+  if (!validNickname(nickname)) return "invalid";
+
+  const updated = await db
+    .prepare(
+      `UPDATE players SET nickname = ?
+       WHERE player_id = ? AND nickname = ? AND session_generation = ?
+         AND EXISTS (
+           SELECT 1 FROM sessions s
+           WHERE s.session_id = ? AND s.player_id = players.player_id
+             AND s.generation = players.session_generation AND s.expires_at > ?
+         )
+         AND NOT EXISTS (SELECT 1 FROM seat_reservations WHERE player_id = players.player_id)
+       RETURNING player_id`,
+    )
+    .bind(nickname, guest.playerId, guest.nickname, guest.generation, guest.sessionId, now)
+    .first();
+  return updated ? "renamed" : "conflict";
+}
+
 function sessionToken(cookie: string | null): string | null {
   if (!cookie) return null;
   let token: string | null = null;

@@ -25,7 +25,7 @@ impl.Bind(ref.requirement("t10")) {
     unverified = [impl.Gap { reason = "2クライアントの準備・対戦・再戦、開始と削除の競合、待機卓の清掃はこの試験の対象外。" }]
 }
 impl.Bind(ref.requirement("t13")) {
-    verified_by = [impl.file("worker/accounts/seats.test.ts", "認証後に期限・世代・本人との対応が無効になったセッションでは予約できない。")]
+    verified_by = [impl.file("worker/accounts/seats.test.ts", "認証後の期限切れ・世代交代・本人の不一致・名前変更では予約できず、未確定を含む予約後は名前を変更できない。")]
     unverified = [impl.Gap { reason = "パスキー、本人の切替・削除、戦績の閲覧権限はこの試験の対象外。" }]
 }
 impl.Bind(ref.requirement("t22")) {

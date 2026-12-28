@@ -17,6 +17,7 @@ export type RoomView = {
 
 export type LobbyCommand =
   | { type: "guest"; nickname: string }
+  | { type: "rename"; nickname: string }
   | { type: "preview"; code: string }
   | { type: "create"; mode?: GameMode }
   | { type: "join" | "ready" | "leave" | "refresh" | "cancelPreview" };

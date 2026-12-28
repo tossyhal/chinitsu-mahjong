@@ -102,6 +102,18 @@ describe("卓への接続", () => {
     expect((await open(protocols.replace(roomId, crypto.randomUUID()))).status).toBe(403);
     expect(getByName).not.toHaveBeenCalled();
   });
+  it("T10/T13 認証後に改名・予約された未確定席を古い名前で復元しない", async () => {
+    vi.mocked(currentSeat).mockResolvedValue({ ...seat, confirmed: false });
+    vi.mocked(authenticateGuest)
+      .mockResolvedValueOnce(guest)
+      .mockResolvedValueOnce({ ...guest, nickname: "変更後" });
+    send.mockResolvedValueOnce(Response.json({ roomId }));
+    expect((await post({ type: "refresh" })).status).toBe(200);
+    expect(await send.mock.lastCall![0].json()).toMatchObject({ nickname: "変更後" });
+    vi.mocked(authenticateGuest).mockResolvedValueOnce(guest).mockResolvedValueOnce(null);
+    expect((await post({ type: "refresh" })).status).toBe(401);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
   it("T17 復帰には招待ではなく本人の確定済み予約を使い、Cookieを転送しない", async () => {
     vi.mocked(currentSeat).mockResolvedValueOnce({ ...seat, confirmed: false });
     expect((await open()).status).toBe(403);

@@ -1,17 +1,33 @@
 import type { LobbyCommand, LobbyProps, RoomView } from "./protocol";
 
-export type LobbyContext = Pick<LobbyProps, "session" | "room" | "preview" | "busy" | "error">;
+export type LobbyContext = Pick<
+  LobbyProps,
+  "session" | "room" | "preview" | "busy" | "error" | "statistics"
+>;
 type Confirmation = { type: "ready" | "leave"; roomKey: string };
-type Pending = { snapshot: string; error: string; sawBusy: boolean };
-export type LobbyState = { pending: Pending | null; confirmation: Confirmation | null };
+type Pending = { type: LobbyCommand["type"]; snapshot: string; error: string; sawBusy: boolean };
+type Rename = {
+  key: object;
+  session: NonNullable<LobbyContext["session"]>;
+  originalNickname: string;
+  nickname: string;
+  invalid: boolean;
+};
+export type LobbyState = {
+  pending: Pending | null;
+  confirmation: Confirmation | null;
+  rename: Rename | null;
+};
 export type LobbyEvent =
   | { type: "sync" }
   | { type: "failed" }
   | { type: "cancel" }
+  | { type: "openRename" }
+  | { type: "editRename"; nickname: string }
   | { type: "confirm"; key: string }
   | { type: "request"; command: LobbyCommand; key?: string };
 
-export const initialInteraction: LobbyState = { pending: null, confirmation: null };
+export const initialInteraction: LobbyState = { pending: null, confirmation: null, rename: null };
 
 const segmenter = new Intl.Segmenter("ja", { granularity: "grapheme" });
 
@@ -54,6 +70,23 @@ export function transition(
   event: LobbyEvent,
   context: LobbyContext,
 ): { state: LobbyState; effect?: LobbyCommand } {
+  const rename = state.rename;
+  // 表示名は本人の識別子ではなく、props には本人IDがない。
+  if (
+    rename &&
+    (context.session !== rename.session ||
+      context.session.nickname !== rename.originalNickname ||
+      context.room ||
+      context.preview ||
+      context.statistics.status !== "closed")
+  ) {
+    state = {
+      ...state,
+      rename: null,
+      pending: state.pending?.type === "rename" && !context.busy ? null : state.pending,
+    };
+    if (event.type !== "sync" && event.type !== "failed") return { state };
+  }
   if (event.type === "sync") {
     const confirmation =
       state.confirmation?.roomKey === roomKey(context.room) ? state.confirmation : null;
@@ -68,11 +101,43 @@ export function transition(
     ) {
       pending = null;
     }
-    return { state: { pending, confirmation } };
+    return { state: { ...state, pending, confirmation } };
   }
-  if (event.type === "failed") return { state: { pending: null, confirmation: null } };
+  if (event.type === "failed") return { state: { ...state, pending: null, confirmation: null } };
   if (context.busy || state.pending) return { state };
-  if (event.type === "cancel") return { state: { ...state, confirmation: null } };
+  if (event.type === "cancel") return { state: { ...state, confirmation: null, rename: null } };
+  if (event.type === "openRename") {
+    if (
+      !context.session ||
+      context.room ||
+      context.preview ||
+      context.statistics.status !== "closed" ||
+      state.rename
+    )
+      return { state };
+    return {
+      state: {
+        ...state,
+        confirmation: null,
+        rename: {
+          key: {},
+          session: context.session,
+          originalNickname: context.session.nickname,
+          nickname: context.session.nickname,
+          invalid: false,
+        },
+      },
+    };
+  }
+  if (event.type === "editRename") {
+    if (!state.rename) return { state };
+    return {
+      state: { ...state, rename: { ...state.rename, nickname: event.nickname, invalid: false } },
+    };
+  }
+  if (state.rename && (event.type !== "request" || event.command.type !== "rename")) {
+    return { state };
+  }
 
   let command: LobbyCommand | undefined;
   if (event.type === "confirm") {
@@ -96,6 +161,16 @@ export function transition(
     switch (request.type) {
       case "guest":
         if (!context.session && validNickname(request.nickname)) command = request;
+        break;
+      case "rename":
+        if (!state.rename || request.nickname !== state.rename.nickname) break;
+        if (!validNickname(request.nickname)) {
+          return { state: { ...state, rename: { ...state.rename, invalid: true } } };
+        }
+        if (request.nickname === state.rename.originalNickname) {
+          return { state: { ...state, rename: null } };
+        }
+        command = request;
         break;
       case "create":
         if (context.session && !room && !context.preview) command = request;
@@ -139,8 +214,14 @@ export function transition(
   }
   return {
     state: {
+      ...state,
       confirmation: null,
-      pending: { snapshot: snapshot(context), error: context.error, sawBusy: false },
+      pending: {
+        type: command.type,
+        snapshot: snapshot(context),
+        error: context.error,
+        sawBusy: false,
+      },
     },
     effect: command,
   };
