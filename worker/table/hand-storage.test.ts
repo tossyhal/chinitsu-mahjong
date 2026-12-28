@@ -284,6 +284,171 @@ test("T11/T22 切断期限を優先し、未提示のまま期限を越えたら
   assert.equal(state.alarm, null);
 });
 
+for (const offset of [-1, 0, 1]) {
+  test(`T11/T22 独立照合で未提示の片側切断期限 ${offset}ms を再検証する`, async (t) => {
+    const { clock, flow, state, restart } = table(t);
+    clock.connections.A.disconnectedAt = 100;
+    state.failure = "open";
+    await assert.rejects(flow.start(clock, opening), /open/);
+    state.failure = "";
+    state.alarm = null;
+    state.at = 60_100 + offset;
+    const resumed = restart();
+    const status = await resumed.store.resume(resumed.flow, state.at);
+    const saved = restart().current();
+    if (offset < 0) {
+      assert.equal(status, "opened");
+      assert.equal(saved.clock.decision?.openedAt, state.at);
+      assert.equal(saved.clock.result, null);
+      assert.equal(state.alarm, 60_100);
+    } else {
+      assert.equal(status, "ended");
+      assert.equal(saved.kind, "cancelled");
+      assert.ok(!("replay" in saved));
+      assert.deepEqual(flow.outcome(saved), {
+        kind: "invalid",
+        reason: "serviceFailure",
+        at: 60_100,
+      });
+      assert.equal(state.published, 0);
+      assert.equal(await resumed.store.resume(resumed.flow, state.at + 1), "ignored");
+      assert.deepEqual(resumed.current(), saved);
+    }
+  });
+}
+
+test("T16/T22 同期失敗や照合中の期限越えだけでは無効にせず、次の照合で再判定する", async (t) => {
+  const { clock, flow, state, store, current } = table(t);
+  clock.connections.A.disconnectedAt = 100;
+  state.failure = "open";
+  await assert.rejects(flow.start(clock, opening), /open/);
+  state.failure = "";
+  state.at = 60_099;
+  state.prepareDelay = 2;
+  assert.equal(await store.resume(flow, state.at), "held");
+  assert.equal(current().clock.result, null);
+  state.failure = "sync";
+  await assert.rejects(store.resume(flow, state.at), /sync/);
+  assert.equal(current().clock.result, null);
+  state.failure = "";
+  assert.equal(await store.resume(flow, state.at), "ended");
+  assert.deepEqual(current().clock.result, {
+    kind: "invalid",
+    reason: "serviceFailure",
+    at: 60_100,
+  });
+});
+
+test("T22 期限後でも再生や無効の保存に失敗したときは結果を確定しない", async (t) => {
+  const { db, clock, flow, store, state, current, restart } = table(t);
+  clock.connections.A.disconnectedAt = 100;
+  state.failure = "open";
+  await assert.rejects(flow.start(clock, opening), /open/);
+  const pending = current();
+  state.failure = "";
+  state.at = 60_101;
+  const broken = createHandFlow(
+    {
+      ...engine,
+      run() {
+        throw Error("replay");
+      },
+    },
+    store,
+    () => state.at,
+  );
+  await assert.rejects(store.resume(broken, state.at), /replay/);
+  assert.deepEqual(current(), pending);
+  db.exec(`CREATE TRIGGER write_failure BEFORE UPDATE ON current_hand
+    BEGIN SELECT RAISE(ABORT, 'unavailable'); END`);
+  await assert.rejects(store.resume(flow, state.at), /unavailable/);
+  assert.deepEqual(restart().current(), pending);
+  db.exec("DROP TRIGGER write_failure");
+  assert.equal(await store.resume(flow, state.at), "ended");
+  assert.equal(flow.outcome(current()).kind, "invalid");
+  assert.equal(state.published, 0);
+});
+
+test("T22 提示後に消失したAlarmを元の期限で再設定し、受付を再発行しない", async (t) => {
+  const { clock, flow, state, current, restart } = table(t);
+  await flow.start(clock, opening);
+  const before = current();
+  state.alarm = null;
+  state.at = 61_000;
+  const resumed = restart();
+  assert.equal(await resumed.store.resume(resumed.flow, state.at), "ignored");
+  assert.deepEqual(resumed.current(), before);
+  assert.equal(state.alarm, before.clock.decision!.deadline);
+  assert.equal(state.published, 1);
+});
+
+test("T11/T16 正常な打牌の通知準備中に相手の切断期限が来ても障害扱いしない", async (t) => {
+  const { clock, flow, state, current, restart } = table(t);
+  clock.connections.B.disconnectedAt = 100;
+  await flow.start(clock, opening);
+  state.at = 60_099;
+  state.prepareDelay = 2;
+  await flow.receive(current(), state.at, sender, discard(current()));
+  const resumed = restart();
+  await resumed.store.resume(resumed.flow, state.at);
+  assert.deepEqual(resumed.current().clock.result, { kind: "disconnect", loser: "B", at: 60_100 });
+  assert.equal(resumed.current().version, 1);
+});
+
+test("T22/T23 双方不在を解除した復帰の通知準備中に相手の期限が来ても復帰を失わない", async (t) => {
+  const { clock, flow, state, current, restart } = table(t);
+  clock.connections.A.disconnectedAt = 100;
+  clock.connections.B.disconnectedAt = 55_100;
+  state.at = 55_100;
+  state.failure = "open";
+  await assert.rejects(flow.start(clock, opening), /open/);
+  state.failure = "";
+  state.at = 60_099;
+  state.prepareDelay = 2;
+  await flow.presence(current(), state.at, { seat: "B", generation: 2 }, "reconnect");
+  state.at = 65_100;
+  const resumed = restart();
+  await resumed.store.resume(resumed.flow, state.at);
+  assert.equal(resumed.current().clock.connections.B.disconnectedAt, null);
+  assert.deepEqual(resumed.current().clock.result, {
+    kind: "invalid",
+    reason: "serviceFailure",
+    at: 60_100,
+  });
+});
+
+for (const returning of ["A", "B", null] as const) {
+  test(`T22/T23 未提示でAの期限をまたぐ双方不在、62秒に復帰する席=${returning}`, async (t) => {
+    const { clock, flow, state, current, restart } = table(t);
+    clock.connections.A.disconnectedAt = 100;
+    clock.connections.B.disconnectedAt = 55_100;
+    state.at = 55_100;
+    state.failure = "open";
+    await assert.rejects(flow.start(clock, opening), /open/);
+    state.failure = "";
+    state.at = 62_100;
+    if (returning) {
+      const generation = clock.connections[returning].generation;
+      await flow.presence(current(), state.at, { seat: returning, generation }, "reconnect");
+    }
+    state.at = 65_100;
+    const resumed = restart();
+    await resumed.store.resume(resumed.flow, state.at);
+    if (returning === "A") {
+      assert.equal(resumed.current().clock.result, null);
+      assert.equal(resumed.current().clock.connections.B.disconnectedAt, 55_100);
+      assert.equal(resumed.current().clock.decision?.openedAt, 62_100);
+    } else {
+      assert.deepEqual(
+        resumed.current().clock.result,
+        returning === "B"
+          ? { kind: "invalid", reason: "serviceFailure", at: 62_100 }
+          : { kind: "invalid", reason: "bothMissing", at: 65_100 },
+      );
+    }
+  });
+}
+
 test("T22/T23 未提示のまま両者が切れたら再起動後も片側だけの敗北にしない", async (t) => {
   const { clock, flow, current, state, restart } = table(t);
   const lost = adjudicate(clock, 100, { type: "disconnect", matchId: clock.matchId, ...sender });

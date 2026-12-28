@@ -27,6 +27,7 @@ type DisconnectResult =
   | { kind: "invalid"; reason: "bothMissing"; at: number };
 type Result =
   | DisconnectResult
+  | { kind: "invalid"; reason: "serviceFailure"; at: number }
   | { kind: "surrender"; loser: Seat; at: number }
   | { kind: "settled"; at: number };
 

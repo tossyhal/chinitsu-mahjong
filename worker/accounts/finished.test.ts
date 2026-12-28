@@ -26,7 +26,15 @@ const result: FinishedResult = {
 
 function fixture(path = ":memory:") {
   const db = new DatabaseSync(path);
-  for (const file of ["results", "guests", "seats", "invalid", "finished", "statistics"])
+  for (const file of [
+    "results",
+    "guests",
+    "seats",
+    "invalid",
+    "finished",
+    "statistics",
+    "invalid-reason",
+  ])
     db.exec(readFileSync(new URL(`./${file}.sql`, import.meta.url), "utf8"));
   db.exec(`INSERT INTO players VALUES ('alice','東',1), ('bob','西',1);
     INSERT INTO player_stats (player_id) VALUES ('alice'), ('bob');
@@ -581,6 +589,31 @@ test("通知は本人の最新1件のみ、対象卓または無指定で終了�
   assert.equal(await finishedNotice(store, "alice", "room", result.at + 30 * 60_000), null);
   assert.equal(await finishedNotice(store, "alice", "other", result.at), null);
   assert.equal(await finishedNotice(store, "outsider", null, result.at), null);
+});
+
+test("T22 障害無効の応答が失われても再送で新しい席や前の戦績を変更しない", async () => {
+  using db = fixture();
+  const store = sqlite(db);
+  await finishMatch(store, "room", "first", members, result);
+  reserve(db, "room2", "ra2", "rb2", "000002");
+  const stats = db.prepare("SELECT * FROM player_stats ORDER BY player_id");
+  const before = stats.all();
+  const lost = sqlite(db, { sql: /INSERT OR REPLACE INTO invalid_notices/, when: "after" });
+  await assert.rejects(
+    releaseInvalid(lost, "room2", ["ra2", "rb2"], result.at, "serviceFailure"),
+    /response lost/,
+  );
+  reserve(db, "room3", "ra3", "rb3", "000003");
+  await releaseInvalid(store, "room2", ["ra2", "rb2"], result.at, "serviceFailure");
+  assert.deepEqual(counts(db), { seats: 2, receipts: 1, notices: 0 });
+  assert.deepEqual(stats.all(), before);
+  for (const player of ["alice", "bob"]) {
+    assert.deepEqual(await invalidNotice(store, player, "room2", result.at), {
+      kind: "invalid",
+      reason: "serviceFailure",
+      at: result.at,
+    });
+  }
 });
 
 test("T23 有効・無効をまたいだ直近の通知だけを残し、古い再送では更新しない", async () => {
