@@ -83,6 +83,12 @@
     },
     "requirement.t10": {
       "verifier_files": {
+        "src/client.test.tsx": {
+          "content_hash": "77e32e0f1dd726f5774a3612655fcf62f89a9d09c1cfcef5db52d741d64fe99d"
+        },
+        "src/lobby/Lobby.test.tsx": {
+          "content_hash": "3ea643cf236729b5f4b8c6c6e6c99cb97d808aa51db32ed2f673e45da440dd88"
+        },
         "tests/table.test.mjs": {
           "content_hash": "f687ef66d233dc2284b0d5d0da91e0dc194636a842a4a73b741ba21a239cc9e1"
         },
@@ -157,6 +163,9 @@
       "verifier_files": {
         "src/board/channel.test.tsx": {
           "content_hash": "c48fa9e2fbcf5c1b9f61704cf474e89abce8537bebaa788b358a81408a489c6c"
+        },
+        "src/client.test.tsx": {
+          "content_hash": "77e32e0f1dd726f5774a3612655fcf62f89a9d09c1cfcef5db52d741d64fe99d"
         },
         "tests/table.test.mjs": {
           "content_hash": "f687ef66d233dc2284b0d5d0da91e0dc194636a842a4a73b741ba21a239cc9e1"
@@ -282,6 +291,14 @@
         "src::board::channel::createBoardChannel": {
           "file": "src/board/channel.ts",
           "signature_hash": "53cefb32f8de2239df5135d617924eb14be17f884fa1fa618d8f1747116910f8"
+        },
+        "src::client::createClient": {
+          "file": "src/client.ts",
+          "signature_hash": "e5ca473eaa339ab7023e1027d93c1e7fd69fdcfa111170c111ba20d3f1116f1e"
+        },
+        "src::lobby::Lobby::Lobby": {
+          "file": "src/lobby/Lobby.tsx",
+          "signature_hash": "17c204abeebc838d24cd7aaad544668a9e0f8f35c7f75883b19d7de2798f4c61"
         }
       },
       "verifier_files": {
@@ -293,6 +310,12 @@
         },
         "src/board/channel.test.tsx": {
           "content_hash": "c48fa9e2fbcf5c1b9f61704cf474e89abce8537bebaa788b358a81408a489c6c"
+        },
+        "src/client.test.tsx": {
+          "content_hash": "77e32e0f1dd726f5774a3612655fcf62f89a9d09c1cfcef5db52d741d64fe99d"
+        },
+        "src/lobby/Lobby.test.tsx": {
+          "content_hash": "3ea643cf236729b5f4b8c6c6e6c99cb97d808aa51db32ed2f673e45da440dd88"
         }
       }
     },

@@ -1,0 +1,402 @@
+import { createBoardChannel, type BoardChannelState } from "./board/channel";
+import type { ConfirmedInput, Seat } from "./board/protocol";
+
+import type { LobbyCommand, RoomView } from "./lobby/protocol";
+
+export type State = {
+  session: { nickname: string; sessionId: string } | null;
+  room: RoomView | null;
+  invitation: { token: string; code: string } | null;
+  preview: { roomId: string; nickname: string; expiresAt: number } | null;
+  busy: boolean;
+  error: string;
+  board: BoardChannelState;
+  ended: string | null;
+};
+
+type Invite = { token: string } | { code: string };
+const tokenPattern = /^[0-9a-f]{64}$/;
+const codePattern = /^\d{6}$/;
+const offline = "通信できませんでした。接続を確認して更新してください。";
+
+function object(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isRoom(value: unknown): value is RoomView {
+  return (
+    object(value) &&
+    typeof value.roomId === "string" &&
+    (value.status === "waiting" ||
+      value.status === "starting" ||
+      value.status === "deleted" ||
+      value.status === "expired") &&
+    Number.isSafeInteger(value.expiresAt) &&
+    Number.isSafeInteger(value.revision) &&
+    (value.seat === "A" || value.seat === "B") &&
+    object(value.names) &&
+    typeof value.names.A === "string" &&
+    (value.names.B === null || typeof value.names.B === "string") &&
+    object(value.ready) &&
+    typeof value.ready.A === "boolean" &&
+    typeof value.ready.B === "boolean"
+  );
+}
+
+// 準備だけでは版が進まない。同じ版で準備済みから未準備に戻る応答も古い。
+function stale(current: RoomView, next: RoomView) {
+  return (
+    next.revision < current.revision ||
+    (current.status === "starting" && next.status === "waiting") ||
+    (next.revision === current.revision &&
+      ((current.ready.A && !next.ready.A) || (current.ready.B && !next.ready.B)))
+  );
+}
+
+function ending(result: unknown, seat: Seat) {
+  if (!object(result)) return null;
+  if (result.kind === "invalid")
+    return result.reason === "bothMissing"
+      ? "双方の切断が10秒続いたため無効試合です。"
+      : "対戦を続行できないため無効試合です。";
+  if (result.kind === "settled") return "対戦が終了しました。";
+  if (result.loser !== "A" && result.loser !== "B") return null;
+  const who = result.loser === seat ? "あなた" : "相手";
+  if (result.kind === "disconnect") return `${who}の切断負けで対戦が終了しました。`;
+  if (result.kind === "surrender") return `${who}が降参したため対戦が終了しました。`;
+  return null;
+}
+
+async function post(path: string, body: object, signal: AbortSignal) {
+  const response = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Chinitsu": "1" },
+    body: JSON.stringify(body),
+    redirect: "error",
+    signal,
+  });
+  if (!response.ok) throw response;
+  const data: unknown = await response.json();
+  if (!object(data)) throw new Error();
+  return data;
+}
+
+export function createClient(onState: (state: State) => void) {
+  let started = false;
+  let disposed = false;
+  let request: { controller: AbortController; type: LobbyCommand["type"] } | null = null;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let generation: number | null = null;
+  let invite: Invite | null = null;
+  let socket: WebSocket | null = null;
+  let channel = createBoardChannel(onBoard);
+  let state: State = {
+    session: null,
+    room: null,
+    invitation: null,
+    preview: null,
+    busy: false,
+    error: "",
+    board: channel.state,
+    ended: null,
+  };
+  function update(change: Partial<State>) {
+    if (disposed) return;
+    state = { ...state, ...change };
+    onState(state);
+  }
+
+  function cancelRequest() {
+    request?.controller.abort();
+    request = null;
+  }
+
+  function disconnect() {
+    clearTimeout(retry);
+    const previous = socket;
+    socket = null;
+    generation = null;
+    channel.dispose();
+    previous?.close();
+  }
+
+  function reset(change: Partial<State> = {}) {
+    disconnect();
+    channel = createBoardChannel(onBoard);
+    invite = null;
+    update({
+      room: null,
+      invitation: null,
+      preview: null,
+      board: channel.state,
+      ended: null,
+      ...change,
+    });
+  }
+
+  function onBoard(board: BoardChannelState) {
+    const { connection } = board;
+    if (connection === "disposed") return;
+    if (
+      connection === "replaced" ||
+      (connection === "rejected" && (generation === null || !board.snapshot))
+    ) {
+      // Bの退出時は席の失効通知がHTTP成功より先に届く。
+      if (request?.type !== "leave") cancelRequest();
+      disconnect();
+      update({
+        board,
+        busy: !!request,
+        error: "接続が無効になりました。この端末で再開するには更新してください。",
+      });
+      return;
+    }
+    if (connection === "connected" && state.room) {
+      if (request?.type === "ready" || request?.type === "leave") cancelRequest();
+      generation = board.generation;
+      update({
+        board,
+        room: { ...state.room, status: "starting" },
+        invitation: null,
+        busy: !!request,
+        error: "",
+      });
+      return;
+    }
+    update({ board });
+    if (connection === "disconnected" && socket?.readyState === 1) socket.close();
+  }
+
+  function connect(previous: number | null) {
+    const { session, room } = state;
+    if (disposed || !session || !room || socket || state.ended) return;
+    clearTimeout(retry);
+    generation = null;
+    const url = new URL("/api/socket", location.origin);
+    url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(url.href, [
+        "chinitsu-v1",
+        `s.${session.sessionId}`,
+        `r.${room.roomId}`,
+        previous === null ? "open" : `g.${previous}`,
+      ]);
+    } catch {
+      update({ error: offline });
+      return;
+    }
+    socket = ws;
+    ws.addEventListener("message", (event) => {
+      if (socket !== ws || !state.room || typeof event.data !== "string") return;
+      let message: unknown;
+      try {
+        message = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      if (!object(message)) return;
+      if (message.type === "ended") {
+        const ended = ending(message.result, room.seat);
+        if (ended) {
+          cancelRequest();
+          reset({ ended, busy: false, error: "" });
+        }
+        return;
+      }
+      if (message.type !== "lobby" && message.type !== "snapshot") return;
+      const id = message.generation;
+      // 盤面チャネルは待機中の世代を知らないため、最初の局面もここで照合する。
+      const expected = generation ?? (previous === null ? null : previous + 1);
+      if (
+        typeof id !== "number" ||
+        !Number.isSafeInteger(id) ||
+        id < 1 ||
+        (expected !== null && id !== expected)
+      ) {
+        event.stopImmediatePropagation();
+        return;
+      }
+      if (message.type === "snapshot") {
+        const view = message.snapshot;
+        if (!object(view) || !object(view.board) || view.board.seat !== room.seat)
+          event.stopImmediatePropagation();
+        return;
+      }
+      const next = message.room;
+      if (
+        !isRoom(next) ||
+        next.roomId !== room.roomId ||
+        next.seat !== room.seat ||
+        stale(state.room, next) ||
+        state.board.snapshot
+      )
+        return;
+      if (next.status === "expired" || next.status === "deleted") {
+        cancelRequest();
+        reset({
+          busy: false,
+          error: next.status === "expired" ? "部屋の期限が切れました。" : "部屋が削除されました。",
+        });
+        return;
+      }
+      generation = id;
+      update({
+        room: next,
+        board: { snapshot: null, generation, connection: "connected" },
+        error: "",
+      });
+    });
+    channel.attach(ws);
+    ws.addEventListener("close", (event) => {
+      if (socket !== ws) return;
+      socket = null;
+      const last = generation;
+      if (last === null || event.code === 1008) {
+        update({ error: offline });
+        return;
+      }
+      retry = setTimeout(() => connect(last), 1000);
+      update({ error: "切断されました。再接続しています。" });
+    });
+  }
+
+  async function run(command: LobbyCommand) {
+    if (disposed || state.busy) return;
+    const { type } = command;
+    const { room, preview, session } = state;
+    if (type === "cancelPreview") {
+      invite = null;
+      update({ preview: null, error: "" });
+      return;
+    }
+    if (type === "guest" && session) return;
+    if (!session && type !== "guest" && type !== "refresh") return;
+    if (room && (type === "create" || type === "preview" || type === "join")) return;
+    let target: object = {};
+    if (type === "ready" || type === "leave") {
+      if (room?.status !== "waiting" || state.board.connection !== "connected") return;
+      if (type === "ready" && room.ready[room.seat]) return;
+      target = { roomId: room.roomId, revision: room.revision };
+    } else if (type === "join") {
+      if (!preview || !invite) return;
+      target = { roomId: preview.roomId, invite };
+    } else if (type === "preview") {
+      invite = null;
+      update({ preview: null });
+      if (!codePattern.test(command.code)) {
+        update({ error: "招待コードを6桁で入力してください。" });
+        return;
+      }
+      invite = { code: command.code };
+    }
+    request = { controller: new AbortController(), type };
+    const { signal } = request.controller;
+    update({ busy: true, error: "" });
+    try {
+      let sessionId = session?.sessionId;
+      if (!sessionId) {
+        const body = type === "guest" ? command : { type: "resume" };
+        const guest = await post("/api/session", body, signal);
+        signal.throwIfAborted();
+        if (typeof guest.nickname !== "string" || typeof guest.sessionId !== "string")
+          throw new Error();
+        sessionId = guest.sessionId;
+        update({ session: { nickname: guest.nickname, sessionId } });
+        if (type === "guest" && !invite) return;
+      }
+      if (invite && (type === "preview" || type === "guest" || (type === "refresh" && !preview))) {
+        const data = await post("/api/room", { type: "preview", sessionId, invite }, signal);
+        signal.throwIfAborted();
+        const view = data.preview;
+        if (
+          !object(view) ||
+          typeof view.nickname !== "string" ||
+          typeof view.roomId !== "string" ||
+          typeof view.expiresAt !== "number"
+        )
+          throw new Error();
+        update({
+          preview: { roomId: view.roomId, nickname: view.nickname, expiresAt: view.expiresAt },
+        });
+        return;
+      }
+      const data = await post("/api/room", { type, sessionId, ...target }, signal);
+      signal.throwIfAborted();
+      const next = data.room;
+      if (next === null) {
+        reset({ error: type === "leave" || type === "refresh" ? "" : "部屋は終了しました。" });
+        return;
+      }
+      if (!isRoom(next) || (type === "join" && next.roomId !== preview?.roomId)) throw new Error();
+      if (next.status === "deleted" || next.status === "expired") {
+        reset({ error: "部屋は終了しました。" });
+        return;
+      }
+      const sameSeat = room?.roomId === next.roomId && room.seat === next.seat;
+      if (sameSeat && state.room && stale(state.room, next)) return;
+      const info = data.invitation;
+      let invitation = sameSeat && next.status === "waiting" ? state.invitation : null;
+      if (
+        type === "create" &&
+        next.seat === "A" &&
+        next.status === "waiting" &&
+        object(info) &&
+        typeof info.token === "string" &&
+        tokenPattern.test(info.token) &&
+        typeof info.code === "string" &&
+        codePattern.test(info.code)
+      ) {
+        invitation = { token: info.token, code: info.code };
+      }
+      if (!sameSeat || channel.state.connection === "disposed") reset({ room: next, invitation });
+      else update({ room: next, invitation });
+      if (type === "create" || type === "join" || type === "refresh") connect(null);
+    } catch (cause) {
+      if (signal.aborted) return;
+      const status = cause instanceof Response ? cause.status : 0;
+      if (status === 401) {
+        if (!state.session && type === "refresh") return;
+        reset({ session: null, error: "セッションが切れました。更新してください。" });
+      } else if (status === 409) {
+        if (type !== "guest") invite = null;
+        update({ preview: null, error: "状態が変わりました。更新して確認してください。" });
+      } else if (status === 404) {
+        invite = null;
+        update({ preview: null, error: "招待が無効か、期限が切れています。" });
+      } else if (status === 429) {
+        update({ error: "操作が続いています。少し待ってからお試しください。" });
+      } else if (status === 400 && type === "guest") {
+        update({ error: "ニックネームは1〜12文字で入力してください。" });
+      } else update({ error: offline });
+    } finally {
+      if (!signal.aborted) {
+        request = null;
+        update({ busy: false });
+      }
+    }
+  }
+
+  return {
+    async start() {
+      if (started || disposed) return;
+      started = true;
+      if (location.hash.startsWith("#invite=")) {
+        const token = location.hash.slice(8);
+        history.replaceState(null, "", location.pathname + location.search);
+        if (tokenPattern.test(token)) invite = { token };
+      }
+      await run({ type: "refresh" });
+    },
+    run,
+    confirm(input: ConfirmedInput) {
+      return channel.confirm(input);
+    },
+    dispose() {
+      disposed = true;
+      cancelRequest();
+      disconnect();
+      invite = null;
+    },
+  };
+}

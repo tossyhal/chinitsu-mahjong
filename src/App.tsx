@@ -1,8 +1,75 @@
+import { createSignal, onCleanup, onMount, Show } from "solid-js";
+import { Board } from "./board/Board";
+import { createClient, type State } from "./client";
+import { Lobby } from "./lobby/Lobby";
+
 export default function App() {
+  const [state, setState] = createSignal<State>();
+  const client = createClient(setState);
+  onMount(() => {
+    void client.start();
+  });
+  onCleanup(() => client.dispose());
+
   return (
-    <main>
-      <h1>CHINITSU</h1>
-      <p>対局機能は開発中です。</p>
-    </main>
+    <Show
+      when={state()}
+      fallback={
+        <main>
+          <h1>CHINITSU</h1>
+          <p role="status">対局機能は開発中です。接続を確認しています。</p>
+        </main>
+      }
+    >
+      {(current) => {
+        const connected = () => current().board.connection === "connected";
+        const board = () => {
+          const { connection, snapshot } = current().board;
+          return connection === "replaced" || connection === "rejected" ? null : snapshot;
+        };
+        return (
+          <Show
+            when={board()}
+            fallback={
+              <>
+                <Show when={current().ended}>{(message) => <p role="status">{message()}</p>}</Show>
+                <Lobby
+                  session={current().session}
+                  room={current().room}
+                  invitation={current().invitation}
+                  preview={current().preview}
+                  connected={connected()}
+                  busy={current().busy}
+                  error={current().error}
+                  onCommand={(command) => void client.run(command)}
+                />
+              </>
+            }
+          >
+            {(snapshot) => (
+              <>
+                <Show when={!connected()}>
+                  <div role="status">
+                    {current().error || "卓の状態を確認しています。"}
+                    <button
+                      type="button"
+                      disabled={current().busy}
+                      onClick={() => void client.run({ type: "refresh" })}
+                    >
+                      接続を更新
+                    </button>
+                  </div>
+                </Show>
+                <Board
+                  snapshot={snapshot()}
+                  connected={connected()}
+                  onConfirm={(input) => client.confirm(input)}
+                />
+              </>
+            )}
+          </Show>
+        );
+      }}
+    </Show>
   );
 }
