@@ -30,6 +30,18 @@ including calls. The winning group is the pair or a zero-based meld index.
 For seven pairs, `winning_pair` indexes the sorted ranks. The shape does not
 own physical tiles: a ron tile remains in the discarder’s river.
 
+`round::finalize(points, deposits)` computes final match balances and identifies
+the seat below zero in the input, if any. It awards carried deposits to the
+points leader, or splits them for a tie. Inputs must be in 1,000-point units,
+with at most 200 deposits and a total of 200,000 points including deposits;
+impossible or unrepresentable balances return `Error::InvalidBalances`.
+It does not choose a winner: surrender and disconnection outcomes belong to the
+table and are not recorded as bankruptcy. Only use its returned balances when
+the match actually ends. If checking
+`bankrupt` on a nonterminal settlement, retain the original points and deposits.
+The table selects settled balances or the opening balances of an interrupted,
+unsettled round and ensures finalization is persisted only once.
+
 The table must authenticate the seat and enforce connection generation,
 receipt/operation IDs, deadlines, retries, persistence and safe notifications
 before or around these calls. The engine cannot distinguish a valid request

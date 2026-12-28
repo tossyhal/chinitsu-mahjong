@@ -186,6 +186,53 @@ pub enum Error {
     ForbiddenDiscard,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FinalBalances {
+    pub points: [i32; 2],
+    pub bankrupt: Option<Seat>,
+}
+
+/// Distribute remaining deposits at match end, without deciding the match winner.
+/// Inputs must be in 1,000-point units and conserve 200,000 points with deposits.
+/// `bankrupt` is determined from the settled balances before distributing deposits.
+pub fn finalize(mut points: [i32; 2], deposits: u16) -> Result<FinalBalances, Error> {
+    if deposits > 200
+        || points.iter().any(|point| point % 1_000 != 0)
+        || points.iter().all(|&point| point < 0)
+        || i64::from(points[0]) + i64::from(points[1]) + i64::from(deposits) * 1_000 != 200_000
+    {
+        return Err(Error::InvalidBalances);
+    }
+    let bankrupt = if points[0] < 0 {
+        Some(Seat::First)
+    } else if points[1] < 0 {
+        Some(Seat::Second)
+    } else {
+        None
+    };
+    match points[0].cmp(&points[1]) {
+        std::cmp::Ordering::Greater => {
+            points[0] = points[0]
+                .checked_add(i32::from(deposits) * 1_000)
+                .ok_or(Error::InvalidBalances)?;
+        }
+        std::cmp::Ordering::Less => {
+            points[1] = points[1]
+                .checked_add(i32::from(deposits) * 1_000)
+                .ok_or(Error::InvalidBalances)?;
+        }
+        std::cmp::Ordering::Equal => {
+            if !deposits.is_multiple_of(2) {
+                return Err(Error::InvalidBalances);
+            }
+            let share = i32::from(deposits) * 500;
+            points[0] = points[0].checked_add(share).ok_or(Error::InvalidBalances)?;
+            points[1] = points[1].checked_add(share).ok_or(Error::InvalidBalances)?;
+        }
+    }
+    Ok(FinalBalances { points, bankrupt })
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Round {
     players: [Player; 2],

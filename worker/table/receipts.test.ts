@@ -28,6 +28,7 @@ function request(action: Action = { type: "ron" }, tileIds: string[] = []) {
 function context(clock: Clock, overrides: Partial<ReceiptContext> = {}): ReceiptContext {
   return {
     clock,
+    version: receipt.version,
     at: 1_000,
     connection,
     allowedActions: [{ type: "ron" }],
@@ -51,6 +52,25 @@ test("公開上可能な確定を一度だけ、入力を変更せず裁定候�
   assert.equal(result.clock.decision, null);
   assert.deepEqual(result.receipt, { ...input, seat: "A" });
   assert.deepEqual({ state, input }, original);
+});
+
+test("T17/T20 降参は手番によらず現世代・現局面でのみ有効、期限到来を優先する", () => {
+  const clock = open("discard");
+  const input = { type: "surrender", matchId: match, handId: hand, version: receipt.version };
+  const sender = { seat: "B", generation: 1 } as const;
+  const state = context(clock, { connection: sender });
+  assert.deepEqual(acceptAction(state, input).clock.result, {
+    kind: "surrender",
+    loser: "B",
+    at: 1000,
+  });
+  assert.equal(acceptAction({ ...state, at: 60000 }, input).kind, "timeout");
+  assert.equal(
+    acceptAction({ ...state, connection: { ...sender, generation: 0 } }, input).kind,
+    "rejected",
+  );
+  assert.equal(acceptAction({ ...state, version: input.version + 1 }, input).kind, "rejected");
+  assert.equal(acceptAction(state, { ...input, seat: "A" }).kind, "rejected");
 });
 
 test("T12 JSONの余分な席・世代・点数、壊れた形式と不正な識別子は一律に拒否", () => {

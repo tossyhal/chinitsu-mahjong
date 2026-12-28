@@ -1,7 +1,7 @@
 import { createBoardChannel, type BoardChannelState } from "./board/channel";
-import type { ConfirmedInput, Seat } from "./board/protocol";
-
+import type { ConfirmedInput, SurrenderInput } from "./board/protocol";
 import type { LobbyCommand, RoomView } from "./lobby/protocol";
+import { isMatchResult, sameMatchResult, type FinishedMatch } from "./result/protocol";
 
 export type State = {
   session: { nickname: string; sessionId: string } | null;
@@ -12,6 +12,7 @@ export type State = {
   error: string;
   board: BoardChannelState;
   ended: string | null;
+  finished: FinishedMatch | null;
 };
 
 type Invite = { token: string } | { code: string };
@@ -53,18 +54,11 @@ function stale(current: RoomView, next: RoomView) {
   );
 }
 
-function ending(result: unknown, seat: Seat) {
-  if (!object(result)) return null;
-  if (result.kind === "invalid")
-    return result.reason === "bothMissing"
-      ? "双方の切断が10秒続いたため無効試合です。"
-      : "対戦を続行できないため無効試合です。";
-  if (result.kind === "settled") return "対戦が終了しました。";
-  if (result.loser !== "A" && result.loser !== "B") return null;
-  const who = result.loser === seat ? "あなた" : "相手";
-  if (result.kind === "disconnect") return `${who}の切断負けで対戦が終了しました。`;
-  if (result.kind === "surrender") return `${who}が降参したため対戦が終了しました。`;
-  return null;
+function invalidEnding(result: unknown) {
+  if (!object(result) || result.kind !== "invalid") return null;
+  return result.reason === "bothMissing"
+    ? "双方の切断が10秒続いたため無効試合です。"
+    : "対戦を続行できないため無効試合です。";
 }
 
 async function post(path: string, body: object, signal: AbortSignal) {
@@ -99,6 +93,7 @@ export function createClient(onState: (state: State) => void) {
     error: "",
     board: channel.state,
     ended: null,
+    finished: null,
   };
   function update(change: Partial<State>) {
     if (disposed) return;
@@ -130,6 +125,7 @@ export function createClient(onState: (state: State) => void) {
       preview: null,
       board: channel.state,
       ended: null,
+      finished: null,
       ...change,
     });
   }
@@ -196,11 +192,34 @@ export function createClient(onState: (state: State) => void) {
         return;
       }
       if (!object(message)) return;
-      if (message.type === "ended") {
-        const ended = ending(message.result, room.seat);
-        if (ended) {
+      if (message.type === "pending" || message.type === "ended") {
+        if (isMatchResult(message.result)) {
+          if (
+            state.finished?.status === "pending" &&
+            !sameMatchResult(state.finished.result, message.result)
+          ) {
+            update({ error: "対戦結果を確認できません。状況を更新してください。" });
+            return;
+          }
+          const finished: FinishedMatch = {
+            seat: room.seat,
+            result: message.result,
+            status: message.type === "pending" ? "pending" : "recorded",
+          };
+          const snapshot = state.board.snapshot ?? state.finished?.settlement;
+          if (snapshot?.board.status === "win_settled" || snapshot?.board.status === "chombo")
+            finished.settlement = snapshot;
           cancelRequest();
-          reset({ ended, busy: false, error: "" });
+          if (message.type === "pending") {
+            channel.clearPending();
+            update({ finished, busy: false, error: "" });
+          } else reset({ finished, busy: false, error: "" });
+        } else if (message.type === "ended" && state.finished?.status !== "pending") {
+          const ended = invalidEnding(message.result);
+          if (ended) {
+            cancelRequest();
+            reset({ ended, busy: false, error: "" });
+          }
         }
         return;
       }
@@ -265,6 +284,7 @@ export function createClient(onState: (state: State) => void) {
     if (disposed || state.busy) return;
     const { type } = command;
     const { room, preview, session } = state;
+    if (state.finished?.status === "pending" && type !== "refresh") return;
     if (type === "cancelPreview") {
       invite = null;
       update({ preview: null, error: "" });
@@ -273,7 +293,7 @@ export function createClient(onState: (state: State) => void) {
     if (type === "guest" && session) return;
     if (!session && type !== "guest" && type !== "refresh") return;
     if (room && (type === "create" || type === "preview" || type === "join")) return;
-    let target: object = {};
+    let target: object = type === "refresh" && room ? { roomId: room.roomId } : {};
     if (type === "ready" || type === "leave") {
       if (room?.status !== "waiting" || state.board.connection !== "connected") return;
       if (type === "ready" && room.ready[room.seat]) return;
@@ -325,10 +345,52 @@ export function createClient(onState: (state: State) => void) {
       signal.throwIfAborted();
       const next = data.room;
       if (next === null) {
-        reset({ error: type === "leave" || type === "refresh" ? "" : "部屋は終了しました。" });
+        if (type === "refresh" && data.finished != null) {
+          if (
+            !object(data.finished) ||
+            (data.finished.seat !== "A" && data.finished.seat !== "B") ||
+            (room && data.finished.seat !== room.seat) ||
+            !isMatchResult(data.finished.result)
+          )
+            throw new Error();
+          if (
+            state.finished?.status === "pending" &&
+            (state.finished.seat !== data.finished.seat ||
+              !sameMatchResult(state.finished.result, data.finished.result))
+          )
+            throw new Error();
+          reset({
+            finished: {
+              seat: data.finished.seat,
+              result: data.finished.result,
+              status: "recorded",
+              settlement:
+                state.finished?.status === "pending" ? state.finished.settlement : undefined,
+            },
+            error: "",
+          });
+          return;
+        }
+        if (state.finished?.status === "pending") {
+          if (data.released !== true || data.invalid) throw new Error();
+          reset({ ended: "結果の閲覧期限が過ぎました。新しい対戦を始められます。", error: "" });
+          return;
+        }
+        reset({
+          ended: type === "refresh" ? invalidEnding(data.invalid) : null,
+          error: type === "leave" || type === "refresh" ? "" : "部屋は終了しました。",
+        });
         return;
       }
       if (!isRoom(next) || (type === "join" && next.roomId !== preview?.roomId)) throw new Error();
+      if (
+        state.finished?.status === "pending" &&
+        (!room ||
+          room.roomId !== next.roomId ||
+          room.seat !== next.seat ||
+          next.status !== "starting")
+      )
+        throw new Error();
       if (next.status === "deleted" || next.status === "expired") {
         reset({ error: "部屋は終了しました。" });
         return;
@@ -349,7 +411,13 @@ export function createClient(onState: (state: State) => void) {
       ) {
         invitation = { token: info.token, code: info.code };
       }
-      if (!sameSeat || channel.state.connection === "disposed") reset({ room: next, invitation });
+      if (
+        !sameSeat ||
+        channel.state.connection === "disposed" ||
+        channel.state.connection === "held" ||
+        state.finished?.status === "pending"
+      )
+        reset({ room: next, invitation, finished: sameSeat ? state.finished : null });
       else update({ room: next, invitation });
       if (type === "create" || type === "join" || type === "refresh") connect(null);
     } catch (cause) {
@@ -390,7 +458,13 @@ export function createClient(onState: (state: State) => void) {
     },
     run,
     confirm(input: ConfirmedInput) {
-      return channel.confirm(input);
+      return state.finished ? false : channel.confirm(input);
+    },
+    surrender(input: SurrenderInput) {
+      return state.finished ? false : channel.surrender(input);
+    },
+    dismissResult() {
+      if (state.finished?.status === "recorded") update({ finished: null });
     },
     dispose() {
       disposed = true;

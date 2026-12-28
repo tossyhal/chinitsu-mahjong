@@ -1,10 +1,11 @@
 use std::io::{self, Read, Write};
 
-use chinitsu_engine_wasm::evaluate;
+use chinitsu_engine_wasm::{evaluate, evaluate_finalization};
 
 fn main() -> io::Result<()> {
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
+    let finalization = std::env::args().nth(1).as_deref() == Some("--finalize");
     loop {
         let mut header = [0; 4];
         if input.read(&mut header[..1])? == 0 {
@@ -20,7 +21,11 @@ fn main() -> io::Result<()> {
         }
         let mut frame = vec![0; len];
         input.read_exact(&mut frame)?;
-        let result = evaluate(&frame);
+        let result = if finalization {
+            evaluate_finalization(&frame)
+        } else {
+            evaluate(&frame)
+        };
         output.write_all(&(result.len() as u32).to_le_bytes())?;
         output.write_all(&result)?;
         output.flush()?;

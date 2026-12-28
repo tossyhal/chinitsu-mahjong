@@ -15,6 +15,9 @@ const opening = {
 } as const;
 const player = { concealed: [], drawn: 0, river: [], melds: [], riichi: null };
 const engine = {
+  finalize(): never {
+    throw new Error("Unexpected settlement");
+  },
   run(): RoundState {
     return {
       status: "ongoing",
@@ -375,6 +378,24 @@ test("T23 双方不在なら早い期限に更新し、無効確定後は山を�
   assert.equal(state.alarm, null);
 });
 
+test("T11/T20 降参保存と戦績反映の再試行を同時に予約し、停止しても再裁定しない", async (t) => {
+  const { clock, flow, current, state, restart, rowsWritten } = table(t);
+  await flow.start(clock, opening);
+  const input = { type: "surrender", matchId: clock.matchId, handId: opening.handId, version: 0 };
+  state.alarm = null;
+  state.failure = "alarm";
+  await assert.rejects(flow.receive(current(), 200, sender, input), /alarm/);
+  assert.equal(current().clock.result, null);
+  state.failure = "";
+  assert.equal(await flow.receive(current(), 201, sender, input), "ended");
+  const count = rowsWritten();
+  const resumed = restart();
+  assert.ok(state.alarm);
+  assert.deepEqual(resumed.current().clock.result, { kind: "surrender", loser: "A", at: 201 });
+  assert.equal(await resumed.flow.alarm(resumed.current(), state.alarm), "ignored");
+  assert.equal(rowsWritten(), count);
+});
+
 test("T16/T22 保存された判断期限が短縮されていても自動打牌せず復旧を止める", async (t) => {
   const { db, flow, clock, current, restart, state } = table(t);
   await flow.start(clock, opening);
@@ -400,6 +421,25 @@ test("T16 考慮時間を消費済みなら短い期限をそのまま復元す�
   const resumed = restart();
   assert.equal(await resumed.store.resume(resumed.flow), "ignored");
   assert.equal(resumed.current().clock.decision!.deadline, state.at + 25_000);
+});
+
+test("T20 対戦終了印のない旧形式の飛び精算を後続の降参で上書きしない", async (t) => {
+  const { db, flow, clock, current, restart } = table(t);
+  await flow.start(clock, opening);
+  const hand = current();
+  const legacy = {
+    handId: hand.handId,
+    settlementId: hand.handId,
+    kind: "settled",
+    dealer: "A",
+    honba: 0,
+    accepted: [],
+    version: 1,
+    clock: { ...hand.clock, decision: null },
+    result: { status: "win_settled", points: [244000, -44000], deposits: 0 },
+  };
+  db.prepare("UPDATE current_hand SET snapshot = ?").run(JSON.stringify(legacy));
+  assert.throws(restart().current, /Invalid hand snapshot/);
 });
 
 test("保存形式・ルール版の不一致、壊れた局面を新規卓と誤認せず履歴をエラーに含めない", async (t) => {

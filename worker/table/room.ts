@@ -3,8 +3,9 @@ import wasm from "../../engine-wasm/target/wasm32-unknown-unknown/release/chinit
 import { createRoundEngine } from "../../engine-wasm/src/bridge.ts";
 import { confirmSeat, currentSeat, releaseSeat, type Reservation } from "../accounts/seats.ts";
 import { releaseInvalid } from "../accounts/invalid.ts";
+import { finishMatch } from "../accounts/finished.ts";
 import { createClock, type Seat } from "./deadlines.ts";
-import { createHandFlow, type Hand } from "./hand.ts";
+import { createHandFlow, type EndResult, type Hand } from "./hand.ts";
 import { createHandStorage } from "./hand-storage.ts";
 import { createLobby, lobbyView, stepLobby, type Lobby } from "./lobby.ts";
 import { chooseRandom } from "./random.ts";
@@ -13,6 +14,7 @@ import { acceptsMessage, endedSocket, isCurrent, type Attachment } from "./trans
 const engine = createRoundEngine(wasm);
 const seats = ["A", "B"] as const;
 type Room = { lobby: Lobby; generations: Record<Seat, number> };
+type Notice = { type: "pending" | "ended"; result: EndResult };
 type Command = {
   type: "create" | "join" | "refresh" | "leave" | "ready";
   seat: Reservation;
@@ -50,13 +52,13 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     return this.ctx.storage.kv.get<Room>("room");
   }
 
-  private publish(hand: Hand | null) {
+  private publish(hand: Hand | null, notice?: Notice) {
     const room = this.room();
     if (!room) return;
-    for (const ws of this.ctx.getWebSockets()) this.update(ws, room, hand);
+    for (const ws of this.ctx.getWebSockets()) this.update(ws, room, hand, notice);
   }
 
-  private update(ws: WebSocket, room: Room, hand: Hand | null) {
+  private update(ws: WebSocket, room: Room, hand: Hand | null, notice?: Notice) {
     const link = attachment(ws);
     const { seat, generation, playerId, reservationId } = link;
     const current = hand?.clock.connections[seat].generation ?? room.generations[seat];
@@ -65,8 +67,9 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
       send(ws, { type: "lobby", generation, room: lobbyView(room.lobby, playerId, reservationId) });
       return;
     }
-    if (hand.clock.result) {
-      send(ws, { type: "ended", result: hand.clock.result });
+    if (notice) {
+      send(ws, notice);
+      if (notice.type === "ended") ws.close(1000, "ended");
       return;
     }
     if (hand.kind === "playing" && !hand.clock.decision) {
@@ -76,33 +79,46 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     send(ws, { type: "snapshot", generation, snapshot: this.flow.view(hand, seat) });
   }
 
-  private async finish(before: Hand, fromAlarm = false) {
+  private async finish(before: Hand): Promise<Notice | null> {
     const hand = this.store.load();
     if (!hand) throw Error("Missing hand");
-    // 進行中の判断は prepareOpen で通知済み。終局への遷移は接続通知からも起こる。
+    // 進行中の判断は prepareOpen で通知済み。飛びのときも最終局の内訳を先に送る。
     if (
       hand.kind !== "playing" &&
-      (before.kind !== hand.kind || before.clock.result?.kind !== hand.clock.result?.kind)
+      before.kind !== hand.kind &&
+      (!hand.clock.result || hand.clock.result.kind === "settled")
     )
       this.publish(hand);
-    const result = hand.clock.result;
-    if (result?.kind === "invalid") {
-      const lobby = this.room()?.lobby;
-      if (!lobby?.members.B) throw Error("Missing seats");
-      try {
+    if (!hand.clock.result) return null;
+    const lobby = this.room()?.lobby;
+    if (!lobby?.members.B) throw Error("Missing seats");
+    const { A, B } = lobby.members;
+    const result = this.flow.outcome(hand);
+    const notice: Notice = { type: "ended", result };
+    try {
+      if (result.kind === "invalid") {
         await releaseInvalid(
           this.env.DB,
           lobby.roomId,
-          [lobby.members.A.reservationId, lobby.members.B.reservationId],
+          [A.reservationId, B.reservationId],
           result.at,
         );
-      } catch {
-        if (fromAlarm) throw new Error("Seat release unavailable");
-        // DOで確定した無効を維持し、D1の応答が不明なら同じ予約IDで照合し直す。
-        await this.ctx.storage.setAlarm(Date.now() + 20_000);
+      } else {
+        await finishMatch(this.env.DB, lobby.roomId, hand.clock.matchId, { A, B }, result);
       }
+    } catch {
+      // 成功後の応答消失とも区別できない。同じ対戦・予約で再照合する。
+      const now = Date.now();
+      const retryAt = now + Math.min(3_600_000, Math.max(20_000, now - result.at));
+      const alarm = await this.ctx.storage.getAlarm();
+      if (alarm === null || alarm > retryAt) await this.ctx.storage.setAlarm(retryAt);
+      if (result.kind !== "invalid") notice.type = "pending";
+      this.publish(hand, notice);
+      return notice;
     }
-    return hand;
+    this.publish(hand, notice);
+    await this.ctx.storage.deleteAlarm();
+    return notice;
   }
 
   private async saveRoom(room: Room) {
@@ -232,7 +248,6 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
       )
     )
       return blocked(403);
-    if (hand?.clock.result) return endedSocket(hand.clock.result);
     const [client, ws] = Object.values(new WebSocketPair());
     const response = new Response(null, {
       status: 101,
@@ -245,11 +260,15 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
       return response;
     }
     const link: Attachment = { ...identity, seat, generation: current + 1, windowAt: at, count: 0 };
+    let notice: Notice | null = null;
     if (hand) {
       const result = await this.flow.presence(hand, at, { seat, generation: current }, "reconnect");
-      const latest = await this.finish(hand);
-      if (latest.clock.result) return endedSocket(latest.clock.result);
-      if (result !== "accepted") return blocked(503);
+      notice = await this.finish(hand);
+      if (notice?.type === "ended") return endedSocket(notice.result);
+      if (notice?.type === "pending") {
+        // 終了済みの卓では通知だけを待つ。操作世代を進めない。
+        link.generation = this.store.load()!.clock.connections[seat].generation;
+      } else if (result !== "accepted") return blocked(503);
     } else {
       room.generations[seat] = link.generation;
       await this.saveRoom(room);
@@ -257,7 +276,7 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     for (const other of this.ctx.getWebSockets(seat)) replace(other);
     this.ctx.acceptWebSocket(ws, [seat]);
     ws.serializeAttachment(link);
-    this.update(ws, room, this.store.load());
+    this.update(ws, room, this.store.load(), notice ?? undefined);
     return response;
   }
 
@@ -299,6 +318,7 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
           )
         )
           return replace(ws);
+        if (hand.clock.result) return;
         let input: unknown;
         try {
           input = JSON.parse(data);
@@ -352,7 +372,7 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
       }
       const result = await this.flow.alarm(hand, at);
       if (result === "ignored" || result === "held") await this.store.resume(this.flow);
-      await this.finish(hand, true);
+      await this.finish(hand);
     });
   }
 }

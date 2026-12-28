@@ -23,6 +23,7 @@ function consistent(hand: Hand) {
   if (
     !Number.isSafeInteger(version) ||
     version < 0 ||
+    (hand.startedAt !== undefined && !Number.isSafeInteger(hand.startedAt)) ||
     typeof handId !== "string" ||
     typeof clock.matchId !== "string" ||
     !Number.isSafeInteger(lastReceiptId) ||
@@ -56,6 +57,19 @@ function consistent(hand: Hand) {
     )
       return false;
   }
+  if (clock.result) {
+    const end = clock.result;
+    if (decision || !Number.isSafeInteger(end.at) || end.at < hand.startedAt) return false;
+    if (end.kind === "settled") {
+      if (hand.kind !== "settled") return false;
+    } else if (end.kind === "invalid") {
+      if (end.reason !== "bothMissing") return false;
+    } else if (
+      (end.kind !== "surrender" && end.kind !== "disconnect") ||
+      (end.loser !== "A" && end.loser !== "B")
+    )
+      return false;
+  }
   const seat = decision?.pending[0];
   if (
     decision !== null &&
@@ -86,7 +100,9 @@ function consistent(hand: Hand) {
     case "settled":
       return (
         hand.settlementId === handId &&
-        (hand.result.status === "win_settled" || hand.result.status === "chombo")
+        (hand.result.status === "win_settled" || hand.result.status === "chombo") &&
+        // 旧形式では飛びと終了時刻が未記録。復旧判定前に別の敗北を付けない。
+        hand.result.points.some((points) => points < 0) === (clock.result?.kind === "settled")
       );
     case "cancelled":
       return !!clock.result && Array.isArray(hand.points);
@@ -137,6 +153,9 @@ export function createHandStorage(
 
   async function schedule(hand: Hand, recovering: boolean) {
     let at = nextDeadline(hand.clock)?.at;
+    // 終了保存直後からD1の応答確認までに停止しても、同じ対戦IDで反映し直す。
+    if (!recovering && hand.clock.result && hand.clock.result.kind !== "invalid")
+      at = now() + 20_000;
     if (hand.kind === "playing" && !hand.clock.decision && !hand.clock.result) {
       const time = now();
       // 期限を越えた未提示局面は recover の held に任せ、即時発火を繰り返さない。

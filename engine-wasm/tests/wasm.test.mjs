@@ -36,11 +36,14 @@ function fixture(first, second, wall) {
   return { order, dealer: 0, points: [100000, 100000], deposits: 0, honba: 0, actions: [] };
 }
 
-function nativeResponse(bytes) {
+function nativeResponse(bytes, finalization = false) {
   const frame = Buffer.alloc(4 + bytes.length);
   frame.writeUInt32LE(bytes.length, 0);
   frame.set(bytes, 4);
-  const child = spawnSync(native, [], { input: frame, maxBuffer: 1024 * 1024 });
+  const child = spawnSync(native, finalization ? ["--finalize"] : [], {
+    input: frame,
+    maxBuffer: 1024 * 1024,
+  });
   assert.equal(child.status, 0, child.stderr.toString());
   assert.ok(child.stdout.length >= 4);
   assert.equal(child.stdout.readUInt32LE(0), child.stdout.length - 4);
@@ -48,6 +51,18 @@ function nativeResponse(bytes) {
 }
 function nativeReplay(bytes) {
   return JSON.parse(nativeResponse(bytes).toString("utf8"));
+}
+
+function finalizationBytes(points, deposits) {
+  const bytes = new Uint8Array(10);
+  const view = new DataView(bytes.buffer);
+  points.forEach((point, index) => view.setInt32(index * 4, point, true));
+  view.setUint16(8, deposits, true);
+  return bytes;
+}
+
+function nativeFinalization(points, deposits) {
+  return JSON.parse(nativeResponse(finalizationBytes(points, deposits), true).toString("utf8"));
 }
 
 function compare(request) {
@@ -99,14 +114,122 @@ function t04(first, second, response) {
   return withActions(request, [{ seat: 0, kind: "riichi", tile: request.order[26] }, decision]);
 }
 
-test("Wasm artifact exposes only the server replay function", () => {
+test("match finalization distributes deposits and detects bankruptcy in native and Wasm", () => {
+  for (const [points, deposits, expected] of [
+    [[100000, 99000], 1, { points: [101000, 99000], bankrupt: null }],
+    [[101000, 98000], 1, { points: [102000, 98000], bankrupt: null }],
+    [[97000, 101000], 2, { points: [97000, 103000], bankrupt: null }],
+    [[99000, 99000], 2, { points: [100000, 100000], bankrupt: null }],
+    [[0, 0], 200, { points: [100000, 100000], bankrupt: null }],
+    [[0, 200000], 0, { points: [0, 200000], bankrupt: null }],
+    [[-1000, 200000], 1, { points: [-1000, 201000], bankrupt: 0 }],
+    [[200000, -1000], 1, { points: [201000, -1000], bankrupt: 1 }],
+  ]) {
+    const original = Object.freeze(points.slice());
+    const actual = engine.finalize(original, deposits);
+    assert.deepEqual(actual, expected);
+    assert.deepEqual(actual, nativeFinalization(points, deposits));
+    assert.deepEqual(original, points);
+    assert.equal(actual.points[0] + actual.points[1], 200000);
+    assert.deepEqual(engine.finalize(original, deposits), actual);
+  }
+});
+
+test("T07: detect bankruptcy only after a chombo refunds the current riichi deposit", () => {
+  for (const [initial, settled, expectedBankrupt] of [
+    [48000, 0, null],
+    [47000, -1000, 0],
+  ]) {
+    const request = fixture(A, C, "56");
+    request.points = [initial, 199000 - initial];
+    request.deposits = 1;
+    request.honba = 2;
+    request.actions = [
+      { seat: 0, kind: "riichi", tile: request.order[26] },
+      { seat: 1, kind: "pass" },
+      { seat: 1, kind: "discard", tile: request.order[27] },
+      { seat: 0, kind: "ron" },
+    ];
+    const beforePenalty = compare(withActions(request, request.actions.slice(0, -1)));
+    assert.equal(beforePenalty.points[0], initial - 1000);
+    assert.equal(beforePenalty.deposits, 2);
+    const result = compare(request);
+    assert.equal(result.status, "chombo");
+    assert.equal(result.phase.outcome.offender, 0);
+    assert.equal(result.points[0], settled);
+    assert.equal(result.deposits, 1);
+    const final = engine.finalize(result.points, result.deposits);
+    assert.equal(final.bankrupt, expectedBankrupt);
+    assert.deepEqual(final, nativeFinalization(result.points, result.deposits));
+    assert.equal(final.points[0] + final.points[1], 200000);
+    assert.equal(result.deposits, 1);
+  }
+});
+
+test("finalization rejects inconsistent inputs without poisoning replay or later calls", () => {
+  for (const [points, deposits] of [
+    [[100000, 99000], 0],
+    [[101000, 99000], 1],
+    [[-1000, -1000], 202],
+    [[-1000, 0], 201],
+    [[99500, 99500], 1],
+    [[100001, 99999], 0],
+    [[-2147284000, 2147483000], 1],
+  ]) {
+    assert.deepEqual(nativeFinalization(points, deposits), {
+      status: "error",
+      error: "invalid_balances",
+    });
+    assert.throws(() => engine.finalize(points, deposits), RangeError);
+  }
+  for (const [points, deposits] of [
+    [[100000], 0],
+    [null, 0],
+    [[100000, NaN], 0],
+    [[100000, Infinity], 0],
+    [[100000, 2147483648], 0],
+    [[100000, 100000], -1],
+    [[100000, 100000], 0.5],
+    [[100000, 100000], 65536],
+  ]) {
+    assert.throws(() => engine.finalize(points, deposits), /Invalid/);
+  }
+  assert.deepEqual(engine.finalize([99000, 99000], 2), {
+    points: [100000, 100000],
+    bankrupt: null,
+  });
+  assert.equal(engine.run(fixture(A, C, "5")).status, "ongoing");
+  assert.deepEqual(engine.runBytes(finalizationBytes([99000, 99000], 2)), {
+    status: "error",
+    error: "invalid_length",
+  });
+});
+
+test("replay remains usable with a legacy Wasm module that lacks finalization", () => {
+  const legacyBytes = Buffer.from(wasm);
+  const exportOffset = legacyBytes.indexOf("chinitsu_finalize");
+  assert.notEqual(exportOffset, -1);
+  legacyBytes.write("chinitsu_obsolete", exportOffset, "ascii");
+  const legacyEngine = createRoundEngine(new WebAssembly.Module(legacyBytes));
+  const request = fixture(A, C, "5");
+  assert.deepEqual(legacyEngine.run(request), engine.run(request));
+  assert.throws(() => legacyEngine.finalize([100000, 100000], 0), /Missing Wasm finalization/);
+  assert.deepEqual(legacyEngine.run(request), engine.run(request));
+});
+
+test("Wasm artifact exposes only the server replay and finalization functions", () => {
   assert.deepEqual(WebAssembly.Module.imports(module), [
     { module: "chinitsu_host", name: "read_word", kind: "function" },
     { module: "chinitsu_host", name: "write_word", kind: "function" },
   ]);
   assert.deepEqual(
-    WebAssembly.Module.exports(module).filter(({ kind }) => kind === "function"),
-    [{ name: "chinitsu_run", kind: "function" }],
+    WebAssembly.Module.exports(module)
+      .filter(({ kind }) => kind === "function")
+      .sort((a, b) => a.name.localeCompare(b.name)),
+    [
+      { name: "chinitsu_finalize", kind: "function" },
+      { name: "chinitsu_run", kind: "function" },
+    ],
   );
 });
 

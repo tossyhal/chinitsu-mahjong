@@ -75,7 +75,11 @@ ael.Invariant("result_once") {
 }
 
 impl.Bind(ref.invariant("result_once")) {
-    unverified = [impl.Gap { reason = "T13・T20〜T23：無効試合、結果の再送と退会後の照合試験は未実装。" }]
+    verified_by = [
+        impl.file("worker/accounts/results.test.ts", "同一対戦の再送、片側の失敗、退会後の照合と無効試合の除外を確認する。")
+        impl.file("worker/accounts/finished.test.ts", "両者の反映確認まで席を確保し、再起動と並行再送でも重複しない。")
+    ]
+    unverified = [impl.Gap { reason = "T13・T20〜T23：退会・復旧後の実サービスでの再照合、独立した戦績回収は未検証。" }]
 }
 
 ael.Decision("server_authority") {

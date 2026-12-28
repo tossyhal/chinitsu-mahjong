@@ -5,13 +5,14 @@ use std::fmt::Write;
 use chinitsu_engine::{
     round::{
         Action, ChomboReason, Error, MeldKind, Outcome, Phase, RiichiKind, Round, Scoring, Seat,
-        WinMethod, WinningGroup, WinningShape, Yaku, Yakuman,
+        WinMethod, WinningGroup, WinningShape, Yaku, Yakuman, finalize,
     },
     tiles::{Deal, Tile},
 };
 
 const HEADER_BYTES: usize = 51;
 const ACTION_BYTES: usize = 4;
+const FINALIZATION_BYTES: usize = 10;
 pub const MAX_ACTIONS: usize = 64;
 pub const MAX_INPUT_BYTES: usize = HEADER_BYTES + ACTION_BYTES * MAX_ACTIONS;
 const UNUSED: u8 = u8::MAX;
@@ -120,6 +121,27 @@ pub fn evaluate(input: &[u8]) -> Vec<u8> {
         };
     }
     result_json(&round).into_bytes()
+}
+
+/// Finalizes match balances from two little-endian i32 values and a u16 deposit count.
+pub fn evaluate_finalization(input: &[u8]) -> Vec<u8> {
+    if input.len() != FINALIZATION_BYTES {
+        return error("invalid_length", None);
+    }
+    let points = [
+        i32::from_le_bytes(input[0..4].try_into().unwrap()),
+        i32::from_le_bytes(input[4..8].try_into().unwrap()),
+    ];
+    let deposits = u16::from_le_bytes(input[8..10].try_into().unwrap());
+    match finalize(points, deposits) {
+        Ok(result) => {
+            let bankrupt = result
+                .bankrupt
+                .map_or_else(|| "null".to_owned(), |seat| seat_number(seat).to_string());
+            format!(r#"{{"points":{:?},"bankrupt":{bankrupt}}}"#, result.points).into_bytes()
+        }
+        Err(reason) => error(engine_error(reason), None),
+    }
 }
 
 fn yaku_name(yaku: &Yaku) -> &'static str {
@@ -335,7 +357,7 @@ fn result_json(round: &Round) -> String {
 
 #[cfg(target_arch = "wasm32")]
 mod wasm {
-    use super::{MAX_INPUT_BYTES, error, evaluate};
+    use super::{FINALIZATION_BYTES, MAX_INPUT_BYTES, error, evaluate, evaluate_finalization};
 
     #[link(wasm_import_module = "chinitsu_host")]
     unsafe extern "C" {
@@ -345,7 +367,16 @@ mod wasm {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn chinitsu_run(input_len: u32) -> u32 {
-        let output = if input_len as usize > MAX_INPUT_BYTES {
+        exchange(input_len, MAX_INPUT_BYTES, evaluate)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn chinitsu_finalize(input_len: u32) -> u32 {
+        exchange(input_len, FINALIZATION_BYTES, evaluate_finalization)
+    }
+
+    fn exchange(input_len: u32, maximum: usize, evaluate: fn(&[u8]) -> Vec<u8>) -> u32 {
+        let output = if input_len as usize > maximum {
             error("invalid_length", None)
         } else {
             let mut input = vec![0; input_len as usize];

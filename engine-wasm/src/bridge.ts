@@ -68,6 +68,8 @@ export type RoundState = {
   | { status: "chombo"; phase: { kind: "ended"; outcome: Chombo } }
 );
 type ReplayResult = RoundState | { status: "error"; error: string; action_index?: number };
+export type FinalBalances = { points: [number, number]; bankrupt: Position | null };
+type FinalizationResult = FinalBalances | { status: "error"; error: string };
 
 function integer(value: number, min: number, max: number, name: string) {
   if (!Number.isInteger(value) || value < min || value > max) {
@@ -154,7 +156,7 @@ export function createRoundEngine(module: WebAssembly.Module) {
   });
   const run = instance.exports.chinitsu_run;
   if (typeof run !== "function") throw new TypeError("Missing Wasm replay export");
-  const runBytes = (input: Uint8Array): ReplayResult => {
+  const exchange = <T>(input: Uint8Array, callWasm: (length: number) => number): T => {
     if (
       !(input instanceof Uint8Array) ||
       input.length > 0xffffffff ||
@@ -167,7 +169,7 @@ export function createRoundEngine(module: WebAssembly.Module) {
     const call = { input, output: new Uint8Array(MAX_OUTPUT_BYTES), written: 0 };
     active = call;
     try {
-      const len = run(input.length);
+      const len = callWasm(input.length);
       if (len !== call.written) throw new Error("Incomplete Wasm output");
       return JSON.parse(decoder.decode(call.output.subarray(0, len)));
     } catch (error) {
@@ -177,5 +179,20 @@ export function createRoundEngine(module: WebAssembly.Module) {
       active = null;
     }
   };
-  return { run: (request: Replay) => runBytes(encodeRequest(request)), runBytes };
+  const runBytes = (input: Uint8Array): ReplayResult => exchange(input, (length) => run(length));
+  const finalize = (points: readonly [number, number], deposits: number): FinalBalances => {
+    if (!Array.isArray(points) || points.length !== 2) throw new TypeError("Invalid points");
+    const input = new Uint8Array(10);
+    const view = new DataView(input.buffer);
+    for (let i = 0; i < 2; i++) {
+      view.setInt32(4 * i, integer(points[i], -2147483648, 2147483647, "points"), true);
+    }
+    view.setUint16(8, integer(deposits, 0, 65535, "deposits"), true);
+    const finalizeWasm = instance.exports.chinitsu_finalize;
+    if (typeof finalizeWasm !== "function") throw new TypeError("Missing Wasm finalization export");
+    const result = exchange<FinalizationResult>(input, (length) => finalizeWasm(length));
+    if ("status" in result) throw new RangeError(`Invalid finalization: ${result.error}`);
+    return result;
+  };
+  return { run: (request: Replay) => runBytes(encodeRequest(request)), runBytes, finalize };
 }

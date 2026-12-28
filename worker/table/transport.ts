@@ -1,4 +1,5 @@
-import type { Clock, Seat } from "./deadlines.ts";
+import type { Seat } from "./deadlines.ts";
+import type { EndResult } from "./hand.ts";
 
 type Identity = { playerId: string; reservationId: string };
 export type Attachment = Identity & {
@@ -49,7 +50,7 @@ export function isCurrent(
   );
 }
 
-export function endedSocket(result: NonNullable<Clock["result"]>) {
+export function endedSocket(result: EndResult) {
   const [client, ws] = Object.values(new WebSocketPair());
   ws.accept();
   ws.send(JSON.stringify({ type: "ended", result }));

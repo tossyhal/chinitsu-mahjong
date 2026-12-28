@@ -115,6 +115,8 @@ type ActionType =
   | "nextHand"
   | "acceptDraw";
 
+export type SurrenderInput = Pick<BoardSnapshot, "matchId" | "handId" | "version">;
+
 export type ConfirmedInput = {
   matchId: string;
   handId: string;

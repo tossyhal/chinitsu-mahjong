@@ -395,6 +395,242 @@ it("通信失敗・回数制限では秘密を含む応答を画面に出さず�
   expect(sockets).toHaveLength(1);
 });
 
+const result = {
+  kind: "surrender",
+  loser: "B",
+  at: 60_000,
+  points: { A: 120_000, B: 80_000 },
+  wins: { A: 2, B: 1 },
+  chombos: { A: 0, B: 1 },
+  durationMs: 55_000,
+} as const;
+
+it("降参は現局面で一度だけ送り、復帰時には再送しない", async () => {
+  const app = await resume();
+  const command = { matchId: snapshot.matchId, handId: snapshot.handId, version: snapshot.version };
+  expect(app.client.surrender(command)).toBe(false);
+  sockets[0].message({ type: "snapshot", generation: 1, snapshot });
+  expect(app.client.surrender(command)).toBe(true);
+  expect(app.client.surrender(command)).toBe(false);
+  expect(sockets[0].send.mock.calls).toEqual([[JSON.stringify({ type: "surrender", ...command })]]);
+  sockets[0].close();
+  vi.runAllTimers();
+  sockets[1].message({ type: "snapshot", generation: 2, snapshot });
+  expect(sockets[1].send).not.toHaveBeenCalled();
+});
+
+it("戦績保留中は結果を保ち次戦を禁止し、同じ接続で反映完了を受け取る", async () => {
+  const app = await resume();
+  const ws = sockets[0];
+  ws.message({ type: "snapshot", generation: 1, snapshot });
+  expect(app.client.confirm(input)).toBe(true);
+  ws.message({ type: "pending", result });
+  expect(app.state.finished).toEqual({ seat: "B", result, status: "pending" });
+  expect(ws.readyState).toBe(1);
+  const count = app.requests.length;
+  await app.client.run({ type: "create" });
+  await app.client.run({ type: "preview", code: "001234" });
+  expect(app.requests).toHaveLength(count);
+  expect(app.client.confirm(input)).toBe(false);
+  ws.message({ type: "ended", result });
+  expect(app.state.finished).toEqual({ seat: "B", result, status: "recorded" });
+  expect(app.state.room).toBeNull();
+  expect(ws.readyState).toBe(3);
+  app.client.dismissResult();
+  app.reply({ room: { ...room, seat: "A" } });
+  await app.client.run({ type: "create" });
+  expect(app.state.room?.seat).toBe("A");
+  expect(app.state.finished).toBeNull();
+});
+
+it("終了通知前のHTTP更新が遅れて届いても保留結果を失わない", async () => {
+  const app = await resume();
+  sockets[0].message({ type: "snapshot", generation: 1, snapshot });
+  const send = app.defer();
+  const refresh = app.client.run({ type: "refresh" });
+  sockets[0].message({ type: "pending", result });
+  send(Response.json({ room: null }));
+  await refresh;
+  expect(app.state.finished).toEqual({ seat: "B", result, status: "pending" });
+  expect(app.state.room?.roomId).toBe(room.roomId);
+  expect(app.state.busy).toBe(false);
+});
+
+it("戦績保留後の再接続では通常操作を再送せず、手動更新で同じ結果を照合する", async () => {
+  const app = await resume();
+  sockets[0].message({ type: "snapshot", generation: 1, snapshot });
+  app.client.confirm(input);
+  sockets[0].message({ type: "pending", result });
+  sockets[0].close();
+  vi.runAllTimers();
+  sockets[1].message({ type: "snapshot", generation: 2, snapshot });
+  expect(sockets[1].send).not.toHaveBeenCalled();
+  expect(app.state.finished?.status).toBe("pending");
+  app.reply({ room: null, finished: { seat: "B", result } });
+  await app.client.run({ type: "refresh" });
+  expect(app.state.finished).toEqual({ seat: "B", result, status: "recorded" });
+});
+
+it.each([true, false])(
+  "保留中の手動更新で同じ部屋に再接続する（失効済み：%s）",
+  async (replaced) => {
+    const app = await resume();
+    sockets[0].message({ type: "snapshot", generation: 1, snapshot });
+    sockets[0].message({ type: "pending", result });
+    if (replaced) sockets[0].message({ type: "replaced" });
+    app.reply({ room: { ...room, status: "starting" } });
+    await app.client.run({ type: "refresh" });
+    expect(app.state.finished).toEqual({ seat: "B", result, status: "pending" });
+    expect(sockets).toHaveLength(2);
+    sockets[1].message({ type: "ended", result });
+    expect(app.state.finished?.status).toBe("recorded");
+  },
+);
+
+it("保留中の不一致・旧応答・無効化通知では結果を覆さず、次戦を解放しない", async () => {
+  const app = await resume();
+  const ws = sockets[0];
+  ws.message({ type: "snapshot", generation: 1, snapshot });
+  ws.message({ type: "pending", result });
+  ws.message({ type: "ended", result: { ...result, loser: "A" } });
+  ws.message({ type: "ended", result: { kind: "invalid", reason: "bothMissing" } });
+  expect(app.state.finished).toEqual({ seat: "B", result, status: "pending" });
+  for (const reply of [
+    { room: null },
+    { room: null, finished: { seat: "B", result: { ...result, loser: "A" } } },
+    { room: { ...room, roomId: "another-room", status: "starting" } },
+  ]) {
+    app.reply(reply);
+    await app.client.run({ type: "refresh" });
+    expect(app.state.finished?.status).toBe("pending");
+    expect(app.state.room?.roomId).toBe(room.roomId);
+  }
+  ws.message({ type: "ended", result });
+  expect(app.state.finished?.status).toBe("recorded");
+});
+
+it.each(["A", "B"] as const)(
+  "席%sの再読込で未反映から反映済みに進み、ロビーに戻れる",
+  async (seat) => {
+    const app = setup();
+    app.reply(session);
+    app.reply({ room: { ...room, seat, status: "starting" } });
+    await app.client.start();
+    const settled = { ...result, kind: "settled", loser: null };
+    sockets[0].message({ type: "pending", result: settled });
+    expect(app.state.finished).toEqual({ seat, result: settled, status: "pending" });
+    sockets[0].message({ type: "ended", result: settled });
+    expect(app.state.finished).toEqual({ seat, result: settled, status: "recorded" });
+    app.client.dismissResult();
+    expect(app.state.finished).toBeNull();
+  },
+);
+
+it("降参保存が保留になったら明示更新で再接続し、未保存なら再確認できる", async () => {
+  const app = await resume();
+  sockets[0].message({ type: "snapshot", generation: 1, snapshot });
+  expect(app.client.surrender(snapshot)).toBe(true);
+  sockets[0].message({ type: "held" });
+  app.reply({ room: { ...room, status: "starting" } });
+  await app.client.run({ type: "refresh" });
+  expect(sockets).toHaveLength(2);
+  sockets[1].message({ type: "snapshot", generation: 2, snapshot });
+  expect(sockets[1].send).not.toHaveBeenCalled();
+  expect(app.client.surrender(snapshot)).toBe(true);
+});
+
+it("待機室の消失時にはその部屋だけを照合する", async () => {
+  const app = await resume();
+  app.reply({ room: null, finished: null, released: true });
+  await app.client.run({ type: "refresh" });
+  expect(app.requests.at(-1)?.body).toEqual({
+    type: "refresh",
+    sessionId: session.sessionId,
+    roomId: room.roomId,
+  });
+  expect(app.state.finished).toBeNull();
+});
+
+it("反映後に結果の閲覧期限が切れても、席の解放を確認できればロビーへ戻る", async () => {
+  const app = await resume();
+  sockets[0].message({ type: "pending", result });
+  app.reply({ room: null, finished: null, released: true });
+  await app.client.run({ type: "refresh" });
+  expect(app.state.finished).toBeNull();
+  expect(app.state.room).toBeNull();
+  expect(app.state.ended).toContain("閲覧期限");
+});
+
+it("双方不在の後は席が解放されていてもHTTPで無効理由を表示する", async () => {
+  const app = setup();
+  app.reply(session);
+  app.reply({
+    room: null,
+    finished: null,
+    invalid: { kind: "invalid", reason: "bothMissing", at: 11000 },
+  });
+  await app.client.start();
+  expect(app.state.ended).toContain("双方の切断");
+  expect(sockets).toHaveLength(0);
+});
+
+it("飛びの終了通知で直前に開示された局精算を消さず、ロビーには持ち越さない", async () => {
+  const app = await resume();
+  const board = {
+    status: "chombo",
+    seat: "B",
+    dealer: "A",
+    honba: 0,
+    deposits: 0,
+    wallRemaining: 9,
+    players: { A: { ...player, points: -1000 }, B: { ...player, points: 201000 } },
+    hands: { A: [1], B: [2] },
+    outcome: {
+      kind: "chombo",
+      offender: "A",
+      reason: "invalid_tsumo",
+      payment: 48000,
+      delta: { A: -48000, B: 48000 },
+    },
+  };
+  const settled = { ...snapshot, board, decision: null };
+  sockets[0].message({ type: "snapshot", snapshot: settled, generation: 1 });
+  const ended = { ...result, kind: "settled", loser: "A", points: { A: -1000, B: 201000 } };
+  sockets[0].message({ type: "pending", result: ended });
+  sockets[0].message({ type: "ended", result: ended });
+  expect(app.state.finished?.settlement).toEqual(settled);
+  app.client.dismissResult();
+  expect(app.state.finished).toBeNull();
+  expect(app.state.board.snapshot).toBeNull();
+});
+
+it("再開時に戦績通知がなくてもロビーを表示する", async () => {
+  const app = setup();
+  app.reply(session);
+  app.reply({ room: null, finished: null });
+  await app.client.start();
+  expect(app.state.error).toBe("");
+  expect(app.state.finished).toBeNull();
+});
+
+it("反映済みの再読込で結果を表示し、不正な結果は採用しない", async () => {
+  const app = setup();
+  app.reply(session);
+  app.reply({ room: null, finished: { seat: "A", result } });
+  await app.client.start();
+  expect(app.state.finished).toEqual({ seat: "A", result, status: "recorded" });
+  expect(sockets).toHaveLength(0);
+  app.reply({ room });
+  await app.client.run({ type: "refresh" });
+  const ws = sockets[0];
+  ws.message({ type: "snapshot", generation: 1, snapshot });
+  ws.message({ type: "pending", result: { ...result, wins: { A: -1, B: 0 } } });
+  ws.message({ type: "ended", result: { ...result, points: { A: 0 } } });
+  ws.message({ type: "ended", result: { ...result, loser: null } });
+  expect(app.state.finished).toBeNull();
+  expect(app.state.room).not.toBeNull();
+});
+
 it("破棄後は遅れた応答・通知・復帰タイマーで再開しない", async () => {
   const app = await resume();
   sockets[0].message({ type: "lobby", generation: 4, room });

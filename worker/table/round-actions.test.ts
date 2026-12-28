@@ -81,6 +81,7 @@ function accept(
   return acceptAction(
     {
       clock: offer.clock,
+      version: receiptBase.version,
       at: 1,
       connection: { seat, generation: 1 },
       allowedActions: decision.allowedActions,
