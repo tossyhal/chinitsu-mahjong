@@ -1,8 +1,9 @@
 export type Seat = "A" | "B";
 type Pair<T> = Readonly<Record<Seat, T>>;
 
-const BASIC_MS = 20_000;
-const FULL_RESERVE = { A: 40_000, B: 40_000 } as const;
+export const BASIC_MS = 20_000;
+export const MAX_RESERVE_MS = 40_000;
+const FULL_RESERVE = { A: MAX_RESERVE_MS, B: MAX_RESERVE_MS } as const;
 
 type Connection = { generation: number; disconnectedAt: number | null };
 type Receipt = { handId: string; receiptId: number; version: number };
