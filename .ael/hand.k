@@ -13,6 +13,17 @@ impl.Bind(ref.component("table").operation("commit")) {
     unverified = [impl.Gap { reason = "実卓での保存と通知、障害保留の照合・無効化、局間・対戦の終了処理、保存形式の移行は未試験。" }]
 }
 
+impl.Bind(ref.component("table").operation("presence_changed")) {
+    code = [impl.symbol("createHandFlow", "worker/table/hand.ts")]
+    verified_by = [impl.file("worker/table/hand.wasm.test.mts", "切断・復帰で現世代の接続だけを更新し、時間切れなら自動操作と元の通知を一括保存する。")]
+    unverified = [impl.Gap { reason = "実接続の切断検出、認証・席照合、世代交代後の実通信と再送は対象外。" }]
+}
+
+impl.Bind(ref.component("table").operation("expire")) {
+    code = [impl.symbol("createHandFlow", "worker/table/hand.ts")]
+    verified_by = [impl.file("worker/table/hand.wasm.test.mts", "判断期限と切断期限の同時到来・時差到来を、接続通知・操作・アラームから実Wasmで裁定する。")]
+}
+
 impl.Bind(ref.requirement("t01")) {
     verified_by = [impl.file("worker/table/hand.wasm.test.mts", "実Wasmの配牌から席別表示、応答・摸牌・精算まで保存則を確認する。")]
 }
@@ -25,10 +36,22 @@ impl.Bind(ref.requirement("t03")) {
 impl.Bind(ref.requirement("t04")) {
     verified_by = [impl.file("worker/table/hand.wasm.test.mts", "リーチ宣言と正誤ロン・見送り・誤チーの12通りで裁定と残高を照合する。")]
 }
-impl.Bind(ref.requirement("t16")) {
-    verified_by = [impl.file("worker/table/hand.wasm.test.mts", "遅延アラーム・保存遅延でも次の判断を短縮せず、未提示からの復元後も切断期限を維持する。")]
-    unverified = [impl.Gap { reason = "実卓の永続化と通知の間の障害や、実通信での期限境界は未試験。" }]
+impl.Bind(ref.requirement("t11")) {
+    verified_by = [impl.file("worker/table/hand.wasm.test.mts", "片側切断の59秒・60秒境界と重複通知で山・受付・期限が変わらないことを確認する。")]
 }
 impl.Bind(ref.requirement("t12")) {
     verified_by = [impl.file("worker/table/hand.wasm.test.mts", "他席や旧世代の操作、復帰時の不整合・余分な属性と未提示状態を検証する。")]
+}
+impl.Bind(ref.requirement("t16")) {
+    verified_by = [impl.file("worker/table/hand.wasm.test.mts", "遅延アラーム・保存遅延でも次の判断を短縮せず、未提示からの復元後も切断期限を維持する。判断期限後の接続通知は入口時刻で再裁定する。")]
+    unverified = [impl.Gap { reason = "実卓の永続化と通知の間の障害や、実通信での期限境界は未試験。" }]
+}
+impl.Bind(ref.requirement("t17")) {
+    verified_by = [impl.file("worker/table/hand.wasm.test.mts", "同じ受付で引き継ぎ後の旧世代の誤ロン・切断・自動復帰を退け、新世代の操作を一度だけ受理する。")]
+}
+impl.Bind(ref.requirement("t22")) {
+    verified_by = [impl.file("worker/table/hand.wasm.test.mts", "復帰の保存前後の停止と再読込、未提示時の切断・復帰の保留を確認する。")]
+}
+impl.Bind(ref.requirement("t23")) {
+    verified_by = [impl.file("worker/table/hand.wasm.test.mts", "双方不在10秒の境界、復帰・再切断、片側満了との競合、終了後の通知を検証する。")]
 }

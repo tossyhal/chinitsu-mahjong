@@ -1,5 +1,5 @@
 import type { createRoundEngine, Replay, RoundState } from "../../engine-wasm/src/bridge.ts";
-import { adjudicate, type Clock, type Seat } from "./deadlines.ts";
+import { adjudicate, type Clock, type ClockEvent, type Seat } from "./deadlines.ts";
 import { chooseRandom, createHandRandomness, type HandRandomness } from "./random.ts";
 import {
   acceptAction,
@@ -101,6 +101,7 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
       });
       return;
     }
+    if (clock.result) return stop(hand, clock);
     if (state.status === "draw_pending") {
       await store.save({ ...hand, kind: "draw_pending" });
       return;
@@ -223,7 +224,27 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
     if (step.kind === "ended") await stop(hand, step.clock);
     if (step.kind !== "accepted" && step.kind !== "timeout") return step.kind;
     if (hand.kind !== "playing" || !active) throw new Error("Missing hand decision");
-    return apply(hand, active.state, step);
+    return apply(hand, active.state, step, at);
+  }
+
+  async function presence(
+    hand: Hand,
+    at: number,
+    connection: ReceiptContext["connection"],
+    type: "disconnect" | "reconnect",
+  ): Promise<"accepted" | "ignored" | "held" | "ended"> {
+    if (hand.clock.result || hand.kind === "cancelled") return "ended";
+    if (unpresented(hand)) return "held";
+    const event = { ...connection, type, matchId: hand.clock.matchId };
+    const step = adjudicate(hand.clock, at, event);
+    if (step.kind === "timeout") {
+      if (hand.kind !== "playing") throw new Error("Missing hand decision");
+      const result = await apply(hand, restore(hand).state, step, at, event);
+      return result === "timeout" ? "ignored" : result;
+    }
+    if (step.kind === "ended") await stop(hand, step.clock);
+    if (step.kind === "accepted") await store.save({ ...hand, clock: step.clock });
+    return step.kind;
   }
 
   async function alarm(hand: Hand, at: number) {
@@ -232,26 +253,31 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
     if (step.kind === "ended") await stop(hand, step.clock);
     if (step.kind !== "timeout") return step.kind;
     if (hand.kind !== "playing") throw new Error("Missing hand decision");
-    return apply(hand, restore(hand).state, step);
+    return apply(hand, restore(hand).state, step, at);
   }
 
   async function apply(
     hand: Unsettled,
     state: RoundState,
     step: Extract<ReceiptStep, { kind: "accepted" | "timeout" }>,
+    at: number,
+    event: ClockEvent = { type: "alarm" },
   ) {
     const action =
       step.kind === "accepted"
         ? toReplayAction(step.receipt, hand.tileIds)
         : timeoutAction(state, hand.tileIds, step.expired, chooseRandom);
+    // 期限切れの判断だけを閉じた状態で、残る切断期限と接続通知を入口時刻で再裁定する。
+    const next = step.kind === "timeout" ? adjudicate(step.clock, at, event) : step;
     const result = await commit({
       ...hand,
       version: hand.version + 1,
-      clock: step.clock,
+      clock: next.clock,
       accepted: step.kind === "accepted" ? [...hand.accepted, step.receipt] : hand.accepted,
       replay: { ...hand.replay, actions: [...hand.replay.actions, action] },
     });
-    return result === "held" ? result : step.kind;
+    if (result === "held") return result;
+    return next.kind === "ignored" ? "timeout" : next.kind;
   }
-  return { start, receive, alarm, recover, view };
+  return { start, receive, presence, alarm, recover, view };
 }
