@@ -14,11 +14,17 @@ import type { LobbyProps, RoomView } from "./protocol";
 afterEach(() => vi.unstubAllGlobals());
 
 const session = { nickname: "自分" };
-const preview = { roomId: "room-1", nickname: "部屋主", expiresAt: 1_700_000_000_000 };
+const preview = {
+  roomId: "room-1",
+  nickname: "部屋主",
+  expiresAt: 1_700_000_000_000,
+  mode: "deathmatch" as const,
+};
 
 function room(seat: "A" | "B" = "A"): RoomView {
   return {
     roomId: "room-1",
+    mode: "deathmatch",
     status: "waiting",
     expiresAt: 1_700_000_000_000,
     revision: 1,
@@ -186,6 +192,32 @@ it("空席・自分の準備完了後は準備できず、開始済みは更新�
       ctx,
     ).effect,
   ).toEqual({ type: "refresh" });
+});
+
+it("作成時は3形式から選べ、確認と待機には予約された形式と固定条件を示す", () => {
+  const start = render();
+  expect(start).toContain('for="lobby-mode"');
+  for (const mode of ["deathmatch", "east", "half"]) expect(start).toContain(`value="${mode}"`);
+  expect(start).toMatch(/value="deathmatch"[^>]*selected/);
+  for (const [mode, label] of [
+    ["deathmatch", "デスマッチ"],
+    ["east", "東風戦"],
+    ["half", "半荘戦"],
+  ] as const) {
+    for (const html of [
+      render({ preview: { ...preview, mode } }),
+      render({ room: { ...room(), mode } }),
+    ]) {
+      expect(html).toContain(label);
+      expect(html).toContain("100,000点");
+      expect(html).toContain("鳴きあり");
+      expect(html).toContain("20秒＋局内40秒");
+    }
+    const create = { type: "request", command: { type: "create", mode } } as const;
+    expect(transition(initialInteraction, create, context()).effect).toEqual(create.command);
+  }
+  expect(previewKey(preview)).not.toBe(previewKey({ ...preview, mode: "half" }));
+  expect(roomKey(room())).not.toBe(roomKey({ ...room(), mode: "east" }));
 });
 
 it("画面はゲスト、コード照合、参加確認、進行中を区別し、条件と状態を表示する", () => {

@@ -5,7 +5,7 @@ import { confirmSeat, currentSeat, releaseSeat, type Reservation } from "../acco
 import { releaseInvalid } from "../accounts/invalid.ts";
 import { finishMatch } from "../accounts/finished.ts";
 import { createClock, type Seat } from "./deadlines.ts";
-import { createHandFlow, type EndResult, type Hand } from "./hand.ts";
+import { createHandFlow, unpresented, type EndResult, type Hand } from "./hand.ts";
 import { createHandStorage } from "./hand-storage.ts";
 import { createLobby, lobbyView, stepLobby, type Lobby } from "./lobby.ts";
 import { chooseRandom } from "./random.ts";
@@ -72,7 +72,7 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
       if (notice.type === "ended") ws.close(1000, "ended");
       return;
     }
-    if (hand.kind === "playing" && !hand.clock.decision) {
+    if (unpresented(hand)) {
       send(ws, { type: "held" });
       return;
     }
@@ -82,13 +82,21 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
   private async finish(before: Hand): Promise<Notice | null> {
     const hand = this.store.load();
     if (!hand) throw Error("Missing hand");
-    // 進行中の判断は prepareOpen で通知済み。飛びのときも最終局の内訳を先に送る。
+    // 新規受付は prepareOpen で通知済み。同じ受付での最初の申告は本人にだけ返す。
     if (
-      hand.kind !== "playing" &&
-      before.kind !== hand.kind &&
-      (!hand.clock.result || hand.clock.result.kind === "settled")
-    )
-      this.publish(hand);
+      !hand.clock.result &&
+      hand.handId === before.handId &&
+      hand.clock.lastReceiptId === before.clock.lastReceiptId &&
+      hand.accepted.length > before.accepted.length
+    ) {
+      if (hand.kind === "draw_pending") {
+        const room = this.room();
+        if (room)
+          for (const ws of this.ctx.getWebSockets(hand.accepted.at(-1)!.seat))
+            this.update(ws, room, hand);
+      } else this.publish(hand);
+    }
+    if (hand.clock.result?.kind === "settled" && !before.clock.result) this.publish(hand);
     if (!hand.clock.result) return null;
     const lobby = this.room()?.lobby;
     if (!lobby?.members.B) throw Error("Missing seats");
@@ -141,6 +149,7 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
           reservationId: member.reservationId,
           seat,
           expiresAt: lobby.expiresAt,
+          mode: lobby.mode ?? "deathmatch",
           confirmed: true,
         });
     }
@@ -174,6 +183,7 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     }
     await this.flow.start(clock, {
       dealer: chooseRandom(seats),
+      mode: room.lobby.mode ?? "deathmatch",
       handId: crypto.randomUUID(),
       points: [100000, 100000],
       honba: 0,
@@ -195,7 +205,7 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
       const active = await currentSeat(this.env.DB, playerId);
       if (active?.reservationId !== reservationId) return blocked();
       if (!room && seat.seat === "A" && !active.confirmed && seat.expiresAt > at) {
-        const lobby = createLobby(roomId, member, at);
+        const lobby = createLobby(roomId, member, at, seat.mode);
         lobby.expiresAt = seat.expiresAt;
         room = { lobby, generations: { A: 0, B: 0 } };
         await this.saveRoom(room);

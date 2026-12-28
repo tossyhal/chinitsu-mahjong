@@ -21,6 +21,16 @@ const actions = [
   ["kan", "カン"],
 ] as const;
 
+const additionalActions = [
+  ["tenpai", "聴牌"],
+  ["noten", "ノーテン"],
+  ["nextHand", "次局へ"],
+  ["offerDraw", "引き分けを提案"],
+  ["acceptDraw", "引き分けを承認"],
+] as const;
+
+const modeNames = { deathmatch: "デスマッチ", east: "東風戦", half: "半荘戦" } as const;
+
 const yakuNames: Record<string, string> = {
   riichi: "リーチ",
   ippatsu: "一発",
@@ -151,14 +161,18 @@ export function Settlement(props: { snapshot: BoardSnapshot }) {
   const seatName = (seat: Seat) => (seat === board().seat ? "自分" : "相手");
   const settled = () => {
     const current = board();
-    return current.status === "win_settled" || current.status === "chombo" ? current : undefined;
+    return current.status === "win_settled" ||
+      current.status === "chombo" ||
+      current.status === "draw_settled"
+      ? current
+      : undefined;
   };
   return (
     <Switch>
       <Match when={board().status === "draw_pending"}>
         <section class="board-result" aria-live="polite">
           <h2>流局・精算保留</h2>
-          <p>流局申告と精算はまだ実装されていません。</p>
+          <p>双方の申告が確定するまで結果は表示されません。</p>
         </section>
       </Match>
       <Match when={settled()} keyed>
@@ -169,7 +183,11 @@ export function Settlement(props: { snapshot: BoardSnapshot }) {
               <h2>
                 {outcome.kind === "win"
                   ? `${seatName(outcome.winner)}の${outcome.method === "tsumo" ? "ツモ" : "ロン"}`
-                  : `${seatName(outcome.offender)}のチョンボ`}
+                  : outcome.kind === "chombo"
+                    ? `${seatName(outcome.offender)}のチョンボ`
+                    : outcome.offenders.length > 0
+                      ? "流局・虚偽申告によるチョンボ"
+                      : "流局"}
               </h2>
               <Show
                 when={outcome.kind === "win"}
@@ -199,6 +217,19 @@ export function Settlement(props: { snapshot: BoardSnapshot }) {
                       支払い {outcome.scoring.payment.toLocaleString("ja-JP")}点・供託受取{" "}
                       {outcome.scoring.depositPoints.toLocaleString("ja-JP")}点
                     </p>
+                  </>
+                )}
+              </Show>
+              <Show when={outcome.kind === "draw"}>
+                {outcome.kind === "draw" && (
+                  <>
+                    <p>
+                      申告：自分 {outcome.declared[result.seat] ? "聴牌" : "ノーテン"} / 相手{" "}
+                      {outcome.declared[result.seat === "A" ? "B" : "A"] ? "聴牌" : "ノーテン"}
+                    </p>
+                    <Show when={outcome.offenders.length > 0}>
+                      <p>虚偽申告：{outcome.offenders.map(seatName).join("・")}</p>
+                    </Show>
                   </>
                 )}
               </Show>
@@ -265,13 +296,13 @@ export function Board(props: {
     try {
       operationId = crypto.randomUUID();
     } catch {
-      setState({ ...result.state, sent: false });
+      setState({ ...result.state, sent: false, sentAction: null, operationId: null });
       setError("操作IDを生成できません。安全な接続を確認してください。");
       return;
     }
     const decision = props.snapshot.decision;
     if (!decision) return;
-    setState(result.state);
+    setState({ ...result.state, operationId });
     setError("");
     try {
       props.onConfirm({
@@ -303,7 +334,7 @@ export function Board(props: {
     const action = state().draft?.action;
     if (action === "openKan" || action === "closedKan" || action === "addedKan")
       return meldNames[action];
-    return actions.find(([id]) => id === action)?.[1] ?? "";
+    return [...actions, ...additionalActions].find(([id]) => id === action)?.[1] ?? "";
   };
   const needed = () => {
     const draft = state().draft;
@@ -315,6 +346,12 @@ export function Board(props: {
     const board = props.snapshot.board;
     const meld = board.players[board.seat].melds.find((_, index) => String(index) === draft.ponId);
     return meld?.tiles.map(tileName).join("・") ?? "";
+  };
+  const handLabel = () => {
+    const { mode, handNumber } = props.snapshot;
+    if (!mode || handNumber === undefined) return "";
+    if (mode === "deathmatch" || handNumber > (mode === "east" ? 2 : 4)) return `第${handNumber}局`;
+    return `${handNumber <= 2 ? "東" : "南"}${((handNumber - 1) % 2) + 1}局`;
   };
   const kanDeclaration = () => {
     const board = props.snapshot.board;
@@ -348,6 +385,8 @@ export function Board(props: {
         </p>
       </header>
       <div class="board-table-info">
+        <Show when={props.snapshot.mode}>{(mode) => <span>{modeNames[mode()]}</span>}</Show>
+        <Show when={handLabel()}>{(label) => <span>{label()}</span>}</Show>
         <span>山 {props.snapshot.board.wallRemaining}枚</span>
         <span>{props.snapshot.board.honba}本場</span>
         <span>供託 {props.snapshot.board.deposits}本</span>
@@ -484,6 +523,59 @@ export function Board(props: {
                       : ""}
                 </span>
               </div>
+              <Show when={props.snapshot.decision?.phase === "declaration"}>
+                <div class="board-control-line" aria-label="流局申告">
+                  <span>
+                    {props.snapshot.board.players[props.snapshot.board.seat].riichi
+                      ? "リーチのため聴牌を開示します（申告済み）"
+                      : props.snapshot.decision?.phase === "declaration" &&
+                          props.snapshot.decision.submitted
+                        ? "申告済み・相手の確定を待っています"
+                        : "流局の申告"}
+                  </span>
+                  <For each={additionalActions.slice(0, 2)}>
+                    {([action, label]) => (
+                      <button
+                        type="button"
+                        disabled={state().sent || !allowed()[action]}
+                        onClick={() =>
+                          dispatchFrom(epoch, { type: "action", key: renderKey, action })
+                        }
+                      >
+                        {label}
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </Show>
+              <Show when={props.snapshot.decision?.phase === "interval"}>
+                <div class="board-control-line" aria-label="局間の操作">
+                  <span>
+                    {props.snapshot.decision?.phase === "interval" &&
+                    props.snapshot.decision.submitted
+                      ? "次局の判断は確定済みです"
+                      : props.snapshot.decision?.phase === "interval" &&
+                          props.snapshot.decision.drawOfferedBy
+                        ? `${props.snapshot.decision.drawOfferedBy === props.snapshot.board.seat ? "自分" : "相手"}が引き分けを提案`
+                        : "局間"}
+                  </span>
+                  <For each={additionalActions.slice(2)}>
+                    {([action, label]) => (
+                      <Show when={action === "nextHand" || props.snapshot.mode === "deathmatch"}>
+                        <button
+                          type="button"
+                          disabled={state().sent || !allowed()[action]}
+                          onClick={() =>
+                            dispatchFrom(epoch, { type: "action", key: renderKey, action })
+                          }
+                        >
+                          {label}
+                        </button>
+                      </Show>
+                    )}
+                  </For>
+                </div>
+              </Show>
               <Show when={state().draft?.action === "kan"}>
                 <div class="board-confirm" role="dialog" aria-label="カンの種類を選択">
                   <strong>カンの種類を選択</strong>

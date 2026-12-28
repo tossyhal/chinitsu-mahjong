@@ -1,6 +1,9 @@
+import type { GameMode } from "../accounts/seats.ts";
+
 export type Member = { playerId: string; nickname: string; reservationId: string };
 export type Lobby = {
   roomId: string;
+  mode?: GameMode;
   expiresAt: number;
   revision: number;
   members: { A: Member; B: Member | null };
@@ -19,6 +22,7 @@ export type LobbyStep = {
 };
 export type LobbyView = {
   roomId: string;
+  mode: GameMode;
   status: Lobby["status"];
   expiresAt: number;
   revision: number;
@@ -31,9 +35,15 @@ function copyMember({ playerId, nickname, reservationId }: Member): Member {
   return { playerId, nickname, reservationId };
 }
 
-export function createLobby(roomId: string, host: Member, now: number): Lobby {
+export function createLobby(
+  roomId: string,
+  host: Member,
+  now: number,
+  mode: GameMode = "deathmatch",
+): Lobby {
   return {
     roomId,
+    mode,
     expiresAt: now + 30 * 60 * 1000,
     revision: 0,
     members: { A: copyMember(host), B: null },
@@ -118,6 +128,7 @@ export function lobbyView(lobby: Lobby, playerId: string, reservationId: string)
   if (!seat) return null;
   return {
     roomId: lobby.roomId,
+    mode: lobby.mode ?? "deathmatch",
     status: lobby.status,
     expiresAt: lobby.expiresAt,
     revision: lobby.revision,

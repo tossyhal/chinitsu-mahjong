@@ -20,11 +20,12 @@ const now = 1_800_000_000_000;
 const expiresAt = now + 1_800_000;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 
-function setup(path = ":memory:") {
+function setup(path = ":memory:", migrated = true) {
   const db = new DatabaseSync(path);
   for (const name of ["results", "guests", "seats"]) {
     db.exec(readFileSync(new URL(`./${name}.sql`, import.meta.url), "utf8"));
   }
+  if (migrated) db.exec(readFileSync(new URL("./room-mode.sql", import.meta.url), "utf8"));
   return db;
 }
 
@@ -56,6 +57,56 @@ async function guest(db: DatabaseSync) {
   return issued.guest;
 }
 
+test("T10 全モードを招待と双方の予約に維持し、形式を省略した作成はデスマッチにする", async () => {
+  for (const mode of [undefined, "deathmatch", "east", "half"] as const) {
+    using db = setup();
+    const store = sqlite(db);
+    const host = await guest(db);
+    const visitor = await guest(db);
+    const room = await createRoom(store, host, now, mode);
+    assert.ok(room);
+    const expected = mode ?? "deathmatch";
+    assert.equal(room.reservation.mode, expected);
+    assert.equal((await currentSeat(store, host.playerId))?.mode, expected);
+    assert.ok(await confirmSeat(store, room.reservation));
+    for (const invite of [{ token: room.token }, { code: room.code }]) {
+      assert.equal((await previewRoom(store, invite, now))?.mode, expected);
+      const seat = await reserveSeat(store, visitor, room.reservation.roomId, invite, now);
+      assert.ok(seat);
+      assert.equal(seat.mode, expected);
+      assert.equal((await currentSeat(store, visitor.playerId))?.mode, expected);
+      assert.ok(await releaseSeat(store, seat));
+    }
+  }
+});
+
+test("移行前の両席をデスマッチとして維持し、不明な形式はDBでも拒否する", async () => {
+  using db = setup(":memory:", false);
+  const host = await guest(db);
+  const visitor = await guest(db);
+  db.prepare(`INSERT INTO seat_reservations
+    (player_id, reservation_id, room_id, seat, expires_at, confirmed, token_hash, code)
+    VALUES (?, 'host-reservation', 'old-room', 'A', ?, 1, x'01', '123456'),
+           (?, 'guest-reservation', 'old-room', 'B', ?, 1, NULL, NULL)`).run(
+    host.playerId,
+    expiresAt,
+    visitor.playerId,
+    expiresAt,
+  );
+  db.exec(readFileSync(new URL("./room-mode.sql", import.meta.url), "utf8"));
+  const store = sqlite(db);
+  assert.equal((await currentSeat(store, host.playerId))?.mode, "deathmatch");
+  assert.equal((await currentSeat(store, visitor.playerId))?.mode, "deathmatch");
+  assert.throws(() => db.exec("UPDATE seat_reservations SET mode = 'unknown'"), /CHECK/);
+  assert.throws(() => db.exec("UPDATE seat_reservations SET mode = NULL"), /NOT NULL/);
+  db.prepare("DELETE FROM seat_reservations WHERE player_id = ?").run(visitor.playerId);
+  assert.equal((await previewRoom(store, { code: "123456" }, now))?.mode, "deathmatch");
+  assert.equal(
+    (await reserveSeat(store, visitor, "old-room", { code: "123456" }, now))?.mode,
+    "deathmatch",
+  );
+});
+
 test("T10・T22 作成と同時に一席を確保し、再起動や期限経過だけで未確定・確定席を上書きしない", async () => {
   using dir = mkdtempDisposableSync(join(tmpdir(), "seats-"));
   const path = join(dir.path, "accounts.sqlite");
@@ -84,6 +135,7 @@ test("T10・T22 作成と同時に一席を確保し、再起動や期限経過�
     reservationId: reservation.reservationId,
     playerId,
     seat: "A",
+    mode: "deathmatch",
     expiresAt,
     confirmed: false,
   });
@@ -116,6 +168,7 @@ test("T10 部屋主確定後の空席だけを案内し、同名の別人はURL�
       roomId,
       nickname: host.nickname,
       expiresAt,
+      mode: "deathmatch",
     });
     assert.deepEqual(writes.get(), before);
     assert.equal(await currentSeat(store, other.playerId), null);
@@ -131,6 +184,7 @@ test("T10 部屋主確定後の空席だけを案内し、同名の別人はURL�
       roomId,
       seat: "B",
       playerId: other.playerId,
+      mode: "deathmatch",
       expiresAt,
       confirmed: false,
     });
@@ -284,9 +338,10 @@ test("T22 書き込み後に応答を失っても本人から予約を照合し�
   const store = sqlite(db);
   const lost = sqlite(db, true);
   const host = await guest(db);
-  await assert.rejects(createRoom(lost, host, now), /reply lost/);
+  await assert.rejects(createRoom(lost, host, now, "half"), /reply lost/);
   const pending = await currentSeat(store, host.playerId);
   assert.ok(pending && !pending.confirmed);
+  assert.equal(pending.mode, "half");
   assert.equal(await createRoom(store, host, now), null);
   await assert.rejects(confirmSeat(lost, pending), /reply lost/);
   assert.deepEqual(await currentSeat(store, host.playerId), { ...pending, confirmed: true });

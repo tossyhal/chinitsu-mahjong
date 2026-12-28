@@ -10,7 +10,7 @@ impl.Bind(ref.component("table")) {
 impl.Bind(ref.component("table").operation("commit")) {
     code = [impl.symbol("createHandStorage", "worker/table/hand-storage.ts")]
     verified_by = [impl.file("worker/table/hand-storage.test.ts", "現局の形式・ルール版、処理済み操作、未提示と受付開始、保存失敗時の復元を検査する。")]
-    unverified = [impl.Gap { reason = "本番DOの永続化・出力ゲートと配信、形式移行、局間・新局開始前をまたぐ保存と再送、独立した障害照合は対象外。" }]
+    unverified = [impl.Gap { reason = "本番DOの永続化・出力ゲートと配信、実運用中の形式移行、独立した障害照合は対象外。" }]
 }
 
 impl.Bind(ref.invariant("commit_before_send")) {

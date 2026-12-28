@@ -29,7 +29,13 @@ export function Result(props: {
   };
   const reason = () => {
     const current = result();
-    if (current.kind === "settled") return "局の精算により対戦が終了しました。";
+    if (current.kind === "settled") {
+      if (current.loser === null)
+        return props.finished.settlement?.mode === "deathmatch"
+          ? "双方の合意により引き分けで終了しました。"
+          : "対戦が終了しました。";
+      return "局の精算により対戦が終了しました。";
+    }
     const who = current.loser === null ? null : current.loser === seat() ? "あなた" : "相手";
     if (!who)
       return current.kind === "surrender"

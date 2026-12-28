@@ -28,10 +28,28 @@ function fullLobby() {
   return joined.lobby;
 }
 
+test("T10 作成形式を両席と開始まで保ち、旧卓の省略値はデスマッチにする", () => {
+  for (const mode of [undefined, "deathmatch", "east", "half"] as const) {
+    const created = createLobby("room", host, 0, mode);
+    const expected = mode ?? "deathmatch";
+    assert.equal(created.mode, expected);
+    const joined = join(created).lobby;
+    assert.equal(lobbyView(joined, host.playerId, host.reservationId)?.mode, expected);
+    assert.equal(lobbyView(joined, guest.playerId, guest.reservationId)?.mode, expected);
+    const oneReady = stepLobby(joined, 10, action("ready", host, joined.revision)).lobby;
+    const started = stepLobby(oneReady, 11, action("ready", guest, joined.revision));
+    assert.equal(started.kind, "starting");
+    assert.equal(started.lobby.mode, expected);
+  }
+  const { mode: _mode, ...legacy } = createLobby("old-room", host, 0);
+  assert.equal(lobbyView(legacy, host.playerId, host.reservationId)?.mode, "deathmatch");
+});
+
 test("T10 作成から30分の待機卓を直列化できる", () => {
   const lobby = createLobby("room", host, 1234);
   assert.deepEqual(lobby, {
     roomId: "room",
+    mode: "deathmatch",
     expiresAt: 1_801_234,
     revision: 0,
     members: { A: host, B: null },
@@ -268,6 +286,7 @@ test("T12 待機画面DTOは本人と予約を照合し、許可項目だけを�
     assert.deepEqual(view, {
       roomId: "room",
       status: "waiting",
+      mode: "deathmatch",
       expiresAt: duration,
       revision: 1,
       seat,

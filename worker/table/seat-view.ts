@@ -207,8 +207,33 @@ function publicScoring(score: Scoring) {
   };
 }
 
-function settlement(state: Extract<RoundState, { status: "win_settled" | "chombo" }>) {
+function settlement(
+  state: Extract<RoundState, { status: "win_settled" | "chombo" | "draw_settled" }>,
+) {
   check(state.phase.kind === "ended");
+  if (state.status === "draw_settled") {
+    const { kind, declared, offenders, delta } = state.phase.outcome;
+    check(
+      kind === "draw" &&
+        state.wall_remaining === 0 &&
+        declared.length === 2 &&
+        typeof declared[0] === "boolean" &&
+        typeof declared[1] === "boolean" &&
+        Array.isArray(offenders) &&
+        new Set(offenders).size === offenders.length &&
+        offenders.every((index) => declared[index]) &&
+        delta.length === 2,
+    );
+    return {
+      status: state.status,
+      outcome: {
+        kind,
+        declared: { A: declared[0], B: declared[1] },
+        offenders: offenders.map(seatOf),
+        delta: { A: integer(delta[0], -48000, 48000), B: integer(delta[1], -48000, 48000) },
+      },
+    };
+  }
   if (state.status === "chombo") {
     const { kind, offender, reason, payment } = state.phase.outcome;
     check(
@@ -271,7 +296,7 @@ export function seatView(state: RoundState, seat: Seat, { tileIds, dealer, honba
   const common = {
     seat,
     dealer,
-    honba: integer(honba, 0, 65535),
+    honba: integer(honba, 0, 0xffffffff),
     deposits: integer(state.deposits, 0, 200),
     wallRemaining: state.wall_remaining,
     players: { A: publicPlayer(a, state.points[0]), B: publicPlayer(b, state.points[1]) },
@@ -289,7 +314,9 @@ export function seatView(state: RoundState, seat: Seat, { tileIds, dealer, honba
     }
     return { ...common, status: state.status, hand, phase: publicPhase(state) };
   }
-  check(state.status === "win_settled" || state.status === "chombo");
+  check(
+    state.status === "win_settled" || state.status === "chombo" || state.status === "draw_settled",
+  );
   const result = settlement(state);
   return { ...common, ...result, hands: { A: revealedHand(a), B: revealedHand(b) } };
 }

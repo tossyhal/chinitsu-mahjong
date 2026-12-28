@@ -4,7 +4,7 @@
 
 ## 呼び出し
 
-`src/bridge.ts` は Node 固有の API を使いません。事前にロードした `WebAssembly.Module` を渡し、戻り値をサーバー内だけで使います。Node 24 でのみ実行検証済みです。Workers/DO への組み込み・デプロイは未検証です。
+`src/bridge.ts` は Node 固有の API を使いません。事前にロードした `WebAssembly.Module` を渡し、戻り値をサーバー内だけで使います。Node 24 とローカルの `cf dev` で検証します。実デプロイは未検証です。
 
 ```js
 import { createRoundEngine } from "./engine-wasm/src/bridge.ts";
@@ -16,6 +16,7 @@ const result = engine.run({
   points: [100000, 100000],
   deposits: 0, // 繰越供託の本数
   honba: 0,
+  match: { mode: "east", handNumber: 1 },
   actions: acceptedActions,
 });
 ```
@@ -35,13 +36,13 @@ const result = engine.run({
 { seat: 1, kind: 'added_kan', tile: 19, pon: 0 }
 ```
 
-`pon` は自席の `melds` 全体での0始まりの位置です。鳴いた牌は `melds[].tiles` の先頭です。槓は実牌4枚を保持し、和了形 `scoring.shape` では同種3枚の1面子として扱います。`encodeRequest` は槓のない操作列を従来の形式1（1操作4バイト）、槓を含む列を形式2（1操作6バイト）で送ります。`runBytes` は両方を読み取れます。
+`pon` は自席の `melds` 全体での0始まりの位置です。鳴いた牌は `melds[].tiles` の先頭です。槓は実牌4枚を保持し、和了形 `scoring.shape` では同種3枚の1面子として扱います。`match` を指定すると形式3（ヘッダー63バイト、1操作6バイト）を使います。`mode` は `deathmatch`、`east`、`half` のいずれか、`handNumber` は1始まりです。`match` を省いた旧形式1・2では対戦進行を返しません。
 
 加槓の保留中は `status: 'ongoing'`、`phase: { kind: 'rob_kan', declarer, tile, pon }` です。ポンは未変更で、`tile` は宣言者の手元に残ります。相手の `pass` で槓を成立させ、宣言者が山の末尾から嶺上牌を引きます。`ron` では槓が成立しません。二人制ではポンの元の捨て牌が必ず応答者の河に残り、§4.2のフリテンで正当な搶槓は成立しません。応答機会は省略せず、確定した誤ロンだけを `invalid_ron` とします。正しい形式・所有のもとで槓の組み合わせやリーチ後の暗槓条件を誤った場合は `invalid_kan` です。
 
 ID はあくまで例です。`order` と操作は信頼されたサーバー内部のデータであり、クライアントから山や座席を受け入れてはいけません。点数と繰越供託の合計は20万点です。エンジンは乱数を生成しません。卓は暗号学的乱数による偏りのないシャッフル、席・接続世代・受付・期限・再送・所有・形式の検査を行ってから操作を追加する必要があります。
 
-戻り値の `status` は `ongoing`、`win_settled`、`chombo`、`draw_pending`、`error` です。`win_settled` は精算済みで、`phase.outcome.scoring` に通常役と翻数または役満と倍率、支払点、回収した供託の点数、和了形と和了牌の割当が入ります。`draw_pending` は流局申告・精算が未実装の状態です。`chombo` は受理された誤宣言による局結果です。`error` は不正な入力や再生できない操作で、局結果ではありません。操作エラーには0始まりの `action_index` が付きます。エラーや未精算を確定結果として送ってはいけません。正常時の `phase`、`players`、`points`、`deposits`、`wall_remaining` もすべて秘密の内部状態です。
+戻り値の `status` は `ongoing`、`win_settled`、`chombo`、`draw_pending`、`draw_settled`、`error` です。`win_settled` は精算済みで、`phase.outcome.scoring` に通常役と翻数または役満と倍率、支払点、回収した供託の点数、和了形と和了牌の割当が入ります。`draw_pending` は流局申告待ちです。両席の回答確定後にだけ `match.declarations` に席0・1の聴牌申告を真偽値のペアで追加して再生します。`draw_settled` に申告・違反席・局開始からの点差が入り、精算後の `progress` が次局の条件か対戦終了を示します。`chombo` は受理された誤宣言による局結果です。`error` は不正な入力や再生できない操作で、局結果ではありません。操作エラーには0始まりの `action_index` が付きます。エラーや未精算を確定結果として送ってはいけません。正常時の `phase`、`players`、`points`、`deposits`、`wall_remaining` もすべて秘密の内部状態です。
 
 対戦終了時の残供託と、局精算後の飛びは次で計算します。
 
@@ -64,6 +65,6 @@ const final = engine.finalize([99000, 99000], 2);
 mise run test-wasm
 ```
 
-Node の検査は同じバイナリ入力を別プロセスのネイティブ版と実 Wasm に渡し、T01〜T04の代表局面と各途中状態、誤入力、流局、副露に加えて、T05・T18・T19の槓とフリテン、嶺上と河底、4倍役満、残供託の分配とT07の飛び境界を比較します。`native-replay` と固定局面はテスト専用であり Wasm には含めません。操作の認証・再送・期限、画面や通信の非開示、全役と精算、Workers の動作はこの検査の対象外です。ルールエンジン自体の範囲は [`engine/README.md`](../engine/README.md) を参照してください。
+Node の検査は同じバイナリ入力を別プロセスのネイティブ版と実 Wasm に渡し、T01〜T04の代表局面と各途中状態、誤入力、流局、副露に加えて、T05・T18・T19の槓とフリテン、嶺上と河底、4倍役満、残供託の分配とT07の飛び境界、T08・T15の流局と再局を比較します。`native-replay` と固定局面はテスト専用であり Wasm には含めません。操作の認証・再送・期限、画面や通信の非開示、全役と精算、Workers の動作はこの検査の対象外です。ルールエンジン自体の範囲は [`engine/README.md`](../engine/README.md) を参照してください。
 
 レイテンシは同じ Node 検査で表示します。各局面で200回ウォームアップ後、1,000回を `performance.now()` で測り、リクエストのエンコード、JS↔Wasm 転送、全操作の再生、JSONデコードまでを含みます。Wasm のコンパイル・初期化、ネイティブ別プロセス、永続化、通信、クライアント描画は含みません。ローカル単体の参考値であり、§11の体感品質やクラウド上の性能を保証しません。

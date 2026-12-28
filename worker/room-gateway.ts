@@ -28,9 +28,11 @@ export async function roomCommand(request: Request, db: D1Database, ctx: Executi
   const { type, sessionId, roomId, revision } = input;
   const size = Object.keys(input).length;
   const invite = inviteOf(input.invite);
+  const mode = input.mode === undefined ? "deathmatch" : input.mode;
   if (!(
     typeof sessionId === "string" &&
-    (((type === "create" || type === "refresh") && size === 2) ||
+    ((type === "create" && (size === 2 || (size === 3 && "mode" in input))) ||
+      (type === "refresh" && size === 2) ||
       (type === "refresh" && typeof roomId === "string" && size === 3) ||
       (type === "preview" && invite && size === 3) ||
       (type === "join" && invite && typeof roomId === "string" && size === 4) ||
@@ -47,8 +49,9 @@ export async function roomCommand(request: Request, db: D1Database, ctx: Executi
   let seat: Reservation | null;
   let invitation: { code: string; token: string } | undefined;
   if (type === "create") {
+    if (mode !== "deathmatch" && mode !== "east" && mode !== "half") return reply(400);
     if (!(await admit(db, playerId, "create", now))) return reply(429);
-    const result = await createRoom(db, guest, now);
+    const result = await createRoom(db, guest, now, mode);
     if (!result) return reply(409);
     seat = result.reservation;
     invitation = { code: result.code, token: result.token };

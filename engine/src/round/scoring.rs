@@ -215,7 +215,7 @@ impl Round {
         let closed = player.closed();
         let tsumo = method == WinMethod::Tsumo;
         let deposits = i32::from(self.deposits) * 1_000;
-        let honba = i32::from(self.honba) * 1_000;
+        let honba = (self.honba * 1_000) as i32;
         let mut yakuman = Vec::new();
         let mut yaku = vec![Yaku::Chinitsu];
         if tsumo && player.draws == 1 && !self.calls_made {

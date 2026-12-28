@@ -9,7 +9,12 @@ type DraftAction =
   | "pon"
   | "kan"
   | "openKan"
-  | "closedKan";
+  | "closedKan"
+  | "tenpai"
+  | "noten"
+  | "nextHand"
+  | "offerDraw"
+  | "acceptDraw";
 export type Draft =
   | { action: DraftAction; tileIds: readonly string[] }
   | { action: "addedKan"; ponId: string; tileIds: readonly string[] };
@@ -25,6 +30,11 @@ const tileCounts: Record<Draft["action"], number> = {
   openKan: 3,
   closedKan: 4,
   addedKan: 1,
+  tenpai: 0,
+  noten: 0,
+  nextHand: 0,
+  offerDraw: 0,
+  acceptDraw: 0,
 };
 
 export function selectionCount(action: Draft["action"]): number {
@@ -32,9 +42,12 @@ export function selectionCount(action: Draft["action"]): number {
 }
 export type Interaction = {
   key: string | null;
+  receipt: string | null;
   connected: boolean;
   draft: Draft | null;
   sent: boolean;
+  sentAction: ConfirmedInput["action"]["type"] | null;
+  operationId: string | null;
 };
 export type Event =
   | { type: "sync" }
@@ -54,26 +67,62 @@ export type Effect = {
 
 export const initialInteraction: Interaction = {
   key: null,
+  receipt: null,
   connected: false,
   draft: null,
   sent: false,
+  sentAction: null,
+  operationId: null,
 };
 
-export function decisionKey(snapshot: BoardSnapshot): string {
+function receiptKey(snapshot: BoardSnapshot): string {
   return JSON.stringify([
     snapshot.matchId,
     snapshot.handId,
     snapshot.version,
     snapshot.decision?.receiptId,
+    snapshot.decision?.phase,
+    snapshot.decision?.seat,
     snapshot.board.seat,
+  ]);
+}
+
+export function decisionKey(snapshot: BoardSnapshot): string {
+  const decision = snapshot.decision;
+  return JSON.stringify([
+    receiptKey(snapshot),
+    snapshot.board.status,
+    decision?.phase === "declaration"
+      ? [decision.submitted, snapshot.lastOperationId]
+      : decision?.phase === "interval"
+        ? [
+            decision.submitted,
+            decision.drawOfferedBy,
+            decision.canOfferDraw,
+            decision.canAcceptDraw,
+            snapshot.lastOperationId,
+          ]
+        : null,
   ]);
 }
 
 export function permissions(snapshot: BoardSnapshot, connected: boolean) {
   const { board, decision } = snapshot;
-  const active = connected && board.status === "ongoing" && decision?.seat === board.seat;
-  const phase = active ? decision.phase : null;
+  const ownDecision = connected && decision?.seat === board.seat;
+  const phase = ownDecision && board.status === "ongoing" ? decision.phase : null;
   const player = board.players[board.seat];
+  const declaration =
+    ownDecision &&
+    board.status === "draw_pending" &&
+    decision.phase === "declaration" &&
+    !decision.submitted;
+  const interval =
+    ownDecision &&
+    (board.status === "draw_settled" ||
+      board.status === "win_settled" ||
+      board.status === "chombo") &&
+    decision.phase === "interval" &&
+    !decision.submitted;
   const kanCount = Object.values(board.players).reduce(
     (count, player) =>
       count +
@@ -107,6 +156,11 @@ export function permissions(snapshot: BoardSnapshot, connected: boolean) {
     addedKan,
     draw: phase === "response",
     pass: phase === "lastDiscard" || phase === "robKan",
+    tenpai: declaration,
+    noten: declaration && player.riichi === null,
+    nextHand: interval,
+    offerDraw: interval && snapshot.mode === "deathmatch" && decision.canOfferDraw,
+    acceptDraw: interval && snapshot.mode === "deathmatch" && decision.canAcceptDraw,
   };
 }
 
@@ -139,12 +193,32 @@ export function transition(
   connected: boolean,
 ): { state: Interaction; effect?: Effect } {
   const key = decisionKey(snapshot);
+  const receipt = receiptKey(snapshot);
   const changed = previous.key !== key;
+  const decision = snapshot.decision;
+  const resolvedOffer =
+    previous.sent &&
+    previous.sentAction === "offerDraw" &&
+    decision?.phase === "interval" &&
+    !decision.canOfferDraw &&
+    ((previous.operationId !== null && previous.operationId === snapshot.lastOperationId) ||
+      decision.drawOfferedBy !== snapshot.board.seat ||
+      decision.submitted);
+  const invalidatedAcceptance =
+    previous.sent &&
+    previous.sentAction === "acceptDraw" &&
+    decision?.phase === "interval" &&
+    !decision.submitted &&
+    !decision.canAcceptDraw;
+  const clearSent = previous.receipt !== receipt || resolvedOffer || invalidatedAcceptance;
   const state: Interaction = {
     key,
+    receipt,
     connected,
     draft: changed || !connected || !previous.connected ? null : previous.draft,
-    sent: changed ? false : previous.sent,
+    sent: clearSent ? false : previous.sent,
+    sentAction: clearSent ? null : previous.sentAction,
+    operationId: clearSent ? null : previous.operationId,
   };
   if (event.type === "sync" || event.key !== key || state.sent || !connected) return { state };
   const allowed = permissions(snapshot, connected);
@@ -153,7 +227,7 @@ export function transition(
     if (!allowed[event.action]) return { state };
     if (event.action === "draw" || event.action === "pass") {
       return {
-        state: { ...state, draft: null, sent: true },
+        state: { ...state, draft: null, sent: true, sentAction: event.action },
         effect: { action: { type: event.action }, tileIds: [] },
       };
     }
@@ -178,7 +252,7 @@ export function transition(
         ? { type: "addedKan", ponId: draft.ponId }
         : { type: draft.action };
     return {
-      state: { ...state, draft: null, sent: true },
+      state: { ...state, draft: null, sent: true, sentAction: action.type },
       effect: { action, tileIds: draft.tileIds },
     };
   }
@@ -191,7 +265,7 @@ export function transition(
     if (!allowed.discard || !discardAllowed(snapshot, event.id)) return { state };
     if (draft?.tileIds[0] === event.id) {
       return {
-        state: { ...state, draft: null, sent: true },
+        state: { ...state, draft: null, sent: true, sentAction: "discard" },
         effect: { action: { type: "discard" }, tileIds: [event.id] },
       };
     }

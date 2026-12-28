@@ -14,6 +14,7 @@ type SimpleAction =
   | "tenpai"
   | "noten"
   | "nextHand"
+  | "offerDraw"
   | "acceptDraw";
 
 export type Action = { type: SimpleAction } | { type: "addedKan"; ponId: string };
@@ -63,6 +64,7 @@ const tileCounts: Record<Action["type"], number> = {
   tenpai: 0,
   noten: 0,
   nextHand: 0,
+  offerDraw: 0,
   acceptDraw: 0,
 };
 
@@ -73,7 +75,7 @@ const phaseActions: Record<NonNullable<Clock["decision"]>["phase"], readonly Act
   robKan: ["ron", "pass"],
   lastDiscard: ["ron", "pass"],
   declaration: ["tenpai", "noten"],
-  interval: ["nextHand", "acceptDraw"],
+  interval: ["nextHand", "offerDraw", "acceptDraw"],
 };
 
 type Input = Omit<AcceptedReceipt, "seat">;
@@ -244,5 +246,10 @@ export function acceptAction(context: ReceiptContext, input: unknown): ReceiptSt
     generation,
   });
   if (step.kind !== "accepted") return rejected;
-  return { kind: "accepted", clock: step.clock, receipt: { ...request, seat } };
+  // 提案は次局への準備完了ではない。受付と元の期限を残す。
+  return {
+    kind: "accepted",
+    clock: request.action.type === "offerDraw" ? clock : step.clock,
+    receipt: { ...request, seat },
+  };
 }

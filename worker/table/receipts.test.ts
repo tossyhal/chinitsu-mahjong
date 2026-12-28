@@ -152,6 +152,7 @@ test("操作ごとの枚数と局面を固定し、卓の公開許可と交差�
     ["declaration", { type: "tenpai" }, { type: "tenpai" }, []],
     ["declaration", { type: "noten" }, { type: "noten" }, []],
     ["interval", { type: "nextHand" }, { type: "nextHand" }, []],
+    ["interval", { type: "offerDraw" }, { type: "offerDraw" }, []],
     ["interval", { type: "acceptDraw" }, { type: "acceptDraw" }, []],
   ];
   for (const [phase, action, permission, tiles] of cases) {

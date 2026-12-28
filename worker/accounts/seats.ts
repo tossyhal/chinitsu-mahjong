@@ -1,7 +1,10 @@
 import type { Guest } from "./guests.ts";
 
+export type GameMode = "deathmatch" | "east" | "half";
+
 export type Reservation = {
   roomId: string;
+  mode: GameMode;
   reservationId: string;
   playerId: string;
   seat: "A" | "B";
@@ -45,6 +48,7 @@ export async function createRoom(
   db: SeatDatabase,
   guest: Guest,
   now: number,
+  mode: GameMode = "deathmatch",
 ): Promise<{ reservation: Reservation; token: string; code: string } | null> {
   const { playerId, sessionId, generation } = guest;
   const roomId = crypto.randomUUID();
@@ -59,8 +63,8 @@ export async function createRoom(
     const created = await db
       .prepare(
         `INSERT INTO seat_reservations
-           (room_id, reservation_id, player_id, seat, expires_at, token_hash, code)
-         SELECT ?, ?, ?, 'A', ?, ?, ? WHERE ${activeGuest}
+           (room_id, reservation_id, player_id, seat, expires_at, token_hash, code, mode)
+         SELECT ?, ?, ?, 'A', ?, ?, ?, ? WHERE ${activeGuest}
          ON CONFLICT DO NOTHING RETURNING reservation_id`,
       )
       .bind(
@@ -70,6 +74,7 @@ export async function createRoom(
         expiresAt,
         hash,
         code,
+        mode,
         sessionId,
         playerId,
         generation,
@@ -79,6 +84,7 @@ export async function createRoom(
     if (created) {
       const reservation: Reservation = {
         roomId,
+        mode,
         reservationId,
         playerId,
         seat: "A",
@@ -118,12 +124,12 @@ export async function previewRoom(
   db: SeatDatabase,
   invite: Invite,
   now: number,
-): Promise<{ roomId: string; nickname: string; expiresAt: number } | null> {
+): Promise<{ roomId: string; nickname: string; expiresAt: number; mode: GameMode } | null> {
   const key = await inviteKey(invite);
   if (!key) return null;
   return db
     .prepare(
-      `SELECT h.room_id AS roomId, p.nickname, h.expires_at AS expiresAt
+      `SELECT h.room_id AS roomId, p.nickname, h.expires_at AS expiresAt, h.mode
        FROM seat_reservations h JOIN players p ON p.player_id = h.player_id
        WHERE h.${key.column} = ? AND ${openHost}`,
     )
@@ -144,19 +150,20 @@ export async function reserveSeat(
   const reservationId = crypto.randomUUID();
   const row = await db
     .prepare(
-      `INSERT INTO seat_reservations (room_id, reservation_id, player_id, seat, expires_at)
-       SELECT h.room_id, ?, ?, 'B', h.expires_at FROM seat_reservations h
+      `INSERT INTO seat_reservations (room_id, reservation_id, player_id, seat, expires_at, mode)
+       SELECT h.room_id, ?, ?, 'B', h.expires_at, h.mode FROM seat_reservations h
        WHERE h.room_id = ? AND h.${key.column} = ? AND ${openHost} AND ${activeGuest}
-       ON CONFLICT DO NOTHING RETURNING expires_at AS expiresAt`,
+       ON CONFLICT DO NOTHING RETURNING expires_at AS expiresAt, mode`,
     )
     .bind(reservationId, playerId, roomId, key.value, now, sessionId, playerId, generation, now)
-    .first<{ expiresAt: number }>();
+    .first<{ expiresAt: number; mode: GameMode }>();
   return (
     row && {
       roomId,
       reservationId,
       playerId,
       seat: "B",
+      mode: row.mode,
       expiresAt: row.expiresAt,
       confirmed: false,
     }
@@ -167,7 +174,7 @@ export async function currentSeat(db: SeatDatabase, playerId: string): Promise<R
   const row = await db
     .prepare(
       `SELECT room_id AS roomId, reservation_id AS reservationId, player_id AS playerId,
-              seat, expires_at AS expiresAt, confirmed
+              seat, expires_at AS expiresAt, confirmed, mode
        FROM seat_reservations WHERE player_id = ?`,
     )
     .bind(playerId)

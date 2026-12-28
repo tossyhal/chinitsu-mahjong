@@ -30,14 +30,19 @@ impl.Bind(ref.component("rules").operation("judge")) {
 impl.Bind(ref.component("rules").operation("settle")) {
     code = [
         impl.symbol("Round::win", file="engine/src/round.rs")
+        impl.symbol("Round::chombo_balances", file="engine/src/round.rs")
+        impl.symbol("settlement_from_round", file="engine/src/match_play.rs")
+        impl.symbol("settle_exhaustive_draw", file="engine/src/match_play.rs")
+        impl.symbol("advance", file="engine/src/match_play.rs")
         impl.symbol("Round::score", file="engine/src/round/scoring.rs")
         impl.symbol("Round::score_shape", file="engine/src/round/scoring.rs")
     ]
     verified_by = [
         impl.file("engine/tests/round/scoring.rs", "T06・T19の和了精算、高点法、役の複合・排他と鳴きによる一発消滅を検証する。")
         impl.file("engine/tests/round.rs", "九蓮の精算、リーチとの競合、チョンボの支払いと当局供託返却を検証する。")
+        impl.file("engine/tests/match_play.rs", "流局時の申告・虚偽、再局と3形式での次局・終了、供託を含む点数保存を検証する。")
+        impl.file("engine-wasm/tests/wasm.test.mjs", "流局と再局の精算をネイティブ版と実Wasmで比較する。")
     ]
-    unverified = [impl.Gap { reason = "流局申告と複数局を通した次局・対戦終了の決定は未検証。" }]
 }
 
 impl.Bind(ref.requirement("t01")) {

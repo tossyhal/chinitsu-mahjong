@@ -13,7 +13,7 @@ const now = 1_800_000_000_000;
 
 function setup(path = ":memory:") {
   const db = new DatabaseSync(path);
-  for (const name of ["results", "guests", "seats", "admission"]) {
+  for (const name of ["results", "guests", "seats", "admission", "room-mode"]) {
     db.exec(readFileSync(new URL(`./${name}.sql`, import.meta.url), "utf8"));
   }
   db.exec("INSERT INTO players VALUES ('a', '雀', 1), ('b', '雀', 1)");

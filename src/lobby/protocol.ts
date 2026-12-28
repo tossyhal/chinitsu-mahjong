@@ -1,5 +1,10 @@
+export type GameMode = "deathmatch" | "east" | "half";
+
+export type RoomPreview = { roomId: string; nickname: string; expiresAt: number; mode: GameMode };
+
 export type RoomView = {
   roomId: string;
+  mode: GameMode;
   status: "waiting" | "starting" | "deleted" | "expired";
   expiresAt: number;
   revision: number;
@@ -11,13 +16,14 @@ export type RoomView = {
 export type LobbyCommand =
   | { type: "guest"; nickname: string }
   | { type: "preview"; code: string }
-  | { type: "create" | "join" | "ready" | "leave" | "refresh" | "cancelPreview" };
+  | { type: "create"; mode?: GameMode }
+  | { type: "join" | "ready" | "leave" | "refresh" | "cancelPreview" };
 
 export type LobbyProps = {
   session: { nickname: string } | null;
   room: RoomView | null;
   invitation: { token: string; code: string } | null;
-  preview: { roomId: string; nickname: string; expiresAt: number } | null;
+  preview: RoomPreview | null;
   connected: boolean;
   busy: boolean;
   error: string;

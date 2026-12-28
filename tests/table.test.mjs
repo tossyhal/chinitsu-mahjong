@@ -138,13 +138,15 @@ async function guest(nickname) {
   return { call, connect };
 }
 
-async function start(visitorName = "西") {
+async function start(visitorName = "西", mode) {
   const A = await guest("東"),
     B = await guest(visitorName);
-  const { room, invitation } = await A.call("create");
+  const { room, invitation } = await A.call("create", { mode });
   const roomId = room.roomId;
   const { preview } = await B.call("preview", { invite: { token: invitation.token } });
   assert.equal(preview.roomId, roomId);
+  assert.equal(room.mode, mode ?? "deathmatch");
+  assert.equal(preview.mode, room.mode);
   assert.equal((await B.call("refresh")).room, null);
   const joined = await B.call("join", { roomId, invite: { code: invitation.code } });
   const revision = joined.room.revision;
@@ -162,6 +164,13 @@ async function start(visitorName = "西") {
   assert.equal(left.snapshot.decision.receiptId, right.snapshot.decision.receiptId);
   assert.ok(!JSON.stringify(right).includes(left.snapshot.board.hand.concealed[0].id));
   const dealer = left.snapshot.board.dealer;
+  for (const { snapshot } of [left, right]) {
+    assert.equal(snapshot.mode, room.mode);
+    assert.equal(snapshot.handNumber, 1);
+    assert.deepEqual(snapshot.reserveMs, { A: 40000, B: 40000 });
+    assert.equal(snapshot.board.players.A.points, 100000);
+    assert.equal(snapshot.board.players.B.points, 100000);
+  }
   return {
     roomId,
     host: A,
@@ -173,6 +182,98 @@ async function start(visitorName = "西") {
     other: dealer === "A" ? b : a,
     initial: dealer === "A" ? left : right,
   };
+}
+
+function command({ matchId, handId, version, decision }, type, tileIds = []) {
+  return {
+    matchId,
+    handId,
+    version,
+    receiptId: decision.receiptId,
+    operationId: crypto.randomUUID(),
+    action: { type },
+    tileIds,
+  };
+}
+
+async function frames(a, b) {
+  const [left, right] = await Promise.all([a.next("snapshot"), b.next("snapshot")]);
+  assert.equal(left.snapshot.handId, right.snapshot.handId);
+  assert.equal(left.snapshot.decision?.receiptId, right.snapshot.decision?.receiptId);
+  return { A: left.snapshot, B: right.snapshot };
+}
+
+for (const [mode, hands] of [
+  ["deathmatch", 1],
+  ["east", 2],
+  ["half", 4],
+]) {
+  test(`T08/T10/T12/T17 ${mode} 実通信で申告の秘匿、次局と引き分け終了`, async () => {
+    const { host, visitor, roomId, a, b, initial } = await start("西", mode);
+    const sockets = { A: a, B: b };
+    let active = initial.snapshot;
+    for (let round = 1; round <= hands; round++) {
+      if (round > 1) await delay(1000);
+      const { dealer } = active.board;
+      assert.equal(active.handNumber, round);
+      assert.equal(active.board.honba, round - 1);
+      const handId = active.handId;
+      let view;
+      for (let i = 0; i < 10; i++) {
+        const seat = active.decision.seat;
+        sockets[seat].send(command(active, "discard", [active.board.hand.drawn.id]));
+        view = await frames(a, b);
+        const other = view.A.decision.seat;
+        sockets[other].send(command(view[other], i === 9 ? "pass" : "draw"));
+        view = await frames(a, b);
+        active = view[view.A.decision.seat];
+      }
+      assert.equal(view.A.board.status, "draw_pending");
+      const second = command(view.B, "noten");
+      a.send(command(view.A, "noten"));
+      const ack = (await a.next("snapshot")).snapshot;
+      assert.equal(ack.decision.submitted, true);
+      assert.equal(ack.decision.deadline, view.A.decision.deadline);
+      assert.ok(!("hands" in ack.board));
+      b.send(second);
+      view = await frames(a, b);
+      for (const seat of ["A", "B"]) {
+        assert.equal(view[seat].board.status, "draw_settled");
+        assert.deepEqual(view[seat].board.outcome.declared, { A: false, B: false });
+        assert.equal(view[seat].board.hands.A.length, 13);
+        assert.equal(view[seat].board.hands.B.length, 13);
+      }
+      if (mode === "deathmatch") {
+        a.send(command(view.A, "offerDraw"));
+        const offer = await frames(a, b);
+        assert.equal(offer.B.decision.canAcceptDraw, true);
+        b.send(command(offer.B, "acceptDraw"));
+        const agreed = await frames(a, b);
+        assert.equal(agreed.A.decision, null);
+      } else if (round < hands) {
+        a.send(command(view.A, "nextHand"));
+        const waiting = await frames(a, b);
+        assert.equal(waiting.A.decision.submitted, true);
+        b.send(command(waiting.B, "nextHand"));
+        const dealt = await frames(a, b);
+        active = dealt[dealt.A.decision.seat];
+        assert.notEqual(active.handId, handId);
+        assert.notEqual(active.board.dealer, dealer);
+        assert.equal(active.matchId, initial.snapshot.matchId);
+        assert.equal(active.version, 0);
+      }
+    }
+    for (const [client, socket] of [
+      [host, a],
+      [visitor, b],
+    ]) {
+      const { result } = await socket.next("ended");
+      assert.equal(result.kind, "settled");
+      assert.equal(result.loser, null);
+      assert.deepEqual(result.points, { A: 100000, B: 100000 });
+      assert.deepEqual((await client.call("refresh", { roomId })).finished.result, result);
+    }
+  });
 }
 
 test("T10/T12/T17 実卓の引き継ぎ・重複送信・席別の精算", async () => {
