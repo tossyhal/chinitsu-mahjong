@@ -10,7 +10,7 @@ impl.Bind(ref.component("table")) {
 impl.Bind(ref.component("table").operation("commit")) {
     code = [impl.symbol("createHandFlow", "worker/table/hand.ts")]
     verified_by = [impl.file("worker/table/hand.wasm.test.mts", "再送・保存失敗・時間切れ・精算後の山破棄をJSON保存のテストで確認する。")]
-    unverified = [impl.Gap { reason = "実際の卓での保存と通知、局間・対戦の終了処理、保存形式の移行は未試験。" }]
+    unverified = [impl.Gap { reason = "実卓での保存と通知、障害保留の照合・無効化、局間・対戦の終了処理、保存形式の移行は未試験。" }]
 }
 
 impl.Bind(ref.requirement("t01")) {
@@ -24,6 +24,10 @@ impl.Bind(ref.requirement("t03")) {
 }
 impl.Bind(ref.requirement("t04")) {
     verified_by = [impl.file("worker/table/hand.wasm.test.mts", "リーチ宣言と正誤ロン・見送り・誤チーの12通りで裁定と残高を照合する。")]
+}
+impl.Bind(ref.requirement("t16")) {
+    verified_by = [impl.file("worker/table/hand.wasm.test.mts", "遅延アラーム・保存遅延でも次の判断を短縮せず、未提示からの復元後も切断期限を維持する。")]
+    unverified = [impl.Gap { reason = "実卓の永続化と通知の間の障害や、実通信での期限境界は未試験。" }]
 }
 impl.Bind(ref.requirement("t12")) {
     verified_by = [impl.file("worker/table/hand.wasm.test.mts", "他席や旧世代の操作、復帰時の不整合・余分な属性と未提示状態を検証する。")]

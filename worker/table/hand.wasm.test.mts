@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createRoundEngine } from "../../engine-wasm/src/bridge.ts";
 import { createClock, type Seat } from "./deadlines.ts";
-import { createHandFlow, type Hand } from "./hand.ts";
+import { createHandFlow, type Hand, type HandStore } from "./hand.ts";
 import type { Action } from "./receipts.ts";
 
 const module = new WebAssembly.Module(
@@ -35,16 +35,17 @@ function deal(first: string, second: string, wall: string) {
   return { order: [...take(first), ...take(second, true), ...take(wall), ...remaining], tileIds };
 }
 
+function memoryStore(writes: Hand[], overrides: Partial<HandStore> = {}): HandStore {
+  function record(next: Hand): undefined {
+    writes.push(JSON.parse(JSON.stringify(next)));
+  }
+  return { save: async (next) => record(next), prepareOpen: async () => record, ...overrides };
+}
+
 function table() {
   const writes: Hand[] = [];
   let time = 100;
-  const flow = createHandFlow(
-    engine,
-    async (next) => {
-      writes.push(JSON.parse(JSON.stringify(next)));
-    },
-    () => time,
-  );
+  const flow = createHandFlow(engine, memoryStore(writes), () => time);
   function current() {
     return structuredClone(writes.at(-1)!);
   }
@@ -243,11 +244,13 @@ test("T16 操作の到着から保存完了までに期限を過ぎても受理�
   const writes: Hand[] = [];
   const delayed = createHandFlow(
     engine,
-    async (next) => {
-      writes.push(structuredClone(next));
-      await Promise.resolve();
-      time = deadline + 1000;
-    },
+    memoryStore(writes, {
+      save: async (next) => {
+        writes.push(structuredClone(next));
+        await Promise.resolve();
+        time = deadline + 1000;
+      },
+    }),
     () => time,
   );
   assert.equal(
@@ -261,15 +264,110 @@ test("T16 操作の到着から保存完了までに期限を過ぎても受理�
   assert.equal(writes[1].clock.reserveMs.A, 1);
 });
 
+test("T04/T16 受付開始の保存が60秒以上遅れても宣言牌にロンできる", async () => {
+  const t = table();
+  await t.start(B, C, "5");
+  let time = 100;
+  const store = memoryStore(t.writes);
+  const flow = createHandFlow(
+    engine,
+    {
+      ...store,
+      prepareOpen: async () => {
+        await Promise.resolve();
+        time += 60001;
+        return store.prepareOpen();
+      },
+    },
+    () => time,
+  );
+  await flow.receive(t.current(), time, { seat: "A", generation: 1 }, t.input("A", "reach"));
+  const at = time;
+  const offered = t.view("B").decision!;
+  assert.equal(
+    await flow.receive(t.current(), at, { seat: "B", generation: 1 }, t.input("B", "ron")),
+    "accepted",
+  );
+  assert.equal(t.view("B").board.players.B.points, 112000);
+  assert.equal(offered.openedAt, at);
+  assert.equal(offered.deadline, at + 60000);
+});
+
+test("T11/T22 受付開始の保存に失敗したまま切断期限を迎えても敗北を付けない", async () => {
+  const t = table();
+  await t.start(B, C, "5");
+  const before = t.current();
+  before.clock.connections.B.disconnectedAt = 100;
+  const flow = createHandFlow(
+    engine,
+    memoryStore(t.writes, {
+      prepareOpen: async () => () => {
+        throw new Error("open failed");
+      },
+    }),
+    () => 101,
+  );
+  await assert.rejects(
+    flow.receive(before, 101, { seat: "A", generation: 1 }, t.input("A", "reach")),
+    /open failed/,
+  );
+  const pending = t.current();
+  assert.equal(pending.clock.decision, null);
+  t.setTime(60100);
+  assert.equal(await t.flow.recover(pending), "held");
+  assert.equal(await t.flow.alarm(pending, 60100), "held");
+  assert.equal(t.current().clock.result, null);
+  assert.equal(await t.flow.receive(pending, 60100, { seat: "A", generation: 1 }, {}), "held");
+  assert.equal(t.current().clock.result, null);
+});
+
+test("T11/T16 受付開始前の停止から未提示の判断だけを復元し、受付IDと元の切断時計を維持", async () => {
+  const t = table();
+  await t.start(B, C, "5");
+  const before = t.current();
+  before.clock.connections.B.disconnectedAt = 100;
+  const broken = createHandFlow(
+    engine,
+    memoryStore(t.writes, {
+      prepareOpen: async () => {
+        throw new Error("storage unavailable");
+      },
+    }),
+    () => 101,
+  );
+  await assert.rejects(
+    broken.receive(before, 101, { seat: "A", generation: 1 }, t.input("A", "reach")),
+    /storage unavailable/,
+  );
+  const pending = t.current();
+  assert.equal(pending.version, 1);
+  assert.equal(pending.accepted.length, 1);
+  assert.throws(() => t.flow.view(pending, "B"));
+  t.setTime(50000);
+  assert.equal(await t.flow.recover(pending), "opened");
+  const restored = t.current();
+  assert.equal(restored.clock.connections.B.disconnectedAt, 100);
+  assert.equal(restored.clock.decision?.receiptId, 2);
+  assert.equal(restored.clock.decision?.openedAt, 50000);
+  assert.equal(restored.clock.decision?.deadline, 110000);
+  t.setTime(52000);
+  assert.equal(await t.flow.recover(restored), "ignored");
+  assert.deepEqual(t.current(), restored);
+  assert.equal(await t.flow.alarm(restored, 60100), "ended");
+  assert.equal(t.current().clock.result?.kind, "disconnect");
+});
+
 test("T11/T12 誤宣言の精算保存が失敗しても旧局面を変更せず、復元から一度だけ精算", async () => {
   const t = table();
   await t.start(B, C, "5");
   const before = t.current();
   const fail = createHandFlow(
     engine,
-    async () => {
-      throw new Error("save failed");
-    },
+    memoryStore(t.writes, {
+      save: async () => {
+        throw new Error("save failed");
+      },
+    }),
     () => 101,
   );
   await assert.rejects(

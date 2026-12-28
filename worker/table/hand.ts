@@ -27,12 +27,15 @@ type Unsettled = Extract<Hand, { replay: Replay }>;
 
 type Engine = Pick<ReturnType<typeof createRoundEngine>, "run">;
 
+// 局面の保存と通知準備は非同期。最後の受付開始は通知と同じ同期トランザクションで
+// 記録する。失敗時は未提示のまま残し、未確定の通知を外に出さない。
+export type HandStore = {
+  save: (hand: Hand) => Promise<void>;
+  prepareOpen: () => Promise<(opened: Hand) => undefined>;
+};
+
 /** 卓がイベントを直列化し、保存に失敗したら次の入力より先に永続状態を再読込する。 */
-export function createHandFlow(
-  engine: Engine,
-  save: (hand: Hand) => Promise<void>,
-  now: () => number,
-) {
+export function createHandFlow(engine: Engine, store: HandStore, now: () => number) {
   function replay(input: Replay): RoundState {
     const state = engine.run(input);
     if (state.status === "error" || !state.inventory_valid) throw new Error("Hand replay failed");
@@ -55,7 +58,7 @@ export function createHandFlow(
       honba,
       actions: [],
     };
-    await commit({
+    return commit({
       kind: "playing",
       handId,
       version: 0,
@@ -67,9 +70,9 @@ export function createHandFlow(
   }
 
   function stop(hand: Hand, clock: Clock) {
-    if (hand.kind === "settled") return save({ ...hand, clock });
+    if (hand.kind === "settled") return store.save({ ...hand, clock });
     const { points, deposits } = hand.kind === "cancelled" ? hand : hand.replay;
-    return save({
+    return store.save({
       kind: "cancelled",
       handId: hand.handId,
       version: hand.version,
@@ -85,7 +88,7 @@ export function createHandFlow(
     const { handId, version, clock, accepted, tileIds } = hand;
     if (state.status === "win_settled" || state.status === "chombo") {
       const { dealer, honba } = context(hand);
-      await save({
+      await store.save({
         kind: "settled",
         handId,
         version,
@@ -99,13 +102,18 @@ export function createHandFlow(
       return;
     }
     if (state.status === "draw_pending") {
-      await save({ ...hand, kind: "draw_pending" });
+      await store.save({ ...hand, kind: "draw_pending" });
       return;
     }
     const decision = roundDecision(state, tileIds);
     if (!decision) throw new Error("Missing hand decision");
-    // 保存完了まで新しい時計を開始しない。途中で停止した局面は操作可能にしない。
-    await save(hand);
+    await store.save(hand);
+    return open(hand, decision);
+  }
+
+  async function open(hand: Unsettled, decision: NonNullable<ReturnType<typeof roundDecision>>) {
+    const { clock, handId, version } = hand;
+    const publish = await store.prepareOpen();
     const next = adjudicate(clock, now(), {
       type: "offer",
       matchId: clock.matchId,
@@ -115,9 +123,24 @@ export function createHandFlow(
       phase: decision.phase,
       seat: decision.seat,
     });
-    if (next.kind === "ended") return stop(hand, next.clock);
+    // 保存中に切断期限を越えた場合、サービス障害による敗北の疑いを先に解消する。
+    if (next.kind === "ended") return "held" as const;
     if (next.kind !== "accepted") throw new Error("Cannot open decision");
-    await save({ ...hand, clock: next.clock });
+    publish({ ...hand, clock: next.clock });
+    return "opened" as const;
+  }
+
+  function unpresented(hand: Hand) {
+    return hand.kind === "playing" && !hand.clock.decision && !hand.clock.result;
+  }
+
+  /** 保存済みの未提示局面だけを開く。開いた受付の再起算・期限済みの切断裁定はしない。 */
+  async function recover(hand: Hand) {
+    if (hand.kind !== "playing" || !unpresented(hand)) return "ignored" as const;
+    if (hand.replay.actions.length !== hand.version) throw new Error("Hand version mismatch");
+    const decision = roundDecision(replay(hand.replay), hand.tileIds);
+    if (!decision) throw new Error("Missing hand decision");
+    return open(hand, decision);
   }
 
   function restore(hand: Unsettled) {
@@ -183,6 +206,7 @@ export function createHandFlow(
     input: unknown,
   ) {
     if (hand.clock.result || hand.kind === "cancelled") return "ended";
+    if (unpresented(hand)) return "held";
     const active = hand.kind === "playing" ? restore(hand) : null;
     const decision = active?.decision;
     const step = acceptAction(
@@ -203,6 +227,7 @@ export function createHandFlow(
   }
 
   async function alarm(hand: Hand, at: number) {
+    if (unpresented(hand)) return "held";
     const step = adjudicate(hand.clock, at, { type: "alarm" });
     if (step.kind === "ended") await stop(hand, step.clock);
     if (step.kind !== "timeout") return step.kind;
@@ -219,14 +244,14 @@ export function createHandFlow(
       step.kind === "accepted"
         ? toReplayAction(step.receipt, hand.tileIds)
         : timeoutAction(state, hand.tileIds, step.expired, chooseRandom);
-    await commit({
+    const result = await commit({
       ...hand,
       version: hand.version + 1,
       clock: step.clock,
       accepted: step.kind === "accepted" ? [...hand.accepted, step.receipt] : hand.accepted,
       replay: { ...hand.replay, actions: [...hand.replay.actions, action] },
     });
-    return step.kind;
+    return result === "held" ? result : step.kind;
   }
-  return { start, receive, alarm, view };
+  return { start, receive, alarm, recover, view };
 }
