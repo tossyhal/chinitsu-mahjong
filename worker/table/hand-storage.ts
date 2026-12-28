@@ -101,7 +101,7 @@ function consistent(hand: Hand) {
     if (end.kind === "settled") {
       if (hand.kind !== "settled") return false;
     } else if (end.kind === "invalid") {
-      if (end.reason !== "bothMissing") return false;
+      if (end.reason !== "bothMissing" && end.reason !== "serviceFailure") return false;
     } else if (
       (end.kind !== "surrender" && end.kind !== "disconnect") ||
       (end.loser !== "A" && end.loser !== "B")
@@ -279,14 +279,22 @@ export function createHandStorage(
     await storage.sync();
   }
 
-  /** 起動時・早い Alarm の空振り時に再照合する。held は障害裁定まで保留。 */
-  async function resume(flow: Pick<ReturnType<typeof createHandFlow>, "recover">) {
+  /** 通常のAlarmは保留を維持する。独立照合時だけ入口で到来済みの期限を再検証する。 */
+  async function resume(
+    flow: Pick<ReturnType<typeof createHandFlow>, "recover" | "resolveHeld">,
+    inspectionAt?: number,
+  ) {
     const hand = load();
     if (!hand) return "empty" as const;
     await schedule(hand, true);
     // 直前の sync で失敗した場合も、読み戻せただけでは受付を開かない。
     await storage.sync();
-    return flow.recover(hand);
+    const status = await flow.recover(hand);
+    if (status !== "held" || inspectionAt === undefined) return status;
+    // 旧形式の復旧で流局精算が進んだ場合も、直近の保存を元に判断する。
+    const saved = load();
+    if (!saved) throw new Error("Missing hand during recovery");
+    return flow.resolveHeld(saved, inspectionAt);
   }
 
   const prepareOpen: HandStore["prepareOpen"] = async () => {

@@ -366,6 +366,24 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
     return apply(hand, step, at, { type: "alarm" }, active?.state);
   }
 
+  async function resolveHeld(hand: Hand, at: number) {
+    if (!unpresented(hand)) return "ignored" as const;
+    const step = adjudicate(hand.clock, at, { type: "alarm" });
+    if (step.kind !== "ended") return "held" as const;
+    await cancelInterrupted(hand, step.clock);
+    return "ended" as const;
+  }
+
+  function cancelInterrupted(hand: Hand, clock: Clock) {
+    const end = clock.result;
+    if (end?.kind === "invalid") return stop(hand, clock);
+    if (end?.kind !== "disconnect") throw new Error("Missing disconnect deadline");
+    return stop(hand, {
+      ...clock,
+      result: { kind: "invalid", reason: "serviceFailure", at: end.at },
+    });
+  }
+
   async function presence(
     hand: Hand,
     at: number,
@@ -376,8 +394,16 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
     const event = { ...connection, type, matchId: hand.clock.matchId };
     const step = adjudicate(hand.clock, at, event);
     if (unpresented(hand)) {
-      if (step.kind === "ended" && step.clock.result?.kind === "invalid") {
-        await stop(hand, step.clock);
+      // 双方不在からの復帰で初めて相手の期限が成立した場合、復帰を捨てると
+      // その後も双方不在だったと誤認する。未提示のまま敗北は確定しない。
+      if (
+        step.kind === "ended" &&
+        (step.clock.result?.kind === "invalid" ||
+          (type === "reconnect" &&
+            hand.clock.connections.A.disconnectedAt !== null &&
+            hand.clock.connections.B.disconnectedAt !== null))
+      ) {
+        await cancelInterrupted(hand, step.clock);
         return "ended";
       }
       if (step.kind !== "accepted") return "held";
@@ -484,5 +510,5 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
     if (saved.clock.result && step.kind === "timeout") return "ended" as const;
     return result === "held" ? result : applied;
   }
-  return { start, receive, presence, alarm, recover, view, outcome };
+  return { start, receive, presence, alarm, recover, resolveHeld, view, outcome };
 }

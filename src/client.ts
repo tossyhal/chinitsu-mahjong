@@ -69,6 +69,11 @@ function stale(current: RoomView, next: RoomView) {
 
 function invalidEnding(result: unknown) {
   if (!object(result) || result.kind !== "invalid") return null;
+  if (result.reason === "serviceFailure") {
+    if (typeof result.at !== "number" || !Number.isSafeInteger(result.at) || result.at < 0)
+      return null;
+    return "サービス障害で対戦を続けられなかったため無効試合です。戦績には反映されません。";
+  }
   return result.reason === "bothMissing"
     ? "双方の切断が10秒続いたため無効試合です。"
     : "対戦を続行できないため無効試合です。";
@@ -410,13 +415,15 @@ export function createClient(onState: (state: State) => void) {
           });
           return;
         }
+        const ended = type === "refresh" ? invalidEnding(data.invalid) : null;
+        if (type === "refresh" && data.invalid != null && !ended) throw new Error();
         if (state.finished?.status === "pending") {
           if (data.released !== true || data.invalid) throw new Error();
           reset({ ended: "結果の閲覧期限が過ぎました。新しい対戦を始められます。", error: "" });
           return;
         }
         reset({
-          ended: type === "refresh" ? invalidEnding(data.invalid) : null,
+          ended,
           error: type === "leave" || type === "refresh" ? "" : "部屋は終了しました。",
         });
         return;

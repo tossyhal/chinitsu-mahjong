@@ -876,6 +876,158 @@ it("双方不在の後は席が解放されていてもHTTPで無効理由を表
   expect(sockets).toHaveLength(0);
 });
 
+const serviceFailure = { kind: "invalid", reason: "serviceFailure", at: 12_000 };
+const serviceFailureMessage =
+  "サービス障害で対戦を続けられなかったため無効試合です。戦績には反映されません。";
+
+it("障害による無効通知は進行中の更新を打ち切り、遅い応答でも対戦に戻さない", async () => {
+  const app = await resume();
+  const ws = sockets[0];
+  ws.message({ type: "snapshot", generation: 1, snapshot });
+  const send = app.defer();
+  const refresh = app.client.run({ type: "refresh" });
+  ws.message({ type: "ended", result: serviceFailure });
+  expect(app.state.ended).toBe(serviceFailureMessage);
+  expect(app.state.room).toBeNull();
+  expect(app.state.finished).toBeNull();
+  expect(app.state.busy).toBe(false);
+  expect(ws.readyState).toBe(3);
+  expect(app.client.confirm(input)).toBe(false);
+  send(Response.json({ room: { ...room, status: "starting" } }));
+  await refresh;
+  vi.runAllTimers();
+  expect(app.state.ended).toBe(serviceFailureMessage);
+  expect(app.state.room).toBeNull();
+  expect(sockets).toHaveLength(1);
+});
+
+it("障害で解放された席の更新と再読込で同じ無効理由を表示する", async () => {
+  const app = await resume();
+  sockets[0].message({ type: "snapshot", generation: 1, snapshot });
+  app.reply({ room: null, finished: null, invalid: serviceFailure });
+  await app.client.run({ type: "refresh" });
+  expect(app.state.ended).toBe(serviceFailureMessage);
+  expect(app.state.room).toBeNull();
+  expect(app.state.finished).toBeNull();
+  expect(sockets[0].readyState).toBe(3);
+  sockets[0].message({
+    type: "ended",
+    result: { kind: "invalid", reason: "bothMissing", at: 10_000 },
+  });
+  expect(app.state.ended).toBe(serviceFailureMessage);
+
+  const reloaded = setup();
+  reloaded.reply(session);
+  reloaded.reply({ room: null, finished: null, invalid: serviceFailure });
+  await reloaded.client.start();
+  expect(reloaded.state.ended).toBe(serviceFailureMessage);
+  expect(sockets).toHaveLength(1);
+});
+
+it.each([
+  [{ kind: "invalid", reason: "bothMissing" }, "双方の切断が10秒続いたため無効試合です。"],
+  [{ kind: "invalid" }, "対戦を続行できないため無効試合です。"],
+  [{ kind: "invalid", reason: "futureReason" }, "対戦を続行できないため無効試合です。"],
+])("旧形式や未知の無効理由を両方の経路で従来どおり表示する %#", async (invalid, message) => {
+  const live = await resume();
+  sockets[0].message({ type: "ended", result: invalid });
+  expect(live.state.ended).toBe(message);
+
+  const reloaded = setup();
+  reloaded.reply(session);
+  reloaded.reply({ room: null, invalid });
+  await reloaded.client.start();
+  expect(reloaded.state.ended).toBe(message);
+});
+
+it.each([undefined, null, "12000", {}, true, -1, 1.25, Number.MAX_SAFE_INTEGER + 1])(
+  "不正な障害時刻 %j を両方の経路で採用しない",
+  async (at) => {
+    const app = await resume();
+    const ws = sockets[0];
+    ws.message({ type: "snapshot", generation: 1, snapshot });
+    const invalid = { ...serviceFailure, at };
+    ws.message({ type: "ended", result: invalid });
+    expect(app.state.ended).toBeNull();
+    expect(app.state.room?.roomId).toBe(room.roomId);
+    expect(app.state.board.snapshot).toEqual(snapshot);
+    expect(ws.readyState).toBe(1);
+    app.reply({ room: null, invalid });
+    await app.client.run({ type: "refresh" });
+    expect(app.state.ended).toBeNull();
+    expect(app.state.room?.roomId).toBe(room.roomId);
+    expect(app.state.board.snapshot).toEqual(snapshot);
+    expect(app.state.error).not.toBe("");
+    expect(ws.readyState).toBe(1);
+  },
+);
+
+it.each([["invalid"], [[]], [{}], [{ kind: "other", reason: "serviceFailure", at: 12_000 }]])(
+  "不正な無効通知 %j で終了しない",
+  async (invalid) => {
+    const app = await resume();
+    const ws = sockets[0];
+    ws.message({ type: "snapshot", generation: 1, snapshot });
+    ws.message({ type: "ended", result: invalid });
+    expect(app.state.room?.roomId).toBe(room.roomId);
+    expect(app.state.board.snapshot).toEqual(snapshot);
+    app.reply({ room: null, invalid });
+    await app.client.run({ type: "refresh" });
+    expect(app.state.room?.roomId).toBe(room.roomId);
+    expect(app.state.board.snapshot).toEqual(snapshot);
+    expect(app.state.ended).toBeNull();
+    expect(app.state.error).not.toBe("");
+    expect(ws.readyState).toBe(1);
+  },
+);
+
+it("古い接続の障害通知は無視し、現在の接続からの通知を採用する", async () => {
+  const app = await resume();
+  const first = sockets[0];
+  first.message({ type: "snapshot", generation: 1, snapshot });
+  first.close();
+  vi.runAllTimers();
+  const current = sockets[1];
+  current.message({ type: "snapshot", generation: 2, snapshot });
+  first.message({ type: "ended", result: serviceFailure });
+  expect(app.state.ended).toBeNull();
+  expect(app.state.board.snapshot).toEqual(snapshot);
+  current.message({ type: "ended", result: serviceFailure });
+  expect(app.state.ended).toBe(serviceFailureMessage);
+});
+
+it("障害による無効通知と更新は先に保留された対戦結果を覆さない", async () => {
+  const app = await resume();
+  const ws = sockets[0];
+  ws.message({ type: "snapshot", generation: 1, snapshot });
+  ws.message({ type: "pending", result });
+  ws.message({ type: "ended", result: serviceFailure });
+  app.reply({ room: null, invalid: serviceFailure });
+  await app.client.run({ type: "refresh" });
+  expect(app.state.finished).toEqual({ seat: "B", result, status: "pending" });
+  expect(app.state.ended).toBeNull();
+  expect(app.state.room?.roomId).toBe(room.roomId);
+  expect(ws.readyState).toBe(1);
+  ws.message({ type: "ended", result });
+  ws.message({ type: "ended", result: serviceFailure });
+  expect(app.state.finished).toEqual({ seat: "B", result, status: "recorded" });
+  expect(app.state.ended).toBeNull();
+});
+
+it("通常の終了後に遅着した障害無効のHTTP応答を無視する", async () => {
+  const app = await resume();
+  const ws = sockets[0];
+  ws.message({ type: "snapshot", generation: 1, snapshot });
+  const send = app.defer();
+  const refresh = app.client.run({ type: "refresh" });
+  ws.message({ type: "ended", result });
+  send(Response.json({ room: null, invalid: serviceFailure }));
+  await refresh;
+  expect(app.state.finished).toEqual({ seat: "B", result, status: "recorded" });
+  expect(app.state.ended).toBeNull();
+  expect(app.state.room).toBeNull();
+});
+
 it("飛びの終了通知で直前に開示された局精算を消さず、ロビーには持ち越さない", async () => {
   const app = await resume();
   const board = {

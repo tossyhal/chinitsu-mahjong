@@ -18,6 +18,8 @@ impl.Bind(ref.flow("recovery")) {
     code = [
         impl.file("worker/index.ts", "scheduledで予約を巡回し、各卓に照合を依頼する。")
         impl.file("worker/table/room.ts", "卓内で現在の予約と保存状態を照合し、確定・解放・終了の再送を行う。")
+        impl.file("worker/table/hand-storage.ts", "Alarmの再設定、同期後の再開と未提示の期限の照合を行う。")
+        impl.file("worker/table/hand.ts", "未提示のまま公正な続行ができなくなった場合に限って障害無効にする。")
     ]
     verified_by = [impl.file("tests/table.test.mjs", "ローカルのscheduledから卓を呼び、戦績と無効通知を再送する。")]
 }
@@ -36,7 +38,7 @@ impl.Bind(ref.requirement("t20")) {
     verified_by = [impl.file("tests/table.test.mjs", "未到着と卓保存済みの予約を区別し、戦績反映前後の停止から重複なく復旧する。")]
 }
 impl.Bind(ref.requirement("t22")) {
-    unverified = [impl.Gap { reason = "実サービスでの定期実行、失効・削除の照合、復元不能の裁定は未検証。" }]
+    unverified = [impl.Gap { reason = "実サービスでの定期実行、失効・削除の照合、保存の破損や広域障害からの復旧は未検証。" }]
     verified_by = [
         impl.file("worker/index.test.ts", "応答失敗を他の卓から分離する。")
         impl.file("tests/table.test.mjs", "Alarmとは別に戦績と無効試合の席を回収し、進行中の席は待機期限だけで解放しない。")

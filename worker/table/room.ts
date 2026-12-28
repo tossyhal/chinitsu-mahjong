@@ -116,6 +116,7 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
           lobby.roomId,
           [A.reservationId, B.reservationId],
           result.at,
+          result.reason,
         );
       } else {
         await finishMatch(
@@ -236,7 +237,18 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
       return;
     }
     const hand = this.store.load();
-    if (hand?.clock.result) await this.finish(hand, "recovery");
+    if (!hand) {
+      await this.start(room, at);
+      return;
+    }
+    if (hand.clock.result) {
+      await this.finish(hand, "recovery");
+      return;
+    }
+    if (unpresented(hand) || (await this.ctx.storage.getAlarm()) === null) {
+      const status = await this.store.resume(this.flow, at);
+      if (status === "ended") await this.finish(hand, "recovery");
+    }
   }
 
   private async lobby(command: Command, at: number) {

@@ -1173,6 +1173,41 @@ test("T11/T22 受付開始の保存に失敗したまま切断期限を迎えて
   assert.equal(await t.presence(60100, "B", "reconnect"), "held");
   assert.equal(await t.presence(60100, "A", "disconnect"), "held");
   assert.deepEqual(t.current(), pending);
+  assert.equal(await t.flow.resolveHeld(t.current(), 60100), "ended");
+  const ended = t.current();
+  assert.deepEqual(t.flow.outcome(ended), { kind: "invalid", reason: "serviceFailure", at: 60100 });
+  assert.ok(!("replay" in ended));
+  assert.equal(await t.flow.resolveHeld(ended, 60200), "ignored");
+  assert.deepEqual(t.current(), ended);
+});
+
+test("T20/T22 局間の未提示で続行不能でも精算を維持し、確定済みの飛びは無効にしない", async () => {
+  for (const points of [100000, 47000]) {
+    const t = table();
+    await t.start(B, C, "5", { points: [points, 200000 - points] });
+    const before = t.current();
+    before.clock.connections.B.disconnectedAt = 100;
+    const flow = createHandFlow(engine, memoryStore(t.writes), () => 60100);
+    await flow.receive(before, 101, { seat: "A", generation: 1 }, t.input("A", "tsumo"));
+    const saved = t.current();
+    assert.equal(saved.kind, "settled");
+    assert.equal(saved.clock.decision, null);
+    const result = await flow.resolveHeld(saved, 60101);
+    const after = t.current();
+    assert.equal(after.kind, "settled");
+    assert.deepEqual(after.result, saved.result);
+    if (points === 47000) {
+      assert.equal(result, "ignored");
+      assert.equal(flow.outcome(after).kind, "settled");
+    } else {
+      assert.equal(result, "ended");
+      assert.deepEqual(flow.outcome(after), {
+        kind: "invalid",
+        reason: "serviceFailure",
+        at: 60100,
+      });
+    }
+  }
 });
 
 test("T11/T22 復帰保存の失敗は呼び出し元に伝え、保存前後どちらの停止でも再読込から一度だけ交代", async () => {
