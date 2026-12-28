@@ -83,6 +83,9 @@
     },
     "requirement.t10": {
       "verifier_files": {
+        "worker/accounts/seats.test.ts": {
+          "content_hash": "c1ca26315eb646a54393b4942461a08f101ee6a2d0ea64fe79fbbca5898ce7f9"
+        },
         "worker/table/lobby.test.ts": {
           "content_hash": "526c1282659d47c786e1b2f00b623cff6ab5213174f4e6b773ed2d0d37611103"
         }
@@ -114,6 +117,13 @@
         },
         "worker/table/seat-view.test.ts": {
           "content_hash": "dc58d0da6b98ec2f3d0bae7ecf8b58a235eeabe93c9889ba3a1c53e0c037a87d"
+        }
+      }
+    },
+    "requirement.t13": {
+      "verifier_files": {
+        "worker/accounts/seats.test.ts": {
+          "content_hash": "c1ca26315eb646a54393b4942461a08f101ee6a2d0ea64fe79fbbca5898ce7f9"
         }
       }
     },
@@ -169,6 +179,9 @@
     },
     "requirement.t22": {
       "verifier_files": {
+        "worker/accounts/seats.test.ts": {
+          "content_hash": "c1ca26315eb646a54393b4942461a08f101ee6a2d0ea64fe79fbbca5898ce7f9"
+        },
         "worker/table/hand-storage.test.ts": {
           "content_hash": "4c2c25aae2956129df129e7f56d51dafbf8cd5ce21e7d1fd8433dde84e0487a8"
         },
@@ -361,11 +374,38 @@
         "worker::accounts::guests::createGuest": {
           "file": "worker/accounts/guests.ts",
           "signature_hash": "b73743133d93678dcfacda086df2590cdcef3c8b760d4240913d70de52b8cd41"
+        },
+        "worker::accounts::seats::confirmSeat": {
+          "file": "worker/accounts/seats.ts",
+          "signature_hash": "54b576407bf02c31e8157d3d4ffd2045409ba6e37597a27d8da116442baab4e9"
+        },
+        "worker::accounts::seats::createRoom": {
+          "file": "worker/accounts/seats.ts",
+          "signature_hash": "a75fefe94d6e2bc4a2e15e2e59d279c210436d437c3d8fc3ade416157257bd69"
+        },
+        "worker::accounts::seats::currentSeat": {
+          "file": "worker/accounts/seats.ts",
+          "signature_hash": "b388f216b2e4d6119f1cf802e32188243619be5cbaee9fd785c9f8213ab050c2"
+        },
+        "worker::accounts::seats::previewRoom": {
+          "file": "worker/accounts/seats.ts",
+          "signature_hash": "7b720d22e8c8efdef1369f2110b4483240e9cbb230e0e4100911f7f31a47d84a"
+        },
+        "worker::accounts::seats::releaseSeat": {
+          "file": "worker/accounts/seats.ts",
+          "signature_hash": "82ca765f8d1435964f2b192a6ce9a0ecf0d0ba07f27b8d2357983838c3acb919"
+        },
+        "worker::accounts::seats::reserveSeat": {
+          "file": "worker/accounts/seats.ts",
+          "signature_hash": "283cea1e01b2b80dced0b4c6c67e7b642fc4e35dbe444ae6c224177acde2452e"
         }
       },
       "verifier_files": {
         "worker/accounts/guests.test.ts": {
           "content_hash": "795a7c3cfffa7daeea1baf4fb4ca5214a08cd309fbaccff3b46b5d63129d153d"
+        },
+        "worker/accounts/seats.test.ts": {
+          "content_hash": "c1ca26315eb646a54393b4942461a08f101ee6a2d0ea64fe79fbbca5898ce7f9"
         }
       }
     },

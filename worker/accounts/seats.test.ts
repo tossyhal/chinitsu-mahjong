@@ -1,0 +1,326 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtempDisposableSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { test } from "node:test";
+import { URL } from "node:url";
+import { createGuest } from "./guests.ts";
+import {
+  confirmSeat,
+  createRoom,
+  currentSeat,
+  previewRoom,
+  releaseSeat,
+  reserveSeat,
+} from "./seats.ts";
+
+const now = 1_800_000_000_000;
+const expiresAt = now + 1_800_000;
+const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+
+function setup(path = ":memory:") {
+  const db = new DatabaseSync(path);
+  for (const name of ["results", "guests", "seats"]) {
+    db.exec(readFileSync(new URL(`./${name}.sql`, import.meta.url), "utf8"));
+  }
+  return db;
+}
+
+function sqlite(db: DatabaseSync, loseReply = false) {
+  return {
+    prepare(sql: string) {
+      const statement = db.prepare(sql);
+      return {
+        bind(...values: SQLInputValue[]) {
+          return {
+            async run() {
+              statement.run(...values);
+            },
+            async first<T>() {
+              const row = statement.get(...values);
+              if (loseReply) throw new Error("reply lost");
+              return row ? ({ ...row } as T) : null;
+            },
+          };
+        },
+      };
+    },
+  };
+}
+
+async function guest(db: DatabaseSync) {
+  const issued = await createGuest(sqlite(db), "雀", now);
+  assert.ok(issued);
+  return issued.guest;
+}
+
+test("T10・T22 作成と同時に一席を確保し、再起動や期限経過だけで未確定・確定席を上書きしない", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "seats-"));
+  const path = join(dir.path, "accounts.sqlite");
+  let issued, host;
+  {
+    using db = setup(path);
+    host = await guest(db);
+    issued = await createRoom(sqlite(db), host, now);
+    assert.ok(issued);
+    assert.match(issued.code, /^\d{6}$/);
+    assert.match(issued.token, /^[0-9a-f]{64}$/);
+    const row = db.prepare("SELECT * FROM seat_reservations").get();
+    const hash = createHash("sha256").update(issued.token).digest();
+    assert.ok(row?.token_hash instanceof Uint8Array && hash.equals(row.token_hash));
+    assert.ok(!JSON.stringify(row).includes(issued.token));
+  }
+  using db = new DatabaseSync(path);
+  const store = sqlite(db);
+  const { reservation } = issued;
+  const { playerId } = host;
+  assert.match(reservation.roomId, uuid);
+  assert.match(reservation.reservationId, uuid);
+  assert.notEqual(reservation.roomId, reservation.reservationId);
+  assert.deepEqual(reservation, {
+    roomId: reservation.roomId,
+    reservationId: reservation.reservationId,
+    playerId,
+    seat: "A",
+    expiresAt,
+    confirmed: false,
+  });
+  assert.deepEqual(await currentSeat(store, playerId), reservation);
+  assert.equal(await createRoom(store, host, expiresAt), null);
+  assert.ok(await confirmSeat(store, reservation));
+  assert.ok(await confirmSeat(store, reservation));
+  assert.equal(await createRoom(store, host, expiresAt + 1), null);
+  assert.deepEqual(await currentSeat(store, playerId), { ...reservation, confirmed: true });
+  assert.ok(await releaseSeat(store, reservation));
+  assert.equal(await currentSeat(store, playerId), null);
+});
+
+test("T10 部屋主確定後の空席だけを案内し、同名の別人はURL・コードどちらからでも参加できる", async () => {
+  using db = setup();
+  const store = sqlite(db);
+  const host = await guest(db);
+  const other = await guest(db);
+  const room = await createRoom(store, host, now);
+  assert.ok(room);
+  const { token, code, reservation } = room;
+  const { roomId } = reservation;
+  assert.equal(await previewRoom(store, { token }, now), null);
+  assert.equal(await reserveSeat(store, other, roomId, { code }, now), null);
+  assert.ok(await confirmSeat(store, reservation));
+  for (const invite of [{ token }, { code }]) {
+    const writes = db.prepare("SELECT total_changes() AS writes");
+    const before = writes.get();
+    assert.deepEqual(await previewRoom(store, invite, now), {
+      roomId,
+      nickname: host.nickname,
+      expiresAt,
+    });
+    assert.deepEqual(writes.get(), before);
+    assert.equal(await currentSeat(store, other.playerId), null);
+    assert.equal(await reserveSeat(store, host, roomId, invite, now), null);
+    assert.equal(await reserveSeat(store, other, crypto.randomUUID(), invite, now), null);
+    assert.equal(await previewRoom(store, invite, expiresAt), null);
+    assert.equal(await reserveSeat(store, other, roomId, invite, expiresAt), null);
+    const b = await reserveSeat(store, other, roomId, invite, expiresAt - 1);
+    assert.ok(b);
+    assert.match(b.reservationId, uuid);
+    assert.deepEqual(b, {
+      reservationId: b.reservationId,
+      roomId,
+      seat: "B",
+      playerId: other.playerId,
+      expiresAt,
+      confirmed: false,
+    });
+    assert.equal(await previewRoom(store, invite, expiresAt - 1), null);
+    assert.ok(await confirmSeat(store, b));
+    assert.deepEqual(await currentSeat(store, other.playerId), { ...b, confirmed: true });
+    assert.ok(await releaseSeat(store, b));
+  }
+});
+
+test("T10 別接続で同時参加しても、一人が両卓を取れず、同じ空席にも一人しか入れない", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "seats-"));
+  const path = join(dir.path, "accounts.sqlite");
+  using db = setup(path);
+  using otherDb = new DatabaseSync(path);
+  const left = sqlite(db);
+  const right = sqlite(otherDb);
+  const a = await createRoom(left, await guest(db), now);
+  const b = await createRoom(right, await guest(db), now);
+  assert.ok(a && b);
+  assert.ok(await confirmSeat(left, a.reservation));
+  assert.ok(await confirmSeat(right, b.reservation));
+  const first = await guest(db);
+  const second = await guest(db);
+  const samePlayer = await Promise.all([
+    reserveSeat(left, first, a.reservation.roomId, { token: a.token }, now),
+    reserveSeat(right, first, b.reservation.roomId, { token: b.token }, now),
+  ]);
+  const taken = samePlayer.find((seat) => seat !== null);
+  assert.ok(taken && samePlayer.includes(null));
+  assert.equal(await createRoom(left, first, now), null);
+  assert.ok(await releaseSeat(right, taken));
+  const sameSeat = await Promise.all([
+    reserveSeat(left, first, a.reservation.roomId, { code: a.code }, now),
+    reserveSeat(right, second, a.reservation.roomId, { token: a.token }, now),
+  ]);
+  const winner = sameSeat.find((seat) => seat !== null);
+  assert.ok(winner && sameSeat.includes(null));
+  assert.deepEqual(await currentSeat(right, winner.playerId), winner);
+  assert.equal(
+    await reserveSeat(left, await guest(db), a.reservation.roomId, { code: a.code }, now),
+    null,
+  );
+});
+
+test("T10・T22 同じ部屋・本人の再入席でも旧予約は確定・解放できず、部屋主の解放は相手を消さない", async () => {
+  using db = setup();
+  const store = sqlite(db);
+  const room = await createRoom(store, await guest(db), now);
+  assert.ok(room);
+  const { reservation, token, code } = room;
+  const { roomId } = reservation;
+  assert.ok(await confirmSeat(store, reservation));
+  const other = await guest(db);
+  const old = await reserveSeat(store, other, roomId, { token }, now);
+  assert.ok(old && (await releaseSeat(store, old)));
+  const next = await reserveSeat(store, other, roomId, { code }, now);
+  assert.ok(next);
+  assert.notEqual(next.reservationId, old.reservationId);
+  for (const stale of [
+    old,
+    { ...next, roomId: "another" },
+    { ...next, playerId: reservation.playerId },
+    { ...next, seat: "A" as const },
+  ]) {
+    assert.equal(await confirmSeat(store, stale), false);
+    assert.equal(await releaseSeat(store, stale), false);
+  }
+  assert.deepEqual(await currentSeat(store, other.playerId), next);
+  assert.ok(await confirmSeat(store, next));
+  assert.ok(await releaseSeat(store, reservation));
+  assert.deepEqual(await currentSeat(store, other.playerId), { ...next, confirmed: true });
+  assert.ok(await releaseSeat(store, next));
+  assert.equal(await previewRoom(store, { code }, now), null);
+  assert.equal(await reserveSeat(store, other, roomId, { token }, now), null);
+});
+
+test("T10 上端の余りを捨て、使用中のコードを再抽選し、再割当後も旧URL・確認済み旧卓への参加は拒否する", async (t) => {
+  using db = setup();
+  const store = sqlite(db);
+  const host = await guest(db);
+  const other = await guest(db);
+  const visitor = await guest(db);
+  const random = crypto.getRandomValues.bind(crypto);
+  const samples = [4_294_000_000, 7, 7, 4_293_999_999, 7];
+  t.mock.method(crypto, "getRandomValues", (buffer: Uint32Array | Uint8Array) => {
+    if (buffer instanceof Uint8Array) return random(buffer);
+    const sample = samples.shift();
+    assert.ok(sample !== undefined);
+    return buffer.fill(sample);
+  });
+  const old = await createRoom(store, host, now);
+  const second = await createRoom(store, other, now);
+  assert.ok(old && second);
+  assert.equal(old.code, "000007");
+  assert.equal(second.code, "999999");
+  assert.ok(await confirmSeat(store, old.reservation));
+  const invite = { code: old.code };
+  const preview = await previewRoom(store, invite, now);
+  assert.ok(preview && (await releaseSeat(store, old.reservation)));
+  const next = await createRoom(store, host, now);
+  assert.ok(next && (await confirmSeat(store, next.reservation)));
+  assert.equal(next.code, old.code);
+  assert.notEqual(next.reservation.roomId, preview.roomId);
+  assert.equal((await previewRoom(store, invite, now))?.roomId, next.reservation.roomId);
+  for (const invalid of [
+    { token: old.token },
+    { token: old.token, code: old.code },
+    { token: next.token, code: old.code },
+    { code: "7" },
+    { code: "000007 " },
+  ]) {
+    assert.equal(await previewRoom(store, invalid, now), null);
+    assert.equal(await reserveSeat(store, visitor, next.reservation.roomId, invalid, now), null);
+  }
+  assert.equal(await reserveSeat(store, visitor, preview.roomId, invite, now), null);
+  assert.ok(await reserveSeat(store, visitor, next.reservation.roomId, invite, now));
+});
+
+test("T13 認証後にセッションが失効・世代交代していれば作成も参加もできない", async () => {
+  using db = setup();
+  const store = sqlite(db);
+  const room = await createRoom(store, await guest(db), now);
+  assert.ok(room && (await confirmSeat(store, room.reservation)));
+  const { roomId } = room.reservation;
+  for (const revoke of [
+    `UPDATE sessions SET expires_at = ${now} WHERE player_id = ?`,
+    "UPDATE players SET session_generation = 2 WHERE player_id = ?",
+    "UPDATE sessions SET generation = 2 WHERE player_id = ?",
+    "DELETE FROM sessions WHERE player_id = ?",
+  ]) {
+    const stale = await guest(db);
+    db.prepare(revoke).run(stale.playerId);
+    assert.equal(await createRoom(store, stale, now), null);
+    assert.equal(await reserveSeat(store, stale, roomId, { code: room.code }, now), null);
+    assert.equal(await currentSeat(store, stale.playerId), null);
+  }
+  const valid = await guest(db);
+  const stranger = await guest(db);
+  for (const stale of [
+    { ...valid, generation: 2 },
+    { ...valid, sessionId: stranger.sessionId },
+  ]) {
+    assert.equal(await createRoom(store, stale, now), null);
+    assert.equal(await reserveSeat(store, stale, roomId, { token: room.token }, now), null);
+  }
+});
+
+test("T22 書き込み後に応答を失っても本人から予約を照合し、同じ予約の確定を再送できる", async () => {
+  using db = setup();
+  const store = sqlite(db);
+  const lost = sqlite(db, true);
+  const host = await guest(db);
+  await assert.rejects(createRoom(lost, host, now), /reply lost/);
+  const pending = await currentSeat(store, host.playerId);
+  assert.ok(pending && !pending.confirmed);
+  assert.equal(await createRoom(store, host, now), null);
+  await assert.rejects(confirmSeat(lost, pending), /reply lost/);
+  assert.deepEqual(await currentSeat(store, host.playerId), { ...pending, confirmed: true });
+  assert.ok(await confirmSeat(store, pending));
+  await assert.rejects(releaseSeat(lost, pending), /reply lost/);
+  assert.equal(await currentSeat(store, host.playerId), null);
+  const next = await createRoom(store, host, now);
+  assert.ok(next);
+  assert.equal(await releaseSeat(store, pending), false);
+  assert.deepEqual(await currentSeat(store, host.playerId), next.reservation);
+});
+
+test("T22 保存・照合の障害を競合と区別し、失敗した書き込みは席も招待も残さない", async () => {
+  using db = setup();
+  const store = sqlite(db);
+  const host = await guest(db);
+  const other = await guest(db);
+  const fail = `CREATE TRIGGER fail AFTER INSERT ON seat_reservations
+                BEGIN SELECT RAISE(ABORT, 'write failed'); END`;
+  db.exec(fail);
+  await assert.rejects(createRoom(store, host, now), /write failed/);
+  assert.equal(await currentSeat(store, host.playerId), null);
+  db.exec("DROP TRIGGER fail");
+  const room = await createRoom(store, host, now);
+  assert.ok(room && (await confirmSeat(store, room.reservation)));
+  db.exec(fail);
+  const invite = { token: room.token };
+  await assert.rejects(
+    reserveSeat(store, other, room.reservation.roomId, invite, now),
+    /write failed/,
+  );
+  assert.equal(await currentSeat(store, other.playerId), null);
+  assert.ok(await previewRoom(store, invite, now));
+  db.exec("DROP TABLE seat_reservations");
+  await assert.rejects(currentSeat(store, host.playerId), /no such table/);
+  await assert.rejects(previewRoom(store, invite, now), /no such table/);
+});

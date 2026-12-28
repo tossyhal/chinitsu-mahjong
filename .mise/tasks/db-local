@@ -7,4 +7,5 @@ migrations=$(mktemp -d)
 trap 'rm -rf -- "$migrations"' EXIT
 cp worker/accounts/results.sql "$migrations/0001_results.sql"
 cp worker/accounts/guests.sql "$migrations/0002_guests.sql"
+cp worker/accounts/seats.sql "$migrations/0003_seats.sql"
 pnpm exec cf d1 migrations apply 00000000-0000-4000-8000-000000000001 --local --dir "$migrations"
