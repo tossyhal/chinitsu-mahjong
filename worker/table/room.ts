@@ -21,6 +21,7 @@ type Command = {
   nickname: string;
   revision: number;
 };
+type Recovery = Pick<Reservation, "playerId" | "roomId" | "reservationId">;
 type Access = Omit<Attachment, "generation" | "count" | "windowAt"> & { previous: number | null };
 
 function blocked(status = 409) {
@@ -198,6 +199,32 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     });
   }
 
+  private async recover({ playerId, roomId, reservationId }: Recovery, at: number) {
+    // 巡回から卓への到着までに、退室や別卓への再着席が先行し得る。
+    const seat = await currentSeat(this.env.DB, playerId);
+    if (seat?.reservationId !== reservationId || seat.roomId !== roomId) return;
+    const room = this.room();
+    if (!room) {
+      if (seat.confirmed || this.store.load()) throw Error("Missing saved room");
+      if (at >= seat.expiresAt) await releaseSeat(this.env.DB, seat);
+      return;
+    }
+    const { lobby } = room;
+    if (lobby.roomId !== roomId) throw Error("Unexpected room");
+    const member = lobby.members[seat.seat];
+    if (member?.reservationId !== reservationId || member.playerId !== playerId) {
+      if (lobby.status === "starting") throw Error("Unexpected active seat");
+      if (seat.confirmed || at >= seat.expiresAt || lobby.status !== "waiting")
+        await releaseSeat(this.env.DB, seat);
+      return;
+    }
+    if (await this.expire(room, at)) return;
+    if (!seat.confirmed && !(await confirmSeat(this.env.DB, seat))) return;
+    if (lobby.status !== "starting") return;
+    const hand = this.store.load();
+    if (hand?.clock.result) await this.finish(hand);
+  }
+
   private async lobby(command: Command, at: number) {
     const { seat, type, nickname, revision } = command;
     const { playerId, reservationId, roomId } = seat;
@@ -303,6 +330,10 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
       try {
         if (request.headers.get("Upgrade") === "websocket")
           return await this.openSocket(JSON.parse(request.headers.get("X-Table-Access")!), at);
+        if (new URL(request.url).pathname === "/recover") {
+          await this.recover(await request.json<Recovery>(), at);
+          return new Response(null, { status: 204 });
+        }
         return await this.lobby(await request.json<Command>(), at);
       } catch {
         return blocked(503);

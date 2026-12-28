@@ -42,6 +42,43 @@ before(async () => {
         SELECT 1 FROM player_stats WHERE player_id = OLD.player_id AND wins = 1 AND losses = 0 AND draws = 0
       );
     END;
+    CREATE TRIGGER interrupt_record BEFORE UPDATE ON player_stats
+    WHEN NEW.player_id IN (SELECT player_id FROM players WHERE nickname = '未集計')
+      AND NOT EXISTS (SELECT 1 FROM players WHERE nickname = '巡回再開')
+    BEGIN SELECT RAISE(ABORT, 'not recorded'); END;
+    CREATE TRIGGER orphan_reservation AFTER INSERT ON players WHEN NEW.nickname = '未到着'
+    BEGIN
+      INSERT INTO seat_reservations (player_id, reservation_id, room_id, seat, expires_at, token_hash, code)
+      VALUES (NEW.player_id, 'orphan', 'missing', 'A', 0, randomblob(32), 'orphan');
+    END;
+    CREATE TRIGGER interrupt_confirmation BEFORE UPDATE OF confirmed ON seat_reservations
+    WHEN OLD.player_id IN (SELECT player_id FROM players WHERE nickname = '確定待ち')
+      AND NOT EXISTS (SELECT 1 FROM players WHERE nickname = '確定再開')
+    BEGIN SELECT RAISE(ABORT, 'confirmation unavailable'); END;
+    CREATE TRIGGER check_confirmation BEFORE INSERT ON players WHEN NEW.nickname = '照合確認'
+    BEGIN
+      SELECT RAISE(ABORT, 'not confirmed') WHERE NOT EXISTS (
+        SELECT 1 FROM seat_reservations JOIN players USING(player_id)
+        WHERE nickname = '確定待ち' AND confirmed = 1
+      );
+    END;
+    CREATE TRIGGER interrupt_invalid BEFORE INSERT ON invalid_notices
+    WHEN NEW.player_id IN (SELECT player_id FROM players WHERE nickname = '無効保留')
+      AND NOT EXISTS (SELECT 1 FROM players WHERE nickname = '無効再開')
+    BEGIN SELECT RAISE(ABORT, 'invalid release unavailable'); END;
+    CREATE TRIGGER interrupt_finish BEFORE INSERT ON finished_notices
+    WHEN NEW.player_id IN (SELECT player_id FROM players WHERE nickname = '巡回待ち')
+      AND NOT EXISTS (SELECT 1 FROM players WHERE nickname = '巡回再開')
+    BEGIN SELECT RAISE(ABORT, 'release unavailable'); END;
+    CREATE TRIGGER interrupt_leave BEFORE DELETE ON seat_reservations
+    WHEN OLD.player_id IN (SELECT player_id FROM players WHERE nickname = '退出保留')
+      AND NOT EXISTS (SELECT 1 FROM players WHERE nickname = '退出再開')
+    BEGIN SELECT RAISE(ABORT, 'leave unavailable'); END;
+    CREATE TRIGGER stale_waiting_time AFTER INSERT ON players WHEN NEW.nickname = '期限経過'
+    BEGIN
+      UPDATE seat_reservations SET expires_at = 0
+      WHERE player_id IN (SELECT player_id FROM players WHERE nickname = '進行中');
+    END;
   `,
   );
   execFileSync("./.mise/tasks/db-local", { cwd: directory, stdio: "ignore" });
@@ -207,6 +244,78 @@ async function frames(a, b) {
   assert.equal(left.snapshot.decision?.receiptId, right.snapshot.decision?.receiptId);
   return { A: left.snapshot, B: right.snapshot };
 }
+
+async function scheduled() {
+  const response = await fetch(`${origin}/cdn-cgi/local/scheduled?format=json`, {
+    redirect: "error",
+  });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).outcome, "ok");
+}
+
+test("T11/T20/T22 再接続なしで未到着・確定待ち・戦績反映後の席を照合し進行中の席を保つ", async () => {
+  const orphan = await guest("未到着");
+  await orphan.call("create", {}, 409);
+  const waiting = await guest("確定待ち");
+  await waiting.call("create", {}, 503);
+  await guest("確定再開");
+  const playing = await start("進行中");
+  await guest("期限経過");
+  const unrecorded = await start("未集計");
+  const snapshot = unrecorded.initial.snapshot;
+  unrecorded.a.send({
+    type: "surrender",
+    matchId: snapshot.matchId,
+    handId: snapshot.handId,
+    version: snapshot.version,
+  });
+  await unrecorded.b.next("pending");
+  assert.equal((await unrecorded.visitor.statistics()).overall.scoredGames, 0);
+  const { host, visitor, a, b, initial } = await start("巡回待ち");
+  const { matchId, handId, version } = initial.snapshot;
+  a.send({ type: "surrender", matchId, handId, version });
+  const { result } = await a.next("pending");
+  assert.deepEqual((await b.next("pending")).result, result);
+  await visitor.call("create", {}, 409);
+  assert.equal((await visitor.statistics()).overall.wins, 1);
+  await guest("巡回再開");
+  await scheduled();
+  for (const socket of [a, b]) assert.deepEqual((await socket.next("ended")).result, result);
+  await unrecorded.b.next("ended");
+  assert.equal((await unrecorded.visitor.statistics()).overall.wins, 1);
+  assert.equal((await unrecorded.host.statistics()).overall.losses, 1);
+  assert.equal((await orphan.call("create")).room.seat, "A");
+  await guest("照合確認");
+  await waiting.call("create", {}, 409);
+  assert.equal((await playing.visitor.call("refresh")).room.roomId, playing.roomId);
+  const next = await host.call("create");
+  await scheduled();
+  assert.equal((await host.call("refresh")).room.roomId, next.room.roomId);
+  assert.equal((await host.statistics()).overall.losses, 1);
+  assert.equal((await visitor.statistics()).overall.wins, 1);
+  assert.deepEqual((await visitor.call("refresh")).finished.result, result);
+  playing.a.close();
+  playing.b.close();
+});
+
+test("T10/T20 退室の保存後に停止してもその予約だけを解放し、同じ卓への再入室を維持する", async () => {
+  const host = await guest("部屋主");
+  const visitor = await guest("退出保留");
+  const { room, invitation } = await host.call("create");
+  const roomId = room.roomId;
+  const request = { roomId, invite: { code: invitation.code } };
+  const joined = await visitor.call("join", request);
+  await visitor.call("leave", { roomId, revision: joined.room.revision }, 503);
+  await visitor.call("create", {}, 409);
+  await guest("退出再開");
+  await scheduled();
+  await scheduled();
+  const rejoined = await visitor.call("join", request);
+  assert.ok(rejoined.room.revision > joined.room.revision);
+  await scheduled();
+  assert.deepEqual((await visitor.call("refresh")).room, rejoined.room);
+  await host.call("leave", { roomId, revision: rejoined.room.revision });
+});
 
 for (const [mode, hands] of [
   ["deathmatch", 1],
@@ -477,8 +586,11 @@ test("T10 退出で準備を解除し、削除後に両者の席と招待を残�
 
 test("T23 両者の接続を閉じて10秒経過後に卓の無効を確認する", async () => {
   const { roomId, host, visitor, a, b } = await start();
+  const pending = await start("無効保留");
   a.close();
   b.close();
+  pending.a.close();
+  pending.b.close();
   await delay(11_000);
   const resumed = host.connect(roomId);
   const { result } = await resumed.next("ended");
@@ -490,5 +602,15 @@ test("T23 両者の接続を閉じて10秒経過後に卓の無効を確認す�
     assert.deepEqual(refreshed.invalid, result);
     assert.equal((await client.statistics()).overall.scoredGames, 0);
     assert.equal((await client.call("create")).room.seat, "A");
+  }
+  await pending.visitor.call("create", {}, 409);
+  await guest("無効再開");
+  // ほかの試験の待機席も含め、8席ずつの巡回で末尾と先頭を通る。
+  for (let i = 0; i < 4; i++) await scheduled();
+  for (const client of [pending.host, pending.visitor]) {
+    const { invalid, room } = await client.call("refresh");
+    assert.equal(room, null);
+    assert.equal(invalid.reason, "bothMissing");
+    assert.equal((await client.statistics()).overall.scoredGames, 0);
   }
 });
