@@ -6,7 +6,10 @@ type Player = {
   handCount: number;
   riichi: "single" | "double" | null;
   river: readonly { rank: Rank; claimed: boolean }[];
-  melds: readonly { kind: "chi" | "pon"; tiles: readonly Rank[] }[];
+  melds: readonly {
+    kind: "chi" | "pon" | "openKan" | "closedKan" | "addedKan";
+    tiles: readonly Rank[];
+  }[];
 };
 
 type Shape =
@@ -48,7 +51,8 @@ export type BoardView = CommonBoard &
         hand: Hand;
         phase:
           | { kind: "discard"; seat: Seat }
-          | { kind: "response"; discarder: Seat; rank: Rank; riichiPending: boolean };
+          | { kind: "response"; discarder: Seat; rank: Rank; riichiPending: boolean }
+          | { kind: "robKan"; declarer: Seat; rank: Rank; ponId: string };
       }
     | { status: "draw_pending"; hand: Hand }
     | {
@@ -69,7 +73,7 @@ export type BoardView = CommonBoard &
         outcome: {
           kind: "chombo";
           offender: Seat;
-          reason: "invalid_tsumo" | "invalid_ron" | "noten_riichi" | "invalid_call";
+          reason: "invalid_tsumo" | "invalid_ron" | "noten_riichi" | "invalid_call" | "invalid_kan";
           payment: number;
           delta: Delta;
         };

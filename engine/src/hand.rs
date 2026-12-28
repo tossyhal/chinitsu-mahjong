@@ -6,7 +6,7 @@ pub enum HandError {
     InvalidLength,
 }
 
-/// `concealed` counts only tiles still in hand; `fixed_melds` counts chi or pon.
+/// `concealed` counts only tiles still in hand; `fixed_melds` counts chi, pon and kan.
 /// Invalid counts and lengths are never winning shapes.
 pub fn is_complete(concealed: [u8; 9], fixed_melds: u8) -> bool {
     any_decomposition(concealed, fixed_melds, |_| true)
@@ -105,9 +105,12 @@ pub fn waits(
     {
         return Err(HandError::InvalidCounts);
     }
-    if concealed.iter().map(|&n| usize::from(n)).sum::<usize>() != 13 - usize::from(fixed_melds) * 3
-        || fixed_tiles.iter().map(|&n| usize::from(n)).sum::<usize>()
-            != usize::from(fixed_melds) * 3
+    // Each extra physical tile requires a different rank with all four copies fixed.
+    let base = usize::from(fixed_melds) * 3;
+    let possible_kans = fixed_tiles.iter().filter(|&&n| n == 4).count();
+    let fixed_len = fixed_tiles.iter().map(|&n| usize::from(n)).sum::<usize>();
+    if concealed.iter().map(|&n| usize::from(n)).sum::<usize>() != 13 - base
+        || !(base..=base + possible_kans).contains(&fixed_len)
     {
         return Err(HandError::InvalidLength);
     }

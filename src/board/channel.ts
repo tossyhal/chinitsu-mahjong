@@ -81,7 +81,12 @@ function player(value: unknown): boolean {
     list(
       value.melds,
       (item) =>
-        object(item) && (item.kind === "chi" || item.kind === "pon") && list(item.tiles, rank),
+        object(item) &&
+        Array.isArray(item.tiles) &&
+        (((item.kind === "chi" || item.kind === "pon") && item.tiles.length === 3) ||
+          ((item.kind === "openKan" || item.kind === "closedKan" || item.kind === "addedKan") &&
+            item.tiles.length === 4)) &&
+        list(item.tiles, rank),
     )
   );
 }
@@ -95,7 +100,7 @@ function scoring(value: unknown): boolean {
   } else if (shape.kind === "standard") {
     if (
       !rank(shape.pair) ||
-      !list(shape.melds, (meld) => list(meld, rank)) ||
+      !list(shape.melds, (meld) => Array.isArray(meld) && meld.length === 3 && list(meld, rank)) ||
       !(shape.winning === "pair" || integer(shape.winning))
     )
       return false;
@@ -132,7 +137,8 @@ function board(value: unknown): boolean {
         (phase.kind === "response" &&
           seat(phase.discarder) &&
           rank(phase.rank) &&
-          typeof phase.riichiPending === "boolean"))
+          typeof phase.riichiPending === "boolean") ||
+        (phase.kind === "robKan" && seat(phase.declarer) && rank(phase.rank) && id(phase.ponId)))
     );
   }
   if (value.status !== "win_settled" && value.status !== "chombo") return false;
@@ -154,7 +160,8 @@ function board(value: unknown): boolean {
     (outcome.reason === "invalid_tsumo" ||
       outcome.reason === "invalid_ron" ||
       outcome.reason === "noten_riichi" ||
-      outcome.reason === "invalid_call") &&
+      outcome.reason === "invalid_call" ||
+      outcome.reason === "invalid_kan") &&
     integer(outcome.payment)
   );
 }

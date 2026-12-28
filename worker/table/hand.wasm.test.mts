@@ -63,17 +63,22 @@ function table() {
     const { matchId, handId, version, decision, board } = view(seat);
     assert.equal(board.status, "ongoing");
     assert.ok(decision);
+    const available = [...board.hand.concealed, ...(board.hand.drawn ? [board.hand.drawn] : [])];
     const tileIds =
-      type === "discard" || type === "reach"
+      ranks.length === 0 && (type === "discard" || type === "reach")
         ? [board.hand.drawn!.id]
-        : ranks.map((rank) => board.hand.concealed.find((t) => t.rank === rank)!.id);
+        : ranks.map((rank) => {
+            const index = available.findIndex((t) => t.rank === rank);
+            assert.ok(index >= 0);
+            return available.splice(index, 1)[0].id;
+          });
     return {
       matchId,
       handId,
       version,
       receiptId: decision.receiptId,
       operationId: `op${version}`,
-      action: { type },
+      action: type === "addedKan" ? { type, ponId: "0" } : { type },
       tileIds,
     };
   }
@@ -193,6 +198,174 @@ test("T04 リーチの判定前にロンを裁定し、見送りと誤チーで�
           assert.equal(board.players.A.points, 100000 + change);
         }
       }
+});
+
+test("T01/T05/T19 四槓子の4回の嶺上取得は山の末尾から行い、4倍役満の飛びを一度だけ確定", async () => {
+  const t = table();
+  await t.start("2222333344446", "1111555577778", "6899998866");
+  for (const [i, rank] of [2, 3, 4, 6].entries()) {
+    const request = t.input("A", "closedKan", Array(4).fill(rank));
+    const sender = { seat: "A", generation: 1 } as const;
+    assert.equal(await t.flow.receive(t.current(), 100, sender, request), "accepted");
+    const before = t.writes.length;
+    assert.equal(await t.flow.receive(t.current(), 101, sender, request), "duplicate");
+    assert.equal(t.writes.length, before);
+    const mine = t.view("A").board;
+    const other = t.view("B").board;
+    assert.equal(mine.status, "ongoing");
+    assert.equal(mine.hand.drawn?.rank, i < 2 ? 6 : 8);
+    assert.equal(mine.wallRemaining, 8 - i);
+    assert.deepEqual(other.players.A.melds[i], { kind: "closedKan", tiles: Array(4).fill(rank) });
+    assert.equal(
+      mine.players.A.handCount + 4 * (i + 1) + mine.players.B.handCount + mine.wallRemaining,
+      36,
+    );
+  }
+  await t.send("A", "tsumo");
+  const board = t.view("B").board;
+  assert.equal(board.status, "win_settled");
+  assert.equal(board.outcome.scoring.kind, "yakuman");
+  assert.equal(board.outcome.scoring.multiplier, 4);
+  assert.deepEqual(board.outcome.delta, { A: 192000, B: -192000 });
+  assert.equal(t.current().clock.result?.kind, "settled");
+  assert.ok(!("replay" in t.current()));
+});
+
+test("T05 リーチ後の暗槓は手牌を問わず同じ手順で確定後にだけ全分解を裁定", async () => {
+  for (const [first, second, valid] of [
+    ["1113444566789", "2222333455566", true],
+    ["1112223335556", "2344445666777", false],
+  ] as const) {
+    const t = table();
+    await t.start(first, second, "981");
+    await t.send("A", "reach");
+    await t.send("B", "draw");
+    await t.send("B", "discard");
+    await t.send("A", "draw");
+    assert.equal(t.view("A").decision?.phase, "discard");
+    assert.equal(t.view("B").board.players.A.riichi, "double");
+    await t.send("A", "closedKan", [1, 1, 1, 1]);
+    const board = t.view("A").board;
+    if (valid) {
+      assert.equal(board.status, "ongoing");
+      assert.equal(board.players.A.melds[0].kind, "closedKan");
+      assert.equal(board.wallRemaining, 6);
+    } else {
+      assert.equal(board.status, "chombo");
+      assert.equal(board.outcome.reason, "invalid_kan");
+      assert.equal(board.deposits, 0);
+      assert.equal(board.players.A.points, 52000);
+    }
+  }
+});
+
+test("T04 リーチ宣言牌への誤大明槓はリーチの聴牌判定より後、いずれも山を減らさない", async () => {
+  for (const first of [A, B]) {
+    const t = table();
+    await t.start(first, C, "5");
+    await t.send("A", "reach");
+    await t.send("B", "openKan", [2, 3, 4]);
+    const board = t.view("B").board;
+    assert.equal(board.status, "chombo");
+    assert.equal(board.outcome.reason, first === A ? "invalid_kan" : "noten_riichi");
+    assert.equal(board.outcome.offender, first === A ? "B" : "A");
+    assert.equal(board.wallRemaining, 9);
+    assert.equal(board.deposits, 0);
+  }
+});
+
+test("T05 大明槓の3枚指定は正誤とも受理し、誤槓では山を減らさない", async () => {
+  for (const third of [5, 8]) {
+    const t = table();
+    await t.start(C, "1114555888999", "523");
+    await t.send("A", "discard");
+    await t.send("B", "openKan", [5, 5, third]);
+    const board = t.view("A").board;
+    if (third === 5) {
+      assert.equal(board.status, "ongoing");
+      assert.deepEqual(board.players.B.melds, [{ kind: "openKan", tiles: [5, 5, 5, 5] }]);
+      assert.equal(board.wallRemaining, 8);
+      assert.equal(t.view("B").decision?.phase, "discard");
+    } else {
+      assert.equal(board.status, "chombo");
+      assert.equal(board.outcome.reason, "invalid_kan");
+      assert.equal(board.wallRemaining, 9);
+    }
+  }
+});
+
+test("T05/T18 加槓の牌違いは即チョンボ、5の見送り後に別の待ち8でロンしてもフリテン", async () => {
+  for (const rank of [5, 8]) {
+    const t = table();
+    await t.start("1122334466778", "1144555667889", "523");
+    await t.send("A", "discard");
+    await t.send("B", "pon", [5, 5]);
+    await t.send("B", "discard", [9]);
+    await t.send("A", "draw");
+    await t.send("A", "discard");
+    await t.send("B", "draw");
+    await t.send("B", "addedKan", [rank]);
+    if (rank === 5) {
+      await t.send("A", "pass");
+      await t.send("B", "discard", [8]);
+      await t.send("A", "ron");
+    }
+    const board = t.view("B").board;
+    assert.equal(board.status, "chombo");
+    assert.equal(board.outcome.reason, rank === 5 ? "invalid_ron" : "invalid_kan");
+    assert.equal(board.outcome.offender, rank === 5 ? "A" : "B");
+    assert.equal(board.players.B.melds[0].kind, rank === 5 ? "addedKan" : "pon");
+    assert.equal(board.wallRemaining, rank === 5 ? 6 : 7);
+  }
+});
+
+test("T01/T05/T12/T19 加槓保留で再接続し、ロンは自河フリテン、見送り・時間切れでだけ嶺上を取得", async () => {
+  for (const reply of ["ron", "pass", "timeout"] as const) {
+    const t = table();
+    await t.start(C, "1114555888999", "523");
+    await t.send("A", "discard");
+    await t.send("B", "pon", [5, 5]);
+    await t.send("B", "discard", [9]);
+    await t.send("A", "draw");
+    await t.send("A", "discard");
+    await t.send("B", "draw");
+    const kan = t.input("B", "addedKan", [5]);
+    await t.send("B", "addedKan", [5]);
+    const pending = t.view("A");
+    assert.equal(pending.board.status, "ongoing");
+    assert.equal(pending.board.players.B.melds[0].kind, "pon");
+    assert.equal(pending.board.wallRemaining, 7);
+    assert.deepEqual(pending.board.phase, { kind: "robKan", declarer: "B", rank: 5, ponId: "0" });
+    assert.ok(!JSON.stringify(pending).includes(kan.tileIds[0]));
+    assert.equal(pending.decision?.phase, "robKan");
+    assert.equal(await t.presence(200, "A", "reconnect"), "accepted");
+    assert.deepEqual(t.view("A"), pending);
+    if (reply === "timeout") {
+      t.setTime(65100);
+      assert.equal(await t.flow.alarm(t.current(), 65100), "timeout");
+    } else {
+      assert.equal(
+        await t.flow.receive(t.current(), 200, { seat: "A", generation: 2 }, t.input("A", reply)),
+        "accepted",
+      );
+    }
+    const board = t.view("A").board;
+    if (reply === "ron") {
+      // 二人制なのでポンの元の5は必ず応答者の河にある。鳴かれた牌もフリテンに含む。
+      assert.equal(board.status, "chombo");
+      assert.equal(board.outcome.reason, "invalid_ron");
+      assert.equal(board.outcome.offender, "A");
+      assert.equal(board.players.B.melds[0].kind, "pon");
+      assert.equal(board.wallRemaining, 7);
+    } else {
+      assert.equal(board.status, "ongoing");
+      assert.equal(board.players.B.melds[0].kind, "addedKan");
+      assert.equal(board.wallRemaining, 6);
+      assert.equal(t.view("B").decision?.seat, "B");
+      assert.equal(t.view("B").decision?.phase, "discard");
+      assert.equal(t.view("B").decision?.openedAt, reply === "timeout" ? 65100 : 200);
+    }
+  }
 });
 
 test("T12/T17 別席、旧世代、偽の点数と他席の牌は裁定せず、同じ受付で本人が確定できる", async () => {
@@ -590,6 +763,55 @@ test("T12 保存時の局面版や進行状態と再生結果が違えば復帰�
   assert.throws(() => t.flow.view(stored, "B"));
   stored.version = 1;
   assert.throws(() => t.flow.view(stored, "B"));
+});
+
+test("T18 3副露後に残る2345から5をチーし、2と5の両方が禁止なら即チョンボ", async () => {
+  const t = table();
+  await t.start("1222333444556", "1123456677889", "1675788999");
+  for (const [pon, discard] of [
+    [1, 8],
+    [6, 8],
+    [7, 9],
+  ]) {
+    await t.send("A", "discard");
+    await t.send("B", "pon", [pon, pon]);
+    await t.send("B", "discard", [discard]);
+    await t.send("A", "draw");
+  }
+  await t.send("A", "discard");
+  const before = t.view("B").board;
+  assert.equal(before.status, "ongoing");
+  assert.equal(before.players.B.melds.length, 3);
+  assert.deepEqual(
+    before.hand.concealed.map((tile) => tile.rank),
+    [2, 3, 4, 5],
+  );
+  await t.send("B", "chi", [3, 4]);
+  const after = t.view("A").board;
+  assert.equal(after.status, "chombo");
+  assert.equal(after.outcome.reason, "invalid_call");
+  assert.equal(after.outcome.offender, "B");
+  assert.equal(after.players.B.points, 68000);
+});
+
+test("T18 禁止打牌は無罰で時計を維持し、選び直した打牌で同巡内フリテンを解消", async () => {
+  const t = table();
+  await t.start("1122233445556", "1123446677889", "5367788999");
+  await t.send("A", "discard");
+  await t.send("B", "chi", [3, 4]);
+  const state = t.current();
+  const invalid = t.input("B", "discard", [2]);
+  assert.equal(await t.flow.receive(state, 250, { seat: "B", generation: 1 }, invalid), "rejected");
+  assert.deepEqual(t.current(), state);
+  t.setTime(300);
+  await t.send("B", "discard", [9]);
+  await t.send("A", "draw");
+  await t.send("A", "discard");
+  await t.send("B", "ron");
+  const result = t.view("B").board;
+  assert.equal(result.status, "win_settled");
+  assert.equal(result.outcome.rank, 3);
+  assert.equal(result.outcome.delta.B, 8000);
 });
 
 test("T18 鳴き後の時間切れは食い替えを避け、保存後の復元と遅延アラームでは再抽選しない", async () => {

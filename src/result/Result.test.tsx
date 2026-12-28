@@ -66,6 +66,69 @@ it("敗者がない降参結果を引き分けや相手の降参と決めつけ�
   expect(html).not.toContain("引き分け");
 });
 
+it("T19 四槓子で飛び終了した最終局は雀頭だけでなく、暗槓4組の実牌も表示する", () => {
+  const melds = ([2, 3, 4, 6] as const).map((rank) => ({
+    kind: "closedKan" as const,
+    tiles: [rank, rank, rank, rank],
+  }));
+  const points = { A: 292000, B: -92000 };
+  const html = render({
+    ...finished,
+    result: {
+      ...finished.result,
+      kind: "settled",
+      points,
+      wins: { A: 1, B: 0 },
+      chombos: { A: 0, B: 0 },
+    },
+    settlement: {
+      matchId: "match",
+      handId: "hand",
+      version: 5,
+      decision: null,
+      lastOperationId: null,
+      reserveMs: { A: 40000, B: 40000 },
+      board: {
+        seat: "B",
+        dealer: "A",
+        honba: 0,
+        deposits: 0,
+        wallRemaining: 5,
+        players: {
+          A: { points: points.A, handCount: 2, riichi: null, river: [], melds },
+          B: { points: points.B, handCount: 13, riichi: null, river: [], melds: [] },
+        },
+        status: "win_settled",
+        hands: { A: [8, 8], B: [1, 1, 1, 1, 5, 5, 5, 5, 7, 7, 7, 7, 8] },
+        outcome: {
+          kind: "win",
+          winner: "A",
+          method: "tsumo",
+          rank: 8,
+          delta: { A: 192000, B: -192000 },
+          scoring: {
+            kind: "yakuman",
+            yakuman: ["suukantsu", "all_green", "four_concealed_triplets_single_wait"],
+            multiplier: 4,
+            payment: 192000,
+            depositPoints: 0,
+            shape: {
+              kind: "standard",
+              pair: 8,
+              melds: melds.map(({ tiles }) => tiles.slice(0, 3)),
+              winning: "pair",
+            },
+          },
+        },
+      },
+    },
+  });
+  expect(html).toContain("四槓子・緑一色・四暗刻単騎 / 役満4倍");
+  const kans = html.match(/role="group" aria-label="暗槓">[\s\S]*?<\/div>/g) ?? [];
+  expect(kans).toHaveLength(4);
+  for (const kan of kans) expect(kan.match(/role="img"/g)).toHaveLength(4);
+});
+
 it("切断理由と各席の勝敗を表示する", () => {
   const html = render({
     ...finished,

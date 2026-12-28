@@ -7,7 +7,7 @@ impl.Bind(ref.component("client")) {
 }
 
 impl.Bind(ref.invariant("no_hints")) {
-    verified_by = [impl.file("src/board/channel.test.tsx", "異なる本人の牌で確定前に通信せず、確定と復帰時の送信内容・回数を比較する。")]
+    verified_by = [impl.file("src/board/channel.test.tsx", "3種の槓を含め、異なる本人の牌で確定前に通信せず、確定と復帰時の送信内容・回数を比較する。")]
 }
 
 impl.Bind(ref.requirement("t12")) {

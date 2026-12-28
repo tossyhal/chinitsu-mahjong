@@ -150,7 +150,7 @@ test("摸牌後の公開条件から席・受付権限・本人の実牌IDを構
   );
   assert.equal(decision.phase, "discard");
   assert.equal(decision.seat, "A");
-  assert.deepEqual(types(decision), ["discard", "reach", "tsumo"]);
+  assert.deepEqual(types(decision), ["closedKan", "discard", "reach", "tsumo"]);
   assert.deepEqual(discardIds(decision), expected);
   assert.deepEqual(decision.ownedTileIds, expected);
   assert.deepEqual(state, original);
@@ -220,7 +220,7 @@ test("T03 正しいロンと誤ロンを受理前に区別せず、見送りも�
   for (const decision of decisions) {
     assert.equal(decision.phase, "response");
     assert.equal(decision.seat, "B");
-    assert.deepEqual(types(decision), ["chi", "draw", "pon", "ron"]);
+    assert.deepEqual(types(decision), ["chi", "draw", "openKan", "pon", "ron"]);
     assert.deepEqual(toReplayAction(accepted(decision, { type: "ron" }), tileIds), {
       seat: 1,
       kind: "ron",
@@ -250,7 +250,7 @@ test("T04 宣言者・応答者の正誤にかかわらず同じリーチ・ロ�
         ],
         phase: { kind: "response", discarder: 0, tile: order[26], riichi_pending: true },
       });
-      assert.deepEqual(types(response), ["chi", "draw", "pon", "ron"]);
+      assert.deepEqual(types(response), ["chi", "draw", "openKan", "pon", "ron"]);
       assert.deepEqual(toReplayAction(accepted(response, { type: "ron" }), tileIds), {
         seat: 1,
         kind: "ron",
@@ -341,7 +341,7 @@ test("リーチ、最終打牌、副露、持ち点、リーチ後の制限は�
     players: [{ ...state.players[0], riichi: "single" }, state.players[1]],
   };
   const decision = requireDecision(riichi);
-  assert.deepEqual(types(decision), ["discard", "tsumo"]);
+  assert.deepEqual(types(decision), ["closedKan", "discard", "tsumo"]);
   assert.deepEqual(discardIds(decision), [tileIds[draw]]);
   assert.equal(accept(decision, { type: "discard" }, [tileIds[order[0]]]).kind, "rejected");
   assert.deepEqual(
@@ -353,18 +353,20 @@ test("リーチ、最終打牌、副露、持ち点、リーチ後の制限は�
     },
   );
 
-  for (const modified of [
-    { ...state, points: [999, 199_001] as [number, number] },
-    { ...state, wall_remaining: 0 },
-    {
-      ...state,
-      players: [
-        { ...state.players[0], melds: [{ kind: "pon" as const, tiles: [1, 2, 3] }] },
-        state.players[1],
-      ] as Ongoing["players"],
-    },
-  ])
-    assert.deepEqual(types(requireDecision(modified)), ["discard", "tsumo"]);
+  assert.deepEqual(types(requireDecision({ ...state, points: [999, 199_001] })), [
+    "closedKan",
+    "discard",
+    "tsumo",
+  ]);
+  assert.deepEqual(types(requireDecision({ ...state, wall_remaining: 0 })), ["discard", "tsumo"]);
+  const pon = requireDecision({
+    ...state,
+    players: [
+      { ...state.players[0], melds: [{ kind: "pon", tiles: [1, 2, 3] }] },
+      state.players[1],
+    ],
+  });
+  assert.deepEqual(types(pon), ["addedKan", "closedKan", "discard", "tsumo"]);
   assert.ok(types(requireDecision({ ...state, points: [1_000, 199_000] })).includes("reach"));
   assert.deepEqual(
     toReplayAction(accepted(requireDecision(state), { type: "reach" }, [tileIds[draw]]), tileIds),
@@ -410,7 +412,7 @@ test("T18 食い替えに当たる牌は受付外、他の手牌は受付可能"
   }
 });
 
-test("T12 不正な席・他人の牌・重複牌・未実装の槓は裁定に渡さない", () => {
+test("T05/T12 槓も不正な席・他人の牌・重複牌・未公開のポンを裁定に渡さない", () => {
   const { state, order } = fixture("1112345678999", "1223344667778", "5");
   const response: Ongoing = {
     ...state,
@@ -422,22 +424,88 @@ test("T12 不正な席・他人の牌・重複牌・未実装の槓は裁定に�
   assert.equal(accept(decision, { type: "chi" }, [own, tileIds[order[0]]]).kind, "rejected");
   assert.equal(accept(decision, { type: "chi" }, [own, own]).kind, "rejected");
   assert.equal(
-    accept(decision, { type: "openKan" }, [own, tileIds[order[14]], tileIds[order[15]]]).kind,
+    accept(decision, { type: "openKan" }, [own, tileIds[order[14]], tileIds[order[0]]]).kind,
     "rejected",
   );
   const discard = requireDecision(state);
   assert.equal(
-    accept(
-      discard,
-      { type: "closedKan" },
-      state.players[0].concealed.slice(0, 4).map((id) => tileIds[id]),
-    ).kind,
+    accept(discard, { type: "closedKan" }, [
+      tileIds[order[0]],
+      tileIds[order[1]],
+      tileIds[order[2]],
+      tileIds[order[0]],
+    ]).kind,
     "rejected",
   );
   assert.equal(
     accept(discard, { type: "addedKan", ponId: "pon" }, [tileIds[order[0]]]).kind,
     "rejected",
   );
+});
+
+test("T05/T19 公開ポンの位置、山と成立槓の総数だけで受付を決め、正誤判定は保留する", () => {
+  const { state, order } = fixture("1112345678999", "1223344667778", "5");
+  const [first, second] = state.players;
+  first.melds = [{ kind: "closed_kan", tiles: [0, 1, 2, 3] }];
+  second.melds = [];
+  assert.deepEqual(types(requireDecision(state)), ["closedKan", "discard", "reach", "tsumo"]);
+  first.melds.push({ kind: "pon", tiles: [8, 9, 10] });
+  const decision = requireDecision(state);
+  assert.deepEqual(types(decision), ["addedKan", "closedKan", "discard", "tsumo"]);
+  const selected = [tileIds[order[26]]];
+  for (const ponId of ["0", "01", "2", "-1"])
+    assert.equal(accept(decision, { type: "addedKan", ponId }, selected).kind, "rejected");
+  const receipt = accepted(decision, { type: "addedKan", ponId: "1" }, selected);
+  assert.deepEqual(toReplayAction(receipt, tileIds), {
+    seat: 0,
+    kind: "added_kan",
+    tile: order[26],
+    pon: 1,
+  });
+  const response: Ongoing = {
+    ...state,
+    phase: { kind: "rob_kan", declarer: 0, tile: order[26], pon: 1 },
+  };
+  const rob = requireDecision(response);
+  assert.equal(rob.seat, "B");
+  assert.equal(rob.phase, "robKan");
+  assert.deepEqual(types(rob), ["pass", "ron"]);
+  assert.deepEqual(
+    timeoutAction(response, tileIds, expired(rob), () => assert.fail()),
+    { seat: 1, kind: "pass" },
+  );
+  second.melds.push(
+    { kind: "open_kan", tiles: [12, 13, 14, 15] },
+    { kind: "added_kan", tiles: [16, 17, 18, 19] },
+    { kind: "closed_kan", tiles: [20, 21, 22, 23] },
+  );
+  assert.deepEqual(types(requireDecision(state)), ["discard", "tsumo"]);
+  const fifth = requireDecision({
+    ...state,
+    phase: { kind: "response", discarder: 0, tile: order[26], riichi_pending: false },
+  });
+  assert.deepEqual(types(fifth), ["chi", "draw", "pon", "ron"]);
+});
+
+test("公開4面子では加槓以外の新たな鳴きを受け付けない", () => {
+  const { state } = fixture("1112345678999", "1223344667778", "5");
+  state.players[0].melds = [
+    { kind: "chi", tiles: [0, 4, 8] },
+    { kind: "pon", tiles: [12, 13, 14] },
+    { kind: "pon", tiles: [20, 21, 22] },
+    { kind: "pon", tiles: [28, 29, 30] },
+  ];
+  const decision = requireDecision(state);
+  assert.deepEqual(types(decision), ["addedKan", "addedKan", "addedKan", "discard", "tsumo"]);
+  assert.deepEqual(
+    decision.allowedActions.filter((action) => action.type === "addedKan"),
+    ["1", "2", "3"].map((ponId) => ({ type: "addedKan", ponId })),
+  );
+  const response = requireDecision({
+    ...state,
+    phase: { kind: "response", discarder: 1, tile: 15, riichi_pending: false },
+  });
+  assert.deepEqual(types(response), ["draw", "ron"]);
 });
 
 test("変換不能な受理済み操作・ID対応表では例外で処理を中止する", () => {

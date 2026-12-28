@@ -1,6 +1,6 @@
 use std::cmp::Reverse;
 
-use super::{MeldKind, Player, RiichiKind, Round, Seat, WinMethod};
+use super::{DrawSource, MeldKind, Phase, Player, RiichiKind, Round, Seat, WinMethod};
 use crate::hand::{Decomposition, any_decomposition};
 
 /// Declaration order within each list is the tie-break order in §5.1.
@@ -12,12 +12,15 @@ pub enum Yaku {
     Pinfu,
     Iipeikou,
     Tanyao,
+    Rinshan,
+    Chankan,
     Haitei,
     Houtei,
     DoubleRiichi,
     Chiitoitsu,
     Toitoi,
     Sanankou,
+    Sankantsu,
     Ittsu,
     Ryanpeikou,
     Junchan,
@@ -33,9 +36,15 @@ impl Yaku {
             | Self::Pinfu
             | Self::Iipeikou
             | Self::Tanyao
+            | Self::Rinshan
+            | Self::Chankan
             | Self::Haitei
             | Self::Houtei => 1,
-            Self::DoubleRiichi | Self::Chiitoitsu | Self::Toitoi | Self::Sanankou => 2,
+            Self::DoubleRiichi
+            | Self::Chiitoitsu
+            | Self::Toitoi
+            | Self::Sanankou
+            | Self::Sankantsu => 2,
             Self::Ittsu => 1 + u8::from(closed),
             Self::Ryanpeikou => 3,
             Self::Junchan => 2 + u8::from(closed),
@@ -49,6 +58,7 @@ pub enum Yakuman {
     HeavenlyHand,
     EarthlyHand,
     FourConcealedTriplets,
+    Suukantsu,
     AllGreen,
     NineGates,
     FourConcealedTripletsSingleWait,
@@ -165,7 +175,7 @@ impl Round {
                         *slot = (meld, false);
                     }
                     for (slot, fixed) in groups[melds.len()..].iter_mut().zip(&player.melds) {
-                        let mut ranks = fixed.tiles.map(|t| t.rank());
+                        let mut ranks = std::array::from_fn(|i| fixed.tiles[i].rank());
                         ranks.sort_unstable();
                         *slot = (ranks, true);
                     }
@@ -202,7 +212,7 @@ impl Round {
     ) -> Scoring {
         let player = self.player(winner);
         let dealer = winner == self.dealer;
-        let closed = player.melds.is_empty();
+        let closed = player.closed();
         let tsumo = method == WinMethod::Tsumo;
         let deposits = i32::from(self.deposits) * 1_000;
         let honba = i32::from(self.honba) * 1_000;
@@ -219,7 +229,7 @@ impl Round {
         const GATES: [u8; 9] = [3, 1, 1, 1, 1, 1, 1, 1, 3];
         let mut complete = before;
         complete[usize::from(rank - 1)] += 1;
-        if closed && complete.iter().zip(GATES).all(|(&n, min)| n >= min) {
+        if player.melds.is_empty() && complete.iter().zip(GATES).all(|(&n, min)| n >= min) {
             yakuman.push(if before == GATES {
                 Yakuman::PureNineGates
             } else {
@@ -227,7 +237,7 @@ impl Round {
             });
         }
         for meld in &player.melds {
-            for tile in meld.tiles {
+            for tile in &meld.tiles {
                 complete[usize::from(tile.rank() - 1)] += 1;
             }
         }
@@ -259,7 +269,11 @@ impl Round {
         if closed && tsumo {
             yaku.push(Yaku::MenzenTsumo);
         }
-        if self.wall.is_empty() {
+        if tsumo && matches!(player.drawn, Some((_, DrawSource::Rinshan))) {
+            yaku.push(Yaku::Rinshan);
+        } else if matches!(self.phase, Phase::RobKan { .. }) {
+            yaku.push(Yaku::Chankan);
+        } else if self.wall.is_empty() {
             yaku.push(if tsumo { Yaku::Haitei } else { Yaku::Houtei });
         }
         if complete[0] == 0 && complete[8] == 0 {
@@ -305,17 +319,27 @@ impl WinningShape {
             return;
         };
         let triplets = melds.iter().filter(|m| m[0] == m[2]).count();
-        let pon = player
+        match player.kan_count() {
+            4 => yakuman.push(Yakuman::Suukantsu),
+            3 => yaku.push(Yaku::Sankantsu),
+            _ => {}
+        }
+        let open_triplets = player
             .melds
             .iter()
-            .filter(|m| m.kind == MeldKind::Pon)
+            .filter(|m| {
+                matches!(
+                    m.kind,
+                    MeldKind::Pon | MeldKind::OpenKan | MeldKind::AddedKan
+                )
+            })
             .count();
         let completed = match winning {
             WinningGroup::Pair => None,
             WinningGroup::Meld(i) => Some(melds[usize::from(i)]),
         };
         let ron_triplet = method == WinMethod::Ron && completed.is_some_and(|m| m[0] == m[2]);
-        match triplets - pon - usize::from(ron_triplet) {
+        match triplets - open_triplets - usize::from(ron_triplet) {
             4 => yakuman.push(if winning == WinningGroup::Pair {
                 Yakuman::FourConcealedTripletsSingleWait
             } else {
@@ -333,7 +357,7 @@ impl WinningShape {
         if triplets < 4 && matches!(pair, 1 | 9) && melds.iter().all(|m| m[0] == 1 || m[2] == 9) {
             yaku.push(Yaku::Junchan);
         }
-        if player.melds.is_empty() {
+        if player.closed() {
             if triplets == 0
                 && completed.is_some_and(|[low, _, high]| {
                     (rank == low && high < 9) || (rank == high && low > 1)

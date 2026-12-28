@@ -39,11 +39,14 @@ function checkInventory(state: RoundState) {
     for (const id of player.concealed) count(id);
     if (player.drawn !== null) count(player.drawn);
     for (const meld of player.melds) {
-      check(Array.isArray(meld.tiles) && meld.tiles.length === 3);
+      const isKan =
+        meld.kind === "open_kan" || meld.kind === "closed_kan" || meld.kind === "added_kan";
+      check(Array.isArray(meld.tiles) && meld.tiles.length === (isKan ? 4 : 3));
+      if (isKan) check(meld.tiles.every((tile) => rank(tile) === rank(meld.tiles[0])));
       for (const id of meld.tiles) count(id);
     }
     // 鳴かれた牌は相手の面子の先頭に移り、河には履歴だけが残る。
-    const calls = state.players[1 - index].melds;
+    const calls = state.players[1 - index].melds.filter((meld) => meld.kind !== "closed_kan");
     let claimed = 0;
     for (const discard of player.river) {
       if (discard.claimed) check(calls[claimed++]?.tiles[0] === discard.tile);
@@ -53,6 +56,14 @@ function checkInventory(state: RoundState) {
   }
   check(used.size + integer(state.wall_remaining, 0, 10) === 36);
 }
+
+const publicMeld = {
+  chi: "chi",
+  pon: "pon",
+  open_kan: "openKan",
+  closed_kan: "closedKan",
+  added_kan: "addedKan",
+} as const;
 
 function publicPlayer(player: Player, points: number) {
   const { riichi } = player;
@@ -66,8 +77,8 @@ function publicPlayer(player: Player, points: number) {
       return { rank: rank(tile), claimed };
     }),
     melds: player.melds.map(({ kind, tiles }) => {
-      check(kind === "chi" || kind === "pon");
-      return { kind, tiles: tiles.map(rank).sort() };
+      check(Object.hasOwn(publicMeld, kind));
+      return { kind: publicMeld[kind], tiles: tiles.map(rank).sort() };
     }),
   };
 }
@@ -82,6 +93,14 @@ function privateHand(player: Player, tileIds: readonly string[]) {
 
 function publicPhase({ phase, players }: Extract<RoundState, { status: "ongoing" }>) {
   if (phase.kind === "discard") return { kind: phase.kind, seat: seatOf(phase.seat) };
+  if (phase.kind === "rob_kan") {
+    const declarer = seatOf(phase.declarer);
+    const player = players[phase.declarer];
+    const pon = player.melds[integer(phase.pon, 0, 3)];
+    check(pon?.kind === "pon" && rank(pon.tiles[0]) === rank(phase.tile));
+    check(player.drawn === phase.tile || player.concealed.includes(phase.tile));
+    return { kind: "robKan" as const, declarer, rank: rank(phase.tile), ponId: String(phase.pon) };
+  }
   check(phase.kind === "response" && typeof phase.riichi_pending === "boolean");
   const discarder = seatOf(phase.discarder);
   const last = players[phase.discarder].river.at(-1);
@@ -131,12 +150,15 @@ const yaku = [
   "pinfu",
   "iipeikou",
   "tanyao",
+  "rinshan",
+  "chankan",
   "haitei",
   "houtei",
   "double_riichi",
   "chiitoitsu",
   "toitoi",
   "sanankou",
+  "sankantsu",
   "ittsu",
   "ryanpeikou",
   "junchan",
@@ -146,6 +168,7 @@ const yakuman = [
   "heavenly_hand",
   "earthly_hand",
   "four_concealed_triplets",
+  "suukantsu",
   "all_green",
   "nine_gates",
   "four_concealed_triplets_single_wait",
@@ -190,7 +213,9 @@ function settlement(state: Extract<RoundState, { status: "win_settled" | "chombo
     const { kind, offender, reason, payment } = state.phase.outcome;
     check(
       kind === "chombo" &&
-        ["invalid_tsumo", "invalid_ron", "noten_riichi", "invalid_call"].includes(reason),
+        ["invalid_tsumo", "invalid_ron", "noten_riichi", "invalid_call", "invalid_kan"].includes(
+          reason,
+        ),
     );
     const seat = seatOf(offender);
     integer(payment, 1);

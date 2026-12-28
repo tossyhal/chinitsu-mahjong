@@ -16,7 +16,10 @@ must use separate opaque identifiers and construct an allowlisted view.
 3. `Round::apply(seat, action)` returns a new state. The original is unchanged,
    including on error. `Phase` identifies the next decision. `Discard` and
    `Riichi` carry a physical `Tile`; `Chi` and `Pon` carry two distinct owned
-   tiles. `Pass` responds to a discard and draws if the wall is nonempty.
+   tiles. `OpenKan` takes three tiles in response to a discard. `ClosedKan`
+   takes four after a draw. `AddedKan` takes one and a zero-based index into
+   the player's entire `melds` list. `Pass` on a discard draws from the front
+   of a nonempty wall. A completed kan draws from the back automatically.
 4. Inspect `Outcome` only after it is produced. Every `Win` settles immediately.
    `Scoring::Normal` gives the yaku and total han (including counted yakuman);
    `Scoring::Settled` gives actual yakuman and their combined multiplier. Both
@@ -26,9 +29,19 @@ must use separate opaque identifiers and construct an allowlisted view.
 
 `WinningShape` records the highest-paying interpretation, with ties resolved
 by §5.1. Ranks are 1–9. Standard hands list the pair and four sorted melds,
-including calls. The winning group is the pair or a zero-based meld index.
+including calls. A kan appears as a triplet in this shape but has four
+physical IDs in `Meld::tiles`. A claimed discard is always the first ID. The winning
+group is the pair or a zero-based meld index.
 For seven pairs, `winning_pair` indexes the sorted ranks. The shape does not
 own physical tiles: a ron tile remains in the discarder’s river.
+
+`Phase::RobKan` leaves the pon, the selected tile, ippatsu and the wall
+unchanged. Only the opponent may respond. `Pass` completes the kan; `Ron`
+uses the same furiten check as a discard. Under §4.2 the opponent necessarily
+discarded the tile claimed for the pon, and claimed discards count toward
+furiten. Therefore a successful chankan is unreachable in this two-player
+ruleset. A confirmed ron here is `InvalidRon`, not `InvalidKan`, and does
+not draw a replacement tile. Always offer the response, regardless of waits.
 
 `round::finalize(points, deposits)` computes final match balances and identifies
 the seat below zero in the input, if any. It awards carried deposits to the
@@ -50,16 +63,17 @@ furiten, the wall, detailed engine errors or declaration validity to clients.
 
 ## Scope and limitations
 
-- Normal and seven-pairs winning shapes and waits, closed or with chi/pon;
-  physical tile and point conservation; draw/discard; riichi response order;
-  ron/tsumo declarations; discard, temporary and riichi furiten; chi/pon,
-  including kuikae; basic chombo and deposit refund.
-- Scoring covers the §5.1 yaku reachable without kan. It considers every
-  decomposition and winning-tile assignment, including seven pairs, and
-  tracks ippatsu through the next draw unless a call interrupts it.
-- Kan, rinshan, chankan, post-riichi kan, exhaustive-draw declarations and
-  settlement, next-round/match progression, clocks, networking, random
-  shuffling and persistent serialization are not implemented in this crate.
+- Normal and seven-pairs shapes, waits, physical tile and point conservation,
+  riichi response order, ron/tsumo, furiten, chi/pon with kuikae, all three
+  kan declarations, chombo and deposit refunds. After riichi, the drawn tile
+  must complete a triplet fixed in every decomposition of every wait; the
+  fourth copy must not itself be a wait.
+- Scoring considers every decomposition and winning-tile assignment. Closed
+  kans preserve menzen. All completed kans interrupt ippatsu. A last-tile
+  rinshan excludes haitei but the subsequent discard can score houtei.
+- This round API does not handle exhaustive-draw declarations or settlement,
+  next-round/match progression, clocks, networking, random shuffling or
+  persistent serialization.
 - The [server-only Wasm adapter](../engine-wasm/README.md) runs the same
   engine. Use `mise run test-wasm` to compare native and Wasm replay.
 - The crate does not decide which actions to display. The table and client must

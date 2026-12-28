@@ -5,6 +5,7 @@ import {
   discardAllowed,
   initialInteraction,
   permissions,
+  selectionCount,
   transition,
   type Event,
 } from "./interaction";
@@ -27,12 +28,15 @@ const yakuNames: Record<string, string> = {
   pinfu: "平和",
   iipeikou: "一盃口",
   tanyao: "断么九",
+  rinshan: "嶺上開花",
+  chankan: "搶槓",
   haitei: "海底摸月",
   houtei: "河底撈魚",
   double_riichi: "ダブルリーチ",
   chiitoitsu: "七対子",
   toitoi: "対々和",
   sanankou: "三暗刻",
+  sankantsu: "三槓子",
   ittsu: "一気通貫",
   ryanpeikou: "二盃口",
   junchan: "純全帯么九",
@@ -40,6 +44,7 @@ const yakuNames: Record<string, string> = {
   heavenly_hand: "天和",
   earthly_hand: "地和",
   four_concealed_triplets: "四暗刻",
+  suukantsu: "四槓子",
   all_green: "緑一色",
   nine_gates: "九蓮宝燈",
   four_concealed_triplets_single_wait: "四暗刻単騎",
@@ -50,18 +55,51 @@ const chomboNames = {
   invalid_ron: "誤ロン",
   noten_riichi: "ノーテンリーチ",
   invalid_call: "誤鳴き",
+  invalid_kan: "誤槓",
 } as const;
 
-function ReadonlyTile(props: { rank: Rank; claimed?: boolean; latest?: boolean }) {
+const meldNames = {
+  chi: "チー",
+  pon: "ポン",
+  openKan: "大明槓",
+  closedKan: "暗槓",
+  addedKan: "加槓",
+} as const;
+
+function ReadonlyTile(props: {
+  rank: Rank;
+  claimed?: boolean;
+  latest?: boolean;
+  kanDeclaration?: boolean;
+}) {
   return (
     <span
       class="board-tile board-tile-small"
       classList={{ "board-tile-claimed": props.claimed, "board-tile-latest": props.latest }}
       role="img"
-      aria-label={`${tileReading(props.rank)}${props.claimed ? "、鳴かれた牌" : ""}${props.latest ? "、直前の捨て牌" : ""}`}
+      aria-label={`${tileReading(props.rank)}${props.claimed ? "、鳴かれた牌" : ""}${props.latest ? "、直前の捨て牌" : ""}${props.kanDeclaration ? "、加槓宣言牌" : ""}`}
     >
       <TileFace rank={props.rank} />
     </span>
+  );
+}
+
+function Melds(props: { melds: BoardSnapshot["board"]["players"][Seat]["melds"] }) {
+  return (
+    <Show when={props.melds.length > 0}>
+      <div class="board-melds">
+        <For each={props.melds}>
+          {(meld) => (
+            <div>
+              <span class="board-caption">{meldNames[meld.kind]}</span>
+              <div class="board-meld" role="group" aria-label={meldNames[meld.kind]}>
+                <For each={meld.tiles}>{(rank) => <ReadonlyTile rank={rank} />}</For>
+              </div>
+            </div>
+          )}
+        </For>
+      </div>
+    </Show>
   );
 }
 
@@ -100,19 +138,8 @@ function PublicPlayer(props: { snapshot: BoardSnapshot; seat: Seat; label: strin
             </For>
           </div>
         </div>
-        <Show when={player().melds.length > 0}>
-          <div>
-            <span class="board-caption">副露</span>
-            <div class="board-melds">
-              <For each={player().melds}>
-                {(meld) => (
-                  <div class="board-meld" aria-label={meld.kind === "chi" ? "チー" : "ポン"}>
-                    <For each={meld.tiles}>{(rank) => <ReadonlyTile rank={rank} />}</For>
-                  </div>
-                )}
-              </For>
-            </div>
-          </div>
+        <Show when={"hand" in props.snapshot.board}>
+          <Melds melds={player().melds} />
         </Show>
       </div>
     </section>
@@ -188,6 +215,7 @@ export function Settlement(props: { snapshot: BoardSnapshot }) {
                     <div class="board-tile-row">
                       <For each={result.hands[seat]}>{(rank) => <ReadonlyTile rank={rank} />}</For>
                     </div>
+                    <Melds melds={result.players[seat].melds} />
                   </div>
                 )}
               </For>
@@ -267,18 +295,31 @@ export function Board(props: {
   const selectable = (id: string) => {
     const draft = state().draft;
     if (state().sent) return false;
-    if (draft && (draft.action === "reach" || draft.action === "chi" || draft.action === "pon"))
-      return allowed()[draft.action];
-    if (draft && draft.action !== "discard") return false;
+    if (draft && draft.action !== "discard")
+      return selectionCount(draft.action) > 0 && allowed()[draft.action];
     return allowed().discard && discardAllowed(props.snapshot, id);
   };
-  const draftName = () => actions.find(([id]) => id === state().draft?.action)?.[1] ?? "";
-  const needed = () =>
-    state().draft?.action === "reach"
-      ? 1
-      : state().draft?.action === "chi" || state().draft?.action === "pon"
-        ? 2
-        : 0;
+  const draftName = () => {
+    const action = state().draft?.action;
+    if (action === "openKan" || action === "closedKan" || action === "addedKan")
+      return meldNames[action];
+    return actions.find(([id]) => id === action)?.[1] ?? "";
+  };
+  const needed = () => {
+    const draft = state().draft;
+    return draft ? selectionCount(draft.action) : 0;
+  };
+  const selectedPon = () => {
+    const draft = state().draft;
+    if (draft?.action !== "addedKan") return "";
+    const board = props.snapshot.board;
+    const meld = board.players[board.seat].melds.find((_, index) => String(index) === draft.ponId);
+    return meld?.tiles.map(tileName).join("・") ?? "";
+  };
+  const kanDeclaration = () => {
+    const board = props.snapshot.board;
+    return board.status === "ongoing" && board.phase.kind === "robKan" ? board.phase : undefined;
+  };
   const selectedNames = () => {
     const board = props.snapshot.board;
     if (board.status !== "ongoing" && board.status !== "draw_pending") return "";
@@ -335,6 +376,16 @@ export function Board(props: {
           )}
         </Show>
       </div>
+      <Show when={kanDeclaration()} keyed>
+        {(phase) => (
+          <div class="board-control-line" aria-label="加槓宣言牌">
+            <span>
+              {phase.declarer === props.snapshot.board.seat ? "自分" : "相手"}の加槓宣言牌
+            </span>
+            <ReadonlyTile rank={phase.rank} kanDeclaration />
+          </div>
+        )}
+      </Show>
       <PublicPlayer snapshot={props.snapshot} seat={otherSeat()} label="相手" />
       <PublicPlayer snapshot={props.snapshot} seat={props.snapshot.board.seat} label="自分" />
       <Settlement snapshot={props.snapshot} />
@@ -401,11 +452,10 @@ export function Board(props: {
                   {([action, label]) => (
                     <button
                       type="button"
-                      disabled={action === "kan" || state().sent || !allowed()[action]}
-                      onClick={() => {
-                        if (action !== "kan")
-                          dispatchFrom(epoch, { type: "action", key: renderKey, action });
-                      }}
+                      disabled={state().sent || !allowed()[action]}
+                      onClick={() =>
+                        dispatchFrom(epoch, { type: "action", key: renderKey, action })
+                      }
                     >
                       {label}
                     </button>
@@ -431,13 +481,77 @@ export function Board(props: {
                     ? "受付結果を待っています"
                     : state().draft?.action === "discard"
                       ? "同じ牌をもう一度押して打牌"
-                      : "カンは未実装です"}
+                      : ""}
                 </span>
               </div>
-              <Show when={state().draft && state().draft?.action !== "discard"}>
+              <Show when={state().draft?.action === "kan"}>
+                <div class="board-confirm" role="dialog" aria-label="カンの種類を選択">
+                  <strong>カンの種類を選択</strong>
+                  <div class="board-confirm-actions">
+                    <Show when={allowed().openKan}>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          dispatchFrom(epoch, { type: "action", key: renderKey, action: "openKan" })
+                        }
+                      >
+                        大明槓
+                      </button>
+                    </Show>
+                    <Show when={allowed().closedKan}>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          dispatchFrom(epoch, {
+                            type: "action",
+                            key: renderKey,
+                            action: "closedKan",
+                          })
+                        }
+                      >
+                        暗槓
+                      </button>
+                    </Show>
+                    <Show when={allowed().addedKan}>
+                      <For each={props.snapshot.board.players[props.snapshot.board.seat].melds}>
+                        {(meld, index) => (
+                          <Show when={meld.kind === "pon"}>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                dispatchFrom(epoch, {
+                                  type: "addedKan",
+                                  key: renderKey,
+                                  ponId: String(index()),
+                                })
+                              }
+                            >
+                              加槓 {meld.tiles.map(tileName).join("・")}
+                            </button>
+                          </Show>
+                        )}
+                      </For>
+                    </Show>
+                    <button
+                      type="button"
+                      onClick={() => dispatchFrom(epoch, { type: "cancel", key: renderKey })}
+                    >
+                      取消
+                    </button>
+                  </div>
+                </div>
+              </Show>
+              <Show
+                when={
+                  state().draft &&
+                  state().draft?.action !== "discard" &&
+                  state().draft?.action !== "kan"
+                }
+              >
                 <div class="board-confirm" role="dialog" aria-label={`${draftName()}の確認`}>
                   <div>
                     <strong>{draftName()}</strong>
+                    <Show when={selectedPon()}>{(pon) => <span>　ポン {pon()}</span>}</Show>
                     <Show when={needed() > 0}>
                       <span>
                         　選択 {state().draft?.tileIds.length} / {needed()}枚 {selectedNames()}

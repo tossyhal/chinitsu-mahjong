@@ -24,7 +24,7 @@ impl.Bind(ref.component("rules").operation("judge")) {
         impl.symbol("Round::claim", file="engine/src/round.rs")
     ]
     verified_by = [impl.file("engine/tests/round.rs", "T01〜T04の基本経路、リーチ競合とフリテンを検証する。")]
-    unverified = [impl.Gap { reason = "槓・搶槓・リーチ後の暗槓、全公開条件と通信層の検証は未実装。" }]
+    unverified = [impl.Gap { reason = "全公開条件と通信層の組み合わせは未検証。" }]
 }
 
 impl.Bind(ref.component("rules").operation("settle")) {
@@ -37,12 +37,12 @@ impl.Bind(ref.component("rules").operation("settle")) {
         impl.file("engine/tests/round/scoring.rs", "T06・T19の和了精算、高点法、役の複合・排他と鳴きによる一発消滅を検証する。")
         impl.file("engine/tests/round.rs", "九蓮の精算、リーチとの競合、チョンボの支払いと当局供託返却を検証する。")
     ]
-    unverified = [impl.Gap { reason = "槓を含む精算、流局申告、飛びと次局・対戦終了の決定は未実装。" }]
+    unverified = [impl.Gap { reason = "流局申告と複数局を通した次局・対戦終了の決定は未検証。" }]
 }
 
 impl.Bind(ref.requirement("t01")) {
     verified_by = [impl.file("engine/tests/round.rs", "36枚の配牌、摸打牌、ロン、チーと多数の手順で実牌を数える。")]
-    unverified = [impl.Gap { reason = "槓と再接続を挟む保存則は未実装。" }]
+    unverified = [impl.Gap { reason = "実回線での槓と複数局をまたぐ再接続の保存則は未検証。" }]
 }
 
 impl.Bind(ref.requirement("t02")) {
@@ -57,7 +57,7 @@ impl.Bind(ref.requirement("t03")) {
 
 impl.Bind(ref.requirement("t04")) {
     verified_by = [impl.file("engine/tests/round.rs", "正誤ロン、見送りと誤チーの順序および当局供託の返却を検証する。")]
-    unverified = [impl.Gap { reason = "大明槓など未実装の応答と実通信は未検証。" }]
+    unverified = [impl.Gap { reason = "リーチ宣言牌への応答の全組み合わせを実通信では未検証。" }]
 }
 
 impl.Bind(ref.requirement("t06")) {
@@ -69,5 +69,5 @@ impl.Bind(ref.requirement("t19")) {
         impl.file("engine/tests/round/scoring.rs", "七対子と二盃口の同額時の選択、和了牌割当、鳴きでの一発消滅と槓なしの3倍・4倍役満を検証する。")
         impl.file("engine/tests/round.rs", "天和と純正九蓮宝燈を複合した親3倍役満の支払いと負の残高を検証する。")
     ]
-    unverified = [impl.Gap { reason = "§10.2の四槓子を含む4倍役満、搶槓・嶺上・槓後の河底、飛びによる対戦終了は未実装。" }]
+    unverified = [impl.Gap { reason = "二人制では加槓のポン元が必ず応答者の自河にあり、§4.2のフリテンとT19の正当な搶槓を同時に満たす局面は作れない。裁定変更は承認待ち。" }]
 }

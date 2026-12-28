@@ -227,6 +227,43 @@ test("T10/T12/T17 実卓の引き継ぎ・重複送信・席別の精算", async
   }
 });
 
+test("T05/T12 重複指定を拒否した同じ受付で、異なる実牌4枚による誤暗槓だけを精算する", async () => {
+  const { actor, active, other, roomId, initial } = await start();
+  const { matchId, handId, version, decision, board } = initial.snapshot;
+  const tiles = board.hand.concealed;
+  const ids = [tiles[0], tiles[1], tiles[2], tiles.at(-1)].map((tile) => tile.id);
+  const input = {
+    matchId,
+    handId,
+    version,
+    receiptId: decision.receiptId,
+    operationId: crypto.randomUUID(),
+    action: { type: "closedKan" },
+    tileIds: ids,
+  };
+  active.send({ ...input, tileIds: [ids[0], ids[0], ids[2], ids[3]] });
+  await active.next("rejected");
+  assert.ok(
+    JSON.stringify((await active.next("snapshot")).snapshot) === JSON.stringify(initial.snapshot),
+  );
+  active.send(input);
+  const mine = (await active.next("snapshot")).snapshot;
+  const theirs = (await other.next("snapshot")).snapshot;
+  for (const snapshot of [mine, theirs]) {
+    assert.equal(snapshot.board.status, "chombo");
+    assert.equal(snapshot.board.outcome.offender, board.dealer);
+    assert.equal(snapshot.board.outcome.reason, "invalid_kan");
+    assert.equal(snapshot.board.players[board.dealer].points, 52000);
+    assert.equal(snapshot.board.wallRemaining, 9);
+    assert.ok(ids.every((id) => !JSON.stringify(snapshot).includes(id)));
+  }
+  const resumed = actor.connect(roomId);
+  await active.next("replaced");
+  assert.ok(JSON.stringify((await resumed.next("snapshot")).snapshot) === JSON.stringify(mine));
+  resumed.send({ type: "surrender", matchId, handId, version: mine.version });
+  assert.deepEqual((await resumed.next("ended")).result, (await other.next("ended")).result);
+});
+
 test("T11/T20 降参保存後のD1障害で次戦を止め、再接続で戦績を二重に加算せず両席を解放する", async () => {
   const { roomId, host, visitor, a, b, initial } = await start("保留");
   const { matchId, handId, version } = initial.snapshot;

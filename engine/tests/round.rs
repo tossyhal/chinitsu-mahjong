@@ -6,6 +6,8 @@ use chinitsu_engine::{
     tiles::{Deal, DealError, Tile},
 };
 
+#[path = "round/kan.rs"]
+mod kan;
 #[path = "round/scoring.rs"]
 mod scoring;
 
@@ -682,6 +684,9 @@ fn deterministic_varied_turn_sequences_keep_tiles_and_points_conserved() {
                         Action::Pass
                     };
                     round = apply(&round, seat, action);
+                }
+                Phase::RobKan { declarer, .. } => {
+                    round = apply(&round, declarer.other(), Action::Pass);
                 }
                 Phase::Ended(_) => break,
             }

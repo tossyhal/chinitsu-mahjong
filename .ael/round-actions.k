@@ -11,7 +11,7 @@ impl.Bind(ref.component("table").operation("accept")) {
         impl.symbol("toReplayAction", "worker/table/round-actions.ts")
     ]
     verified_by = [impl.file("worker/table/round-actions.test.ts", "T01の異常停止、T02〜T04・T12・T18の公開条件による受付と受理済み操作の変換。")]
-    unverified = [impl.Gap { reason = "実卓での永続化・通信を含む判断前の対照は未試験。槓は受付対象外。" }]
+    unverified = [impl.Gap { reason = "実卓での永続化・通信を含む宣言前の全局面対照は未試験。" }]
 }
 
 impl.Bind(ref.component("table").operation("expire")) {
