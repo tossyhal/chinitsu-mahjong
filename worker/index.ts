@@ -1,9 +1,27 @@
+import { nextRecoveryBatch } from "./accounts/recovery.ts";
 import { reply, session, statistics } from "./gateway.ts";
 import { connect, roomCommand } from "./room-gateway.ts";
 
 type Env = { DB: D1Database };
 
 export default {
+  async scheduled(_controller, env, ctx) {
+    const batch = await nextRecoveryBatch(env.DB);
+    const results = await Promise.allSettled(
+      batch.map(async (seat) => {
+        const table = ctx.exports.GameTable.getByName(seat.roomId);
+        return table.fetch(
+          new Request("https://table.invalid/recover", {
+            method: "POST",
+            body: JSON.stringify(seat),
+          }),
+        );
+      }),
+    );
+    if (results.some((r) => r.status === "rejected" || !r.value.ok))
+      throw Error("Seat recovery incomplete");
+  },
+
   fetch(request: Request, env?: Env, ctx?: ExecutionContext): Response | Promise<Response> {
     const path = new URL(request.url).pathname;
     if (path === "/api/session") return session(request, env?.DB);
