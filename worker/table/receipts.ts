@@ -35,6 +35,7 @@ export type AcceptedReceipt = {
 
 export type ReceiptContext = {
   clock: Clock;
+  version: number;
   at: number;
   connection: { seat: Seat; generation: number };
   allowedActions: readonly AllowedAction[];
@@ -186,6 +187,24 @@ export function acceptAction(context: ReceiptContext, input: unknown): ReceiptSt
   if (seat !== "A" && seat !== "B") return rejected;
   const current = clock.connections[seat];
   if (current.generation !== generation || current.disconnectedAt !== null) return rejected;
+  // 降参は判断の対象席に限らない。期限で自動進行した局面には持ち越さない。
+  if (
+    object(input) &&
+    hasKeys(input, ["type", "matchId", "handId", "version"]) &&
+    input.type === "surrender" &&
+    input.matchId === clock.matchId &&
+    clock.handId !== null &&
+    input.handId === clock.handId &&
+    input.version === context.version
+  ) {
+    const step = adjudicate(clock, at, {
+      type: "surrender",
+      matchId: clock.matchId,
+      seat,
+      generation,
+    });
+    return step.kind === "ended" ? { kind: "ended", clock: step.clock } : rejected;
+  }
   const request = parse(input);
   if (!request || request.matchId !== clock.matchId) return rejected;
 

@@ -10,6 +10,7 @@ import {
 } from "./accounts/seats.ts";
 import { command, reply, sameOrigin } from "./gateway.ts";
 import { invalidNotice } from "./accounts/invalid.ts";
+import { finishedNotice } from "./accounts/finished.ts";
 import { endedSocket, socketIntent } from "./table/transport.ts";
 
 function inviteOf(value: unknown): Invite | null {
@@ -61,7 +62,11 @@ export async function roomCommand(request: Request, db: D1Database, ctx: Executi
     if (!seat) return reply(409);
   } else {
     seat = await currentSeat(db, playerId);
-    if (!seat) return type === "refresh" ? reply(200, { room: null }) : reply(409);
+    if (!seat) {
+      if (type !== "refresh") return reply(409);
+      const finished = await finishedNotice(db, playerId, null, now);
+      return reply(200, { room: null, finished });
+    }
     if (type !== "refresh" && seat.roomId !== roomId) return reply(409);
   }
   const table = ctx.exports.GameTable.getByName(seat.roomId);
@@ -90,8 +95,11 @@ export async function connect(request: Request, db: D1Database, ctx: ExecutionCo
   if (!(await admit(db, guest.playerId, "connect", Date.now()))) return reply(429);
   const seat = await currentSeat(db, guest.playerId);
   if (!seat) {
-    const notice = await invalidNotice(db, guest.playerId, intent.roomId, Date.now());
-    return notice ? endedSocket(notice) : reply(403);
+    const now = Date.now();
+    const finished = await finishedNotice(db, guest.playerId, intent.roomId, now);
+    const result =
+      finished?.result ?? (await invalidNotice(db, guest.playerId, intent.roomId, now));
+    return result ? endedSocket(result) : reply(403);
   }
   if (!seat.confirmed || seat.roomId !== intent.roomId) return reply(403);
   const access = {

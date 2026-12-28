@@ -1,3 +1,44 @@
+.board-surrender {
+  box-sizing: border-box;
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 0.75rem 1rem 0;
+  background: #e7efed;
+  color: #162d2b;
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+}
+.board-surrender button {
+  min-height: 44px;
+  padding: 0.4rem 0.65rem;
+  border: 1px solid #63847a;
+  border-radius: 4px;
+  background: #fff;
+  color: #173b31;
+  font: inherit;
+  cursor: pointer;
+}
+.board-surrender button:disabled {
+  color: #65736f;
+  background: #e7ece9;
+  cursor: not-allowed;
+}
+.board-surrender button:focus-visible {
+  outline: 3px solid #b33f23;
+  outline-offset: 2px;
+}
+.board-surrender-confirm {
+  margin-top: 0.5rem;
+  padding: 0.5rem;
+  background: #dbece3;
+}
+.board-surrender-confirm p {
+  margin: 0 0 0.5rem;
+}
+.board-surrender-confirm button + button {
+  margin-left: 0.35rem;
+}
+
 .temporary-board {
   box-sizing: border-box;
   max-width: 960px;

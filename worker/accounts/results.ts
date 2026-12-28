@@ -5,12 +5,13 @@ export type MatchResult =
       matchId: string;
       players: Readonly<Record<"A" | "B", string>>;
       winner: "A" | "B" | null;
+      details?: string;
     };
 
 interface ResultDatabase {
   prepare(sql: string): {
     bind(...values: (string | Uint8Array | null)[]): {
-      all(): Promise<Pick<D1Result, "results">>;
+      all(): Promise<{ results: unknown[] }>;
     };
   };
 }
@@ -24,7 +25,9 @@ export async function recordResult(
   const { matchId, players, winner } = result;
   const { A, B } = players;
   const winnerId = winner === null ? null : players[winner];
-  const payload = new TextEncoder().encode(JSON.stringify([matchId, A, B, winner]));
+  const fields = [matchId, A, B, winner];
+  if (result.details !== undefined) fields.push(result.details);
+  const payload = new TextEncoder().encode(JSON.stringify(fields));
   const fingerprint = new Uint8Array(await crypto.subtle.digest("SHA-256", payload));
 
   // 同じ内容だけを読み飛ばす。対戦IDだけが同じなら主キー制約で拒否する。

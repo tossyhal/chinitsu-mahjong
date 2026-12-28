@@ -1,4 +1,4 @@
-import type { BoardSnapshot, ConfirmedInput, Seat } from "./protocol";
+import type { BoardSnapshot, ConfirmedInput, Seat, SurrenderInput } from "./protocol";
 
 export type BoardSocket = {
   readonly readyState: number;
@@ -205,6 +205,7 @@ export function createBoardChannel(onState: (state: BoardChannelState) => void) 
   let session: Session | null = null;
   let pending: Pending | null = null;
   let attempted: DecisionKey | null = null;
+  let surrendered: SurrenderInput | null = null;
   let refused = false;
 
   function notify(next: BoardChannelState) {
@@ -292,6 +293,13 @@ export function createBoardChannel(onState: (state: BoardChannelState) => void) 
     )
       return;
     current.generation = message.generation;
+    if (
+      surrendered &&
+      (surrendered.matchId !== next.matchId ||
+        surrendered.handId !== next.handId ||
+        surrendered.version !== next.version)
+    )
+      surrendered = null;
     if (attempted && !matches(attempted, next)) attempted = null;
     if (pending && (next.lastOperationId === pending.operationId || !matches(pending, next)))
       pending = null;
@@ -317,6 +325,7 @@ export function createBoardChannel(onState: (state: BoardChannelState) => void) 
       if (state.connection === "disposed" || state.connection === "replaced" || refused) return;
       if (session?.socket === socket) return;
       detach();
+      surrendered = null;
       if (socket.readyState !== 0 && socket.readyState !== 1) {
         notify({ ...state, connection: "disconnected" });
         return;
@@ -350,7 +359,8 @@ export function createBoardChannel(onState: (state: BoardChannelState) => void) 
     confirm(input: ConfirmedInput): boolean {
       const current = session;
       const view = state.snapshot;
-      if (state.connection !== "connected" || !current || !view || pending) return false;
+      if (state.connection !== "connected" || !current || !view || pending || surrendered)
+        return false;
       const key = {
         matchId: input.matchId,
         handId: input.handId,
@@ -365,11 +375,42 @@ export function createBoardChannel(onState: (state: BoardChannelState) => void) 
       send(current, payload);
       return true;
     },
+    surrender(input: SurrenderInput): boolean {
+      const current = session;
+      const view = state.snapshot;
+      if (
+        state.connection !== "connected" ||
+        !current ||
+        current.socket.readyState !== 1 ||
+        !view ||
+        surrendered ||
+        input.matchId !== view.matchId ||
+        input.handId !== view.handId ||
+        input.version !== view.version
+      )
+        return false;
+      pending = null;
+      surrendered = { ...input };
+      send(
+        current,
+        JSON.stringify({
+          type: "surrender",
+          matchId: input.matchId,
+          handId: input.handId,
+          version: input.version,
+        }),
+      );
+      return true;
+    },
+    clearPending() {
+      pending = null;
+    },
     dispose() {
       if (state.connection === "disposed") return;
       detach();
       pending = null;
       attempted = null;
+      surrendered = null;
       notify({ snapshot: null, connection: "disposed", generation: null });
     },
   };

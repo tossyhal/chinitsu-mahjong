@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
-import { cpSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, test } from "node:test";
@@ -30,6 +30,20 @@ before(async () => {
   // 別プロセスが同じポートを使っているときは、そちらにテスト用の登録要求を送らない。
   const marker = crypto.randomUUID();
   writeFileSync(join(directory, "index.html"), `<title>${marker}</title>`);
+  // 一時DBでだけ、戦績登録の直後に席解放を失敗させる。再送で加算が重なると解放できない。
+  appendFileSync(
+    join(directory, "worker/accounts/finished.sql"),
+    `
+    CREATE TRIGGER interrupt_release BEFORE DELETE ON seat_reservations
+    WHEN OLD.player_id IN (SELECT player_id FROM players WHERE nickname = '保留')
+    BEGIN
+      SELECT RAISE(ABORT, 'not ready') WHERE NOT EXISTS (SELECT 1 FROM players WHERE nickname = '復旧');
+      SELECT RAISE(ABORT, 'wrong result') WHERE NOT EXISTS (
+        SELECT 1 FROM player_stats WHERE player_id = OLD.player_id AND wins = 1 AND losses = 0 AND draws = 0
+      );
+    END;
+  `,
+  );
   execFileSync("./.mise/tasks/db-local", { cwd: directory, stdio: "ignore" });
   server = spawn(
     "./node_modules/.bin/cf",
@@ -124,9 +138,9 @@ async function guest(nickname) {
   return { call, connect };
 }
 
-async function start() {
+async function start(visitorName = "西") {
   const A = await guest("東"),
-    B = await guest("西");
+    B = await guest(visitorName);
   const { room, invitation } = await A.call("create");
   const roomId = room.roomId;
   const { preview } = await B.call("preview", { invite: { token: invitation.token } });
@@ -191,10 +205,70 @@ test("T10/T12/T17 実卓の引き継ぎ・重複送信・席別の精算", async
   assert.equal(theirs.snapshot.board.status, mine.snapshot.board.status);
   assert.equal(theirs.snapshot.lastOperationId, null);
   assert.equal(mine.snapshot.lastOperationId, input.operationId);
-  next.send(input);
-  assert.ok(JSON.stringify(await next.next("snapshot")) === JSON.stringify(mine));
-  next.close();
-  other.close();
+  const { players, dealer, status } = mine.snapshot.board;
+  const points = { A: players.A.points, B: players.B.points };
+  // 無作為な初手でも、天和と複合役満による飛びで対戦終了になる場合がある。
+  if (Math.min(points.A, points.B) >= 0) {
+    next.send(input);
+    assert.ok(JSON.stringify(await next.next("snapshot")) === JSON.stringify(mine));
+    next.send({ type: "surrender", matchId, handId, version: 1 });
+  }
+  const { result } = await next.next("ended");
+  assert.deepEqual((await other.next("ended")).result, result);
+  assert.deepEqual(result.points, points);
+  assert.equal(result.wins[dealer], Number(status === "win_settled"));
+  assert.equal(result.chombos[dealer], Number(status === "chombo"));
+  if (Math.min(points.A, points.B) >= 0) {
+    assert.equal(result.kind, "surrender");
+    assert.equal(result.loser, dealer);
+  } else {
+    assert.equal(result.kind, "settled");
+    assert.ok(points[result.loser] < 0);
+  }
+});
+
+test("T11/T20 降参保存後のD1障害で次戦を止め、再接続で戦績を二重に加算せず両席を解放する", async () => {
+  const { roomId, host, visitor, a, b, initial } = await start("保留");
+  const { matchId, handId, version } = initial.snapshot;
+  const input = { type: "surrender", matchId, handId, version };
+  a.send({ ...input, loser: "B" });
+  await a.next("rejected");
+  await a.next("snapshot");
+  a.send(input);
+  const { result } = await a.next("pending");
+  assert.deepEqual((await b.next("pending")).result, result);
+  assert.equal(result.kind, "surrender");
+  assert.equal(result.loser, "A");
+  assert.deepEqual(result.points, { A: 100000, B: 100000 });
+  assert.deepEqual(result.wins, { A: 0, B: 0 });
+  assert.deepEqual(result.chombos, { A: 0, B: 0 });
+  assert.ok(result.durationMs >= 0);
+  assert.deepEqual(Object.keys(result).sort(), [
+    "at",
+    "chombos",
+    "durationMs",
+    "kind",
+    "loser",
+    "points",
+    "wins",
+  ]);
+  for (const client of [host, visitor]) {
+    await client.call("create", {}, 409);
+    assert.equal((await client.call("refresh")).room.roomId, roomId);
+  }
+  const stranger = await guest("復旧");
+  const resumed = host.connect(roomId);
+  for (const socket of [resumed, a, b])
+    assert.deepEqual((await socket.next("ended")).result, result);
+  assert.equal((await stranger.call("refresh")).finished, null);
+  for (const [client, seat] of [
+    [host, "A"],
+    [visitor, "B"],
+  ]) {
+    assert.deepEqual(await client.call("refresh"), { room: null, finished: { seat, result } });
+    assert.deepEqual((await client.connect(roomId).next("ended")).result, result);
+    assert.equal((await client.call("create")).room.seat, "A");
+  }
 });
 
 test("T10 退出で準備を解除し、削除後に両者の席と招待を残さない", async () => {

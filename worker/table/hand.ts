@@ -1,5 +1,6 @@
 import type { createRoundEngine, Replay, RoundState } from "../../engine-wasm/src/bridge.ts";
-import { adjudicate, type Clock, type ClockEvent, type Seat } from "./deadlines.ts";
+import type { FinishedResult } from "../accounts/finished.ts";
+import { adjudicate, markSettled, type Clock, type ClockEvent, type Seat } from "./deadlines.ts";
 import { chooseRandom, createHandRandomness, type HandRandomness } from "./random.ts";
 import {
   acceptAction,
@@ -14,6 +15,7 @@ type Opening = Pick<Replay, "points" | "honba" | "deposits"> & { handId: string;
 type Result = Extract<RoundState, { status: "win_settled" | "chombo" }>;
 export type Hand = {
   handId: string;
+  startedAt: number;
   version: number;
   clock: Clock;
   accepted: readonly AcceptedReceipt[];
@@ -24,8 +26,9 @@ export type Hand = {
 );
 
 type Unsettled = Extract<Hand, { replay: Replay }>;
+export type EndResult = FinishedResult | Extract<Clock["result"], { kind: "invalid" }>;
 
-type Engine = Pick<ReturnType<typeof createRoundEngine>, "run">;
+type Engine = Pick<ReturnType<typeof createRoundEngine>, "run" | "finalize">;
 
 // 局面の保存と通知準備は非同期。最後の受付開始は通知と同じ同期トランザクションで
 // 記録する。失敗時は未提示のまま残し、未確定の通知を外に出さない。
@@ -61,6 +64,7 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
     return commit({
       kind: "playing",
       handId,
+      startedAt: now(),
       version: 0,
       clock,
       accepted: [],
@@ -75,6 +79,7 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
     return store.save({
       kind: "cancelled",
       handId: hand.handId,
+      startedAt: hand.startedAt,
       version: hand.version,
       clock,
       points,
@@ -83,16 +88,49 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
     });
   }
 
-  async function commit(hand: Unsettled, pendingClock = hand.clock) {
+  function outcome(hand: Hand): EndResult {
+    const end = hand.clock.result;
+    if (!end || "replay" in hand) throw new Error("Missing match result");
+    if (end.kind === "invalid") return { kind: end.kind, reason: end.reason, at: end.at };
+    const balance = hand.kind === "settled" ? hand.result : hand;
+    const { points, bankrupt } = engine.finalize(balance.points, balance.deposits);
+    const wins = { A: 0, B: 0 };
+    const chombos = { A: 0, B: 0 };
+    if (hand.kind === "settled") {
+      const result = hand.result.phase.outcome;
+      if (result.kind === "win") wins[result.winner === 0 ? "A" : "B"]++;
+      else chombos[result.offender === 0 ? "A" : "B"]++;
+    }
+    if (end.kind === "settled" && bankrupt === null) throw new Error("Missing match loser");
+    return {
+      kind: end.kind,
+      loser: end.kind === "settled" ? (bankrupt === 0 ? "A" : "B") : end.loser,
+      at: end.at,
+      points: { A: points[0], B: points[1] },
+      wins,
+      chombos,
+      durationMs: end.at - (hand.startedAt ?? end.at),
+    };
+  }
+
+  async function commit(
+    hand: Unsettled,
+    pendingClock = hand.clock,
+    settlement?: { clock: Clock; at: number },
+  ) {
     const state = replay(hand.replay);
     const { handId, version, clock, accepted, tileIds } = hand;
     if (state.status === "win_settled" || state.status === "chombo") {
       const { dealer, honba } = context(hand);
+      if (!settlement) throw new Error("Missing settlement time");
+      // 時間切れの精算で飛んだ場合は、その後に到来した切断期限より先に終了する。
+      const { bankrupt } = engine.finalize(state.points, state.deposits);
       await store.save({
         kind: "settled",
         handId,
+        startedAt: hand.startedAt,
         version,
-        clock,
+        clock: bankrupt === null ? clock : markSettled(settlement.clock, settlement.at),
         accepted,
         settlementId: handId,
         result: state,
@@ -176,7 +214,8 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
   }
 
   function view(hand: Hand, seat: Seat) {
-    if (hand.clock.result || hand.kind === "cancelled") throw new Error("Hand not available");
+    if ((hand.clock.result && hand.clock.result.kind !== "settled") || hand.kind === "cancelled")
+      throw new Error("Hand not available");
     const board =
       hand.kind === "settled"
         ? seatView(hand.result, seat, { dealer: hand.dealer, honba: hand.honba, tileIds: null })
@@ -214,6 +253,7 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
     const step = acceptAction(
       {
         clock: hand.clock,
+        version: hand.version,
         at,
         connection,
         accepted: hand.accepted,
@@ -292,9 +332,10 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
         replay: { ...hand.replay, actions: [...hand.replay.actions, action] },
       },
       event.type === "reconnect" ? step.clock : next.clock,
+      { clock: step.clock, at: step.kind === "timeout" ? step.expired.deadline : at },
     );
     if (result === "held") return result;
     return next.kind === "ignored" ? "timeout" : next.kind;
   }
-  return { start, receive, presence, alarm, recover, view };
+  return { start, receive, presence, alarm, recover, view, outcome };
 }

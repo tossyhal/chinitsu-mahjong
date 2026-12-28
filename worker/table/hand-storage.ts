@@ -23,6 +23,7 @@ function consistent(hand: Hand) {
   if (
     !Number.isSafeInteger(version) ||
     version < 0 ||
+    (hand.startedAt !== undefined && !Number.isSafeInteger(hand.startedAt)) ||
     typeof handId !== "string" ||
     typeof clock.matchId !== "string" ||
     !Number.isSafeInteger(lastReceiptId) ||
@@ -53,6 +54,19 @@ function consistent(hand: Hand) {
       !Number.isSafeInteger(clock.reserveMs[seat]) ||
       clock.reserveMs[seat] < 0 ||
       clock.reserveMs[seat] > MAX_RESERVE_MS
+    )
+      return false;
+  }
+  if (clock.result) {
+    const end = clock.result;
+    if (decision || !Number.isSafeInteger(end.at) || end.at < hand.startedAt) return false;
+    if (end.kind === "settled") {
+      if (hand.kind !== "settled") return false;
+    } else if (end.kind === "invalid") {
+      if (end.reason !== "bothMissing") return false;
+    } else if (
+      (end.kind !== "surrender" && end.kind !== "disconnect") ||
+      (end.loser !== "A" && end.loser !== "B")
     )
       return false;
   }
@@ -137,6 +151,9 @@ export function createHandStorage(
 
   async function schedule(hand: Hand, recovering: boolean) {
     let at = nextDeadline(hand.clock)?.at;
+    // 終了保存直後からD1の応答確認までに停止しても、同じ対戦IDで反映し直す。
+    if (!recovering && hand.clock.result && hand.clock.result.kind !== "invalid")
+      at = now() + 20_000;
     if (hand.kind === "playing" && !hand.clock.decision && !hand.clock.result) {
       const time = now();
       // 期限を越えた未提示局面は recover の held に任せ、即時発火を繰り返さない。

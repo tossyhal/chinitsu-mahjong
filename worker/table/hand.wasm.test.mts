@@ -238,6 +238,86 @@ test("T17 引き継ぎ後は旧端末の誤ロン・切断・自動復帰を無�
   assert.equal(t.current().version, 2);
 });
 
+test("T12/T17/T20 手番外でも本人の現局面でのみ降参し、局中の供託と山を取り消す", async () => {
+  const t = table();
+  await t.start(A, C, "5");
+  await t.send("A", "reach");
+  await t.send("B", "draw");
+  assert.equal(t.view("A").board.deposits, 1);
+  const input = { type: "surrender", matchId: "match", handId: "hand", version: 2 };
+  const seat = { seat: "A", generation: 1 } as const;
+  const before = t.current();
+  for (const change of [{ version: 1 }, { handId: "old" }, { matchId: "old" }, { loser: "B" }])
+    assert.equal(await t.flow.receive(before, 150, seat, { ...input, ...change }), "rejected");
+  assert.equal(await t.flow.receive(before, 150, { ...seat, generation: 0 }, input), "rejected");
+  assert.deepEqual(t.current(), before);
+  assert.equal(await t.flow.receive(before, 200, seat, input), "ended");
+  const end = t.current();
+  assert.equal(end.kind, "cancelled");
+  assert.deepEqual(end.points, [100000, 100000]);
+  assert.equal(end.deposits, 0);
+  assert.equal("replay" in end, false);
+  assert.deepEqual(end.clock.result, { kind: "surrender", loser: "A", at: 200 });
+  const count = t.writes.length;
+  await t.flow.receive(end, 300, { ...seat, seat: "B" }, input);
+  await t.flow.alarm(end, 100000);
+  assert.equal(t.writes.length, count);
+});
+
+test("T16/T20 期限に届いた降参を次の判断に持ち越さず、片側の満了と同時なら切断が先", async () => {
+  for (const lost of [false, true]) {
+    const t = table();
+    await t.start(B, C, "5");
+    if (lost) await t.presence(100, "B", "disconnect");
+    t.setTime(60100);
+    const input = { type: "surrender", matchId: "match", handId: "hand", version: 0 };
+    const sender = { seat: "A", generation: 1 } as const;
+    const result = await t.flow.receive(t.current(), 60100, sender, input);
+    if (lost) {
+      assert.equal(result, "ended");
+      assert.deepEqual(t.flow.outcome(t.current()), {
+        kind: "disconnect",
+        loser: "B",
+        at: 60100,
+        durationMs: 60000,
+        points: { A: 100000, B: 100000 },
+        wins: { A: 0, B: 0 },
+        chombos: { A: 0, B: 0 },
+      });
+    } else {
+      assert.equal(result, "timeout");
+      assert.equal(t.current().version, 1);
+      assert.equal(await t.flow.receive(t.current(), 60101, sender, input), "rejected");
+      assert.equal(t.current().clock.result, null);
+    }
+  }
+});
+
+test("T07/T20 チョンボ精算で0点なら続行、飛びなら後続の降参を適用しない", async () => {
+  for (const points of [47000, 48000]) {
+    const t = table();
+    await t.flow.start(
+      createClock("match", { A: 1, B: 1 }),
+      { handId: "hand", dealer: "A", points: [points, 199000 - points], deposits: 1, honba: 2 },
+      deal(B, C, "5"),
+    );
+    await t.send("A", "tsumo");
+    assert.equal(t.view("A").board.players.A.points, points - 48000);
+    assert.equal(t.current().clock.result?.kind, points === 47000 ? "settled" : undefined);
+    const input = { type: "surrender", matchId: "match", handId: "hand", version: 1 };
+    assert.equal(
+      await t.flow.receive(t.current(), 101, { seat: "B", generation: 1 }, input),
+      "ended",
+    );
+    const result = t.flow.outcome(t.current());
+    assert.ok(result.kind !== "invalid");
+    assert.equal(result.kind, points === 47000 ? "settled" : "surrender");
+    assert.equal(result.loser, points === 47000 ? "A" : "B");
+    assert.deepEqual(result.chombos, { A: 1, B: 0 });
+    assert.deepEqual(result.points, { A: points - 48000, B: 248000 - points });
+  }
+});
+
 test("T11 切断で山も受付も変えず、重複通知があっても60秒ちょうどから復帰より敗北を優先", async () => {
   for (const elapsed of [59000, 59999, 60000, 60001]) {
     const t = table();

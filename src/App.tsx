@@ -1,7 +1,8 @@
 import { createSignal, onCleanup, onMount, Show } from "solid-js";
-import { Board } from "./board/Board";
+import { SurrenderBoard } from "./board/SurrenderBoard";
 import { createClient, type State } from "./client";
 import { Lobby } from "./lobby/Lobby";
+import { Result } from "./result/Result";
 
 export default function App() {
   const [state, setState] = createSignal<State>();
@@ -29,43 +30,62 @@ export default function App() {
         };
         return (
           <Show
-            when={board()}
+            when={current().finished}
             fallback={
-              <>
-                <Show when={current().ended}>{(message) => <p role="status">{message()}</p>}</Show>
-                <Lobby
-                  session={current().session}
-                  room={current().room}
-                  invitation={current().invitation}
-                  preview={current().preview}
-                  connected={connected()}
-                  busy={current().busy}
-                  error={current().error}
-                  onCommand={(command) => void client.run(command)}
-                />
-              </>
+              <Show
+                when={board()}
+                fallback={
+                  <>
+                    <Show when={current().ended}>
+                      {(message) => <p role="status">{message()}</p>}
+                    </Show>
+                    <Lobby
+                      session={current().session}
+                      room={current().room}
+                      invitation={current().invitation}
+                      preview={current().preview}
+                      connected={connected()}
+                      busy={current().busy}
+                      error={current().error}
+                      onCommand={(command) => void client.run(command)}
+                    />
+                  </>
+                }
+              >
+                {(snapshot) => (
+                  <>
+                    <Show when={!connected()}>
+                      <div role="status">
+                        {current().error || "卓の状態を確認しています。"}
+                        <button
+                          type="button"
+                          disabled={current().busy}
+                          onClick={() => void client.run({ type: "refresh" })}
+                        >
+                          接続を更新
+                        </button>
+                      </div>
+                    </Show>
+                    <SurrenderBoard
+                      snapshot={snapshot()}
+                      connected={connected()}
+                      generation={current().board.generation}
+                      onConfirm={(input) => client.confirm(input)}
+                      onSurrender={(input) => client.surrender(input)}
+                    />
+                  </>
+                )}
+              </Show>
             }
           >
-            {(snapshot) => (
-              <>
-                <Show when={!connected()}>
-                  <div role="status">
-                    {current().error || "卓の状態を確認しています。"}
-                    <button
-                      type="button"
-                      disabled={current().busy}
-                      onClick={() => void client.run({ type: "refresh" })}
-                    >
-                      接続を更新
-                    </button>
-                  </div>
-                </Show>
-                <Board
-                  snapshot={snapshot()}
-                  connected={connected()}
-                  onConfirm={(input) => client.confirm(input)}
-                />
-              </>
+            {(finished) => (
+              <Result
+                finished={finished()}
+                busy={current().busy}
+                error={current().error}
+                onRefresh={() => void client.run({ type: "refresh" })}
+                onLobby={() => client.dismissResult()}
+              />
             )}
           </Show>
         );
