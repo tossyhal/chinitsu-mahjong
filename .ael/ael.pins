@@ -67,6 +67,13 @@
         }
       }
     },
+    "requirement.t05": {
+      "verifier_files": {
+        "src/board/Board.test.tsx": {
+          "content_hash": "fa76df4bb36189affe31c4dd2669289aa78e8428962352e4acf2e7e6ffb021ce"
+        }
+      }
+    },
     "requirement.t06": {
       "verifier_files": {
         "engine/tests/round/scoring.rs": {
@@ -91,6 +98,13 @@
         },
         "worker/table/seat-view.test.ts": {
           "content_hash": "dc58d0da6b98ec2f3d0bae7ecf8b58a235eeabe93c9889ba3a1c53e0c037a87d"
+        }
+      }
+    },
+    "requirement.t14": {
+      "verifier_files": {
+        "src/board/Board.test.tsx": {
+          "content_hash": "fa76df4bb36189affe31c4dd2669289aa78e8428962352e4acf2e7e6ffb021ce"
         }
       }
     },
@@ -158,15 +172,27 @@
     },
     "invariant.no_hints": {
       "verifier_files": {
+        "src/board/Board.test.tsx": {
+          "content_hash": "fa76df4bb36189affe31c4dd2669289aa78e8428962352e4acf2e7e6ffb021ce"
+        },
         "worker/table/seat-view.test.ts": {
           "content_hash": "dc58d0da6b98ec2f3d0bae7ecf8b58a235eeabe93c9889ba3a1c53e0c037a87d"
         }
       }
     },
     "component.client": {
+      "signatures": {
+        "src::board::Board::Board": {
+          "file": "src/board/Board.tsx",
+          "signature_hash": "c45c21e966a4676dd7879f4c3e6ae9a966fbe2ae8d23ae3e174da3bf51c7eee8"
+        }
+      },
       "verifier_files": {
         "src/App.test.tsx": {
           "content_hash": "f74e07055cae5be642a1492eb0b53aede93610ece30792aca78492518410716b"
+        },
+        "src/board/Board.test.tsx": {
+          "content_hash": "fa76df4bb36189affe31c4dd2669289aa78e8428962352e4acf2e7e6ffb021ce"
         }
       }
     },
