@@ -6,6 +6,20 @@
           "content_hash": "6f0ffa2b5c7b1a99c1d1d90b49526f91c28e16fad0f709c2dbd4fd9039028e34"
         }
       }
+    },
+    "component.client": {
+      "verifier_files": {
+        "src/App.test.tsx": {
+          "content_hash": "f74e07055cae5be642a1492eb0b53aede93610ece30792aca78492518410716b"
+        }
+      }
+    },
+    "component.gateway": {
+      "verifier_files": {
+        "worker/index.test.ts": {
+          "content_hash": "05eedd228a50e30b35cd3b7163b5c472fb1291f4182877ae70f40e2b01b1ec0a"
+        }
+      }
     }
   }
 }
