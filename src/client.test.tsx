@@ -11,6 +11,37 @@ const preview = {
   mode: "deathmatch" as const,
 };
 const token = "a".repeat(64);
+const emptyStatisticsRecord = {
+  wins: 0,
+  losses: 0,
+  draws: 0,
+  bestStreak: 0,
+  netPoints: 0,
+  busts: 0,
+  knockouts: 0,
+  scoredGames: 0,
+};
+const statistics = {
+  overall: {
+    ...emptyStatisticsRecord,
+    wins: 2,
+    losses: 1,
+    draws: 1,
+    bestStreak: 2,
+    scoredGames: 3,
+    netPoints: 3000,
+  },
+  deathmatch: {
+    ...emptyStatisticsRecord,
+    wins: 1,
+    losses: 1,
+    bestStreak: 1,
+    scoredGames: 2,
+    netPoints: -1000,
+  },
+  east: { ...emptyStatisticsRecord, wins: 1, bestStreak: 1, scoredGames: 1, netPoints: 4000 },
+  half: emptyStatisticsRecord,
+};
 const room: RoomView = {
   roomId: preview.roomId,
   mode: "deathmatch",
@@ -86,6 +117,189 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
   sockets.length = 0;
+});
+
+it("本人がロビーで戦績を開いたときだけ一度取得する", async () => {
+  const app = setup();
+  app.reply(session);
+  app.reply({ room: null });
+  await app.client.start();
+  expect(app.requests.map((request) => request.path)).toEqual(["/api/session", "/api/room"]);
+  expect(app.state.statistics).toEqual({ status: "closed" });
+
+  const respond = app.defer();
+  const first = app.client.openStatistics();
+  const duplicate = app.client.openStatistics();
+  expect(app.state.statistics).toEqual({ status: "loading" });
+  expect(app.requests.at(-1)).toEqual({
+    path: "/api/statistics",
+    body: { sessionId: session.sessionId },
+  });
+  expect(app.requests).toHaveLength(3);
+  const [, init] = app.fetch.mock.calls[2];
+  expect(init.method).toBe("POST");
+  expect(init.cache).toBe("no-store");
+  expect(new Headers(init.headers).get("X-Chinitsu")).toBe("1");
+  expect(new Headers(init.headers).get("Content-Type")).toBe("application/json");
+  respond(Response.json(statistics));
+  await Promise.all([first, duplicate]);
+  expect(app.state.statistics).toEqual({ status: "ready", data: statistics });
+  await app.client.openStatistics();
+  expect(app.requests).toHaveLength(3);
+});
+
+it("破棄後に取得が完了しても状態を通知しない", async () => {
+  const app = setup();
+  app.reply(session);
+  app.reply({ room: null });
+  await app.client.start();
+  const reply = app.defer();
+  const pending = app.client.openStatistics();
+  const before = app.state;
+  app.client.dispose();
+  reply(Response.json(statistics));
+  await pending;
+  expect(app.state).toBe(before);
+});
+
+it.each([200, 401])("閉じて開き直した後の古い戦績応答 %s を無視する", async (status) => {
+  const app = setup();
+  app.reply(session);
+  app.reply({ room: null });
+  await app.client.start();
+  const oldReply = app.defer();
+  const oldRequest = app.client.openStatistics();
+  const signal = app.fetch.mock.calls.at(-1)?.[1].signal;
+  app.client.closeStatistics();
+  expect(signal?.aborted).toBe(true);
+  expect(app.state.statistics).toEqual({ status: "closed" });
+  const newReply = app.defer();
+  const newRequest = app.client.openStatistics();
+  oldReply(Response.json(status === 200 ? statistics : {}, { status }));
+  await oldRequest;
+  expect(app.state.statistics).toEqual({ status: "loading" });
+  expect(app.state.session).toEqual(session);
+  newReply(Response.json(statistics));
+  await newRequest;
+  expect(app.state.statistics).toEqual({ status: "ready", data: statistics });
+});
+
+it.each([200, 401])("新しい戦績の表示後に届いた古い応答 %s を無視する", async (status) => {
+  const app = setup();
+  app.reply(session);
+  app.reply({ room: null });
+  await app.client.start();
+  const oldReply = app.defer();
+  const oldRequest = app.client.openStatistics();
+  app.client.closeStatistics();
+  const current = {
+    overall: emptyStatisticsRecord,
+    deathmatch: emptyStatisticsRecord,
+    east: emptyStatisticsRecord,
+    half: emptyStatisticsRecord,
+  };
+  app.reply(current);
+  await app.client.openStatistics();
+  oldReply(Response.json(status === 200 ? statistics : {}, { status }));
+  await oldRequest;
+  expect(app.state.session).toEqual(session);
+  expect(app.state.statistics).toEqual({ status: "ready", data: current });
+});
+
+it("失敗後に再試行でき、戦績取得の401では本人の状態を破棄する", async () => {
+  const app = setup();
+  app.reply(session);
+  app.reply({ room: null });
+  await app.client.start();
+  app.reply({}, 503);
+  await app.client.openStatistics();
+  expect(app.state.statistics.status).toBe("error");
+  app.reply(statistics);
+  await app.client.openStatistics();
+  expect(app.state.statistics).toEqual({ status: "ready", data: statistics });
+  app.client.closeStatistics();
+  app.reply({}, 401);
+  await app.client.openStatistics();
+  expect(app.state.session).toBeNull();
+  expect(app.state.statistics).toEqual({ status: "closed" });
+  expect(app.state.error).toContain("セッションが切れました");
+  const count = app.requests.length;
+  await app.client.openStatistics();
+  expect(app.requests).toHaveLength(count);
+});
+
+it("別の通信での失効と別ゲストへの切替後、以前の戦績は現れない", async () => {
+  const app = setup();
+  app.reply(session);
+  app.reply({ room: null });
+  await app.client.start();
+  const oldReply = app.defer();
+  const oldRequest = app.client.openStatistics();
+  app.reply({}, 401);
+  await app.client.run({ type: "refresh" });
+  expect(app.state.session).toBeNull();
+  expect(app.state.statistics).toEqual({ status: "closed" });
+  const other = { nickname: "別のゲスト", sessionId: crypto.randomUUID() };
+  app.reply(other);
+  await app.client.run({ type: "guest", nickname: other.nickname });
+  const newReply = app.defer();
+  const newRequest = app.client.openStatistics();
+  oldReply(Response.json(statistics));
+  await oldRequest;
+  expect(app.state.session).toEqual(other);
+  expect(app.state.statistics).toEqual({ status: "loading" });
+  const otherStatistics = {
+    overall: emptyStatisticsRecord,
+    deathmatch: emptyStatisticsRecord,
+    east: emptyStatisticsRecord,
+    half: emptyStatisticsRecord,
+  };
+  newReply(Response.json(otherStatistics));
+  await newRequest;
+  expect(app.state.statistics).toEqual({ status: "ready", data: otherStatistics });
+  expect(app.requests.at(-1)).toEqual({
+    path: "/api/statistics",
+    body: { sessionId: other.sessionId },
+  });
+});
+
+it("ロビーから移動すると取得を取り消し、遅着も反映しない", async () => {
+  const app = setup();
+  app.reply(session);
+  app.reply({ room: null });
+  await app.client.start();
+  const oldReply = app.defer();
+  const oldRequest = app.client.openStatistics();
+  app.reply({ room: { ...room, seat: "A" } });
+  await app.client.run({ type: "create" });
+  expect(app.state.statistics).toEqual({ status: "closed" });
+  const count = app.requests.length;
+  await app.client.openStatistics();
+  expect(app.requests).toHaveLength(count);
+  oldReply(Response.json(statistics));
+  await oldRequest;
+  expect(app.state.statistics).toEqual({ status: "closed" });
+  app.client.dispose();
+});
+
+it.each([
+  { ...statistics, overall: { ...statistics.overall, wins: -1 } },
+  { ...statistics, overall: { ...statistics.overall, scoredGames: 5 } },
+  { ...statistics, deathmatch: { ...statistics.deathmatch, scoredGames: 1 } },
+  { ...statistics, east: emptyStatisticsRecord },
+  { ...statistics, overall: { ...statistics.overall, netPoints: "3000" } },
+  { ...statistics, east: null },
+])("不正な戦績応答を表示せず再試行可能にする %#", async (response) => {
+  const app = setup();
+  app.reply(session);
+  app.reply({ room: null });
+  await app.client.start();
+  app.reply(response);
+  await app.client.openStatistics();
+  expect(app.state.statistics.status).toBe("error");
+  app.reply(statistics);
+  await app.client.openStatistics();
+  expect(app.state.statistics).toEqual({ status: "ready", data: statistics });
 });
 
 it("招待を履歴から除き、再開時には確認だけを行い、明示参加で初めて席を要求する", async () => {

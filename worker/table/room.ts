@@ -112,7 +112,14 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
           result.at,
         );
       } else {
-        await finishMatch(this.env.DB, lobby.roomId, hand.clock.matchId, { A, B }, result);
+        await finishMatch(
+          this.env.DB,
+          lobby.roomId,
+          hand.clock.matchId,
+          { A, B },
+          result,
+          hand.match.mode,
+        );
       }
     } catch {
       // 成功後の応答消失とも区別できない。同じ対戦・予約で再照合する。

@@ -9,6 +9,7 @@ import {
   type LobbyEvent,
 } from "./interaction";
 import type { GameMode, LobbyProps } from "./protocol";
+import { Statistics } from "./StatisticsPanel";
 import "./lobby.css";
 
 export type { LobbyCommand, LobbyProps, RoomView } from "./protocol";
@@ -324,6 +325,17 @@ export function Lobby(props: LobbyProps) {
             </section>
           )}
         </Match>
+        <Match
+          when={
+            props.session && !props.room && !props.preview && props.statistics.status !== "closed"
+          }
+        >
+          <Statistics
+            state={props.statistics}
+            onRetry={props.onOpenStatistics}
+            onClose={props.onCloseStatistics}
+          />
+        </Match>
         <Match when={previewKey(props.preview)} keyed>
           {(key) => (
             <section class="lobby-section" aria-labelledby="preview-heading">
@@ -360,6 +372,9 @@ export function Lobby(props: LobbyProps) {
         <Match when={props.session}>
           <section class="lobby-section" aria-labelledby="create-heading">
             <h2 id="create-heading">対局を始める</h2>
+            <button type="button" disabled={disabled()} onClick={props.onOpenStatistics}>
+              自分の戦績を見る
+            </button>
             <label for="lobby-mode">対局形式</label>
             <select
               id="lobby-mode"
