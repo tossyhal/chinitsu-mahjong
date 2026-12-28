@@ -8,7 +8,7 @@ impl.Bind(ref.component("gateway")) {
         impl.symbol("roomCommand", "worker/room-gateway.ts")
         impl.symbol("connect", "worker/room-gateway.ts")
     ]
-    verified_by = [impl.file("worker/room-gateway.test.ts", "送信元、公開セッション識別子、卓、確定した席予約の照合。")]
+    verified_by = [impl.file("worker/room-gateway.test.ts", "送信元、公開セッション識別子、卓、確定した席予約と待機操作の接続IDの照合。")]
 }
 
 impl.Bind(ref.component("gateway").operation("admit")) {
@@ -37,7 +37,10 @@ impl.Bind(ref.requirement("t12")) {
     verified_by = [impl.file("tests/table.test.mjs", "他席の手牌ID、座席の自己申告、操作IDの再送と精算。")]
 }
 impl.Bind(ref.requirement("t17")) {
-    verified_by = [impl.file("tests/table.test.mjs", "明示的な引き継ぎ後に同じ受付を維持し、旧世代の自動復帰を拒否する。")]
+    verified_by = [
+        impl.file("tests/table.test.mjs", "明示的な引き継ぎ後に同じ受付を維持し、旧世代の自動復帰、旧接続や別席からの準備・部屋削除を拒否する。")
+        impl.file("worker/room-gateway.test.ts", "待機操作は未確定席や接続IDの欠落を拒否し、認証済みセッションの世代を卓へ渡す。")
+    ]
 }
 impl.Bind(ref.requirement("t23")) {
     verified_by = [impl.file("tests/table.test.mjs", "ローカルの実接続を双方とも閉じ、10秒経過後の無効と両者の再着席を確認する。")]

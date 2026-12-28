@@ -103,6 +103,28 @@ describe("卓への接続", () => {
     expect((await open(protocols.replace(roomId, crypto.randomUUID()))).status).toBe(403);
     expect(getByName).not.toHaveBeenCalled();
   });
+  it("T17 待機操作は接続IDと認証済みのセッション・確定席だけを卓へ渡す", async () => {
+    const connectionId = crypto.randomUUID();
+    for (const type of ["ready", "leave"]) {
+      const fields = { type, roomId, revision: 1 };
+      expect((await post(fields)).status).toBe(400);
+      expect((await post({ ...fields, connectionId: 1 })).status).toBe(400);
+      expect((await post({ ...fields, connectionId, sessionGeneration: 99 })).status).toBe(400);
+      vi.mocked(currentSeat).mockResolvedValueOnce({ ...seat, confirmed: false });
+      expect((await post({ ...fields, connectionId })).status).toBe(409);
+      send.mockResolvedValueOnce(Response.json(null));
+      expect((await post({ ...fields, connectionId })).status).toBe(200);
+      expect(await send.mock.lastCall![0].json()).toMatchObject({
+        type,
+        seat,
+        revision: 1,
+        connectionId,
+        sessionId: guest.sessionId,
+        sessionGeneration: guest.generation,
+      });
+    }
+    expect(send).toHaveBeenCalledTimes(2);
+  });
   it("T10/T13 認証後に改名・予約された未確定席を古い名前で復元しない", async () => {
     vi.mocked(currentSeat).mockResolvedValue({ ...seat, confirmed: false });
     vi.mocked(authenticateGuest)

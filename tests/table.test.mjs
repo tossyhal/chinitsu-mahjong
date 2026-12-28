@@ -206,10 +206,10 @@ async function start(visitorName = "西", mode) {
   assert.equal(joined.room.names.A, "東");
   const a = A.connect(roomId),
     b = B.connect(roomId);
+  const [leftLobby, rightLobby] = await Promise.all([a.next("lobby"), b.next("lobby")]);
+  await A.call("ready", { roomId, revision, connectionId: leftLobby.connectionId });
   await Promise.all([a.next("lobby"), b.next("lobby")]);
-  await A.call("ready", { roomId, revision });
-  await Promise.all([a.next("lobby"), b.next("lobby")]);
-  await B.call("ready", { roomId, revision });
+  await B.call("ready", { roomId, revision, connectionId: rightLobby.connectionId });
   const [left, right] = await Promise.all([a.next("snapshot"), b.next("snapshot")]);
   assert.equal(left.snapshot.board.seat, "A");
   assert.equal(right.snapshot.board.seat, "B");
@@ -326,9 +326,15 @@ test("T10/T20 退室の保存後に停止してもその予約だけを解放し
   await scheduled();
   const joined = await socket.next("lobby");
   assert.equal(joined.room.names.B, "退出保留");
-  await host.call("ready", { roomId, revision: joined.room.revision });
+  const other = visitor.connect(roomId);
+  const { connectionId } = await other.next("lobby");
+  await host.call("ready", {
+    roomId,
+    revision: joined.room.revision,
+    connectionId: joined.connectionId,
+  });
   assert.equal((await socket.next("lobby")).room.ready.A, true);
-  await visitor.call("leave", { roomId, revision: joined.room.revision }, 503);
+  await visitor.call("leave", { roomId, revision: joined.room.revision, connectionId }, 503);
   await visitor.call("create", {}, 409);
   await guest("退出再開");
   await scheduled();
@@ -341,7 +347,11 @@ test("T10/T20 退室の保存後に停止してもその予約だけを解放し
   assert.ok(rejoined.room.revision > joined.room.revision);
   await scheduled();
   assert.deepEqual((await visitor.call("refresh")).room, rejoined.room);
-  await host.call("leave", { roomId, revision: rejoined.room.revision });
+  await host.call("leave", {
+    roomId,
+    revision: rejoined.room.revision,
+    connectionId: joined.connectionId,
+  });
 });
 
 for (const [mode, hands] of [
@@ -635,6 +645,38 @@ test("T11/T20 降参保存後のD1障害で次戦を止め、再接続で戦績�
   }
 });
 
+test("T10/T17 待機室の引き継ぎ後は旧接続や他席からの準備・削除を受け付けない", async () => {
+  const host = await guest("部屋主");
+  const visitor = await guest("参加者");
+  const {
+    room: { roomId },
+    invitation: { code },
+  } = await host.call("create");
+  const {
+    room: { revision },
+  } = await visitor.call("join", { roomId, invite: { code } });
+  const old = host.connect(roomId);
+  const previous = await old.next("lobby");
+  const other = await visitor.connect(roomId).next("lobby");
+  const next = host.connect(roomId);
+  const current = await next.next("lobby");
+  assert.equal(current.generation, previous.generation + 1);
+  await old.next("replaced");
+  for (const type of ["ready", "leave"]) {
+    await host.call(type, { roomId, revision, connectionId: previous.connectionId }, 409);
+    await host.call(type, { roomId, revision, connectionId: other.connectionId }, 409);
+    await host.call(type, { roomId, revision }, 400);
+  }
+  assert.ok(current.connectionId && !JSON.stringify(other).includes(current.connectionId));
+  const refreshed = await host.call("refresh");
+  assert.ok(!JSON.stringify(refreshed).includes(current.connectionId));
+  assert.deepEqual(refreshed.room.ready, { A: false, B: false });
+  await host.call("ready", { roomId, revision, connectionId: current.connectionId });
+  assert.equal((await next.next("lobby")).room.ready.A, true);
+  await host.call("leave", { roomId, revision, connectionId: current.connectionId });
+  assert.equal((await visitor.call("refresh")).room, null);
+});
+
 test("T10 退出で準備を解除し、削除後に両者の席と招待を残さない", async () => {
   const A = await guest("北");
   const B = await guest("南");
@@ -644,12 +686,14 @@ test("T10 退出で準備を解除し、削除後に両者の席と招待を残�
   const invite = { token: invitation.token };
   const joined = await B.call("join", { roomId, invite });
   const revision = joined.room.revision;
-  await A.call("ready", { roomId, revision });
-  await B.call("leave", { roomId, revision });
+  const { connectionId } = await A.connect(roomId).next("lobby");
+  const visitor = await B.connect(roomId).next("lobby");
+  await A.call("ready", { roomId, revision, connectionId });
+  await B.call("leave", { roomId, revision, connectionId: visitor.connectionId });
   const reopened = await B.call("join", { roomId, invite });
   assert.deepEqual(reopened.room.ready, { A: false, B: false });
-  await A.call("ready", { roomId, revision }, 409);
-  await A.call("leave", { roomId, revision: reopened.room.revision });
+  await A.call("ready", { roomId, revision, connectionId }, 409);
+  await A.call("leave", { roomId, revision: reopened.room.revision, connectionId });
   for (const client of [A, B]) assert.equal((await client.call("refresh")).room, null);
   await B.call("preview", { invite }, 404);
 });

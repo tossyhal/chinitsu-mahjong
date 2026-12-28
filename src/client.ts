@@ -114,6 +114,7 @@ export function createClient(onState: (state: State) => void) {
   let statisticsRequest: AbortController | null = null;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let generation: number | null = null;
+  let connectionId: string | null = null;
   let invite: Invite | null = null;
   let socket: WebSocket | null = null;
   let channel = createBoardChannel(onBoard);
@@ -154,6 +155,7 @@ export function createClient(onState: (state: State) => void) {
     clearTimeout(retry);
     const previous = socket;
     socket = null;
+    connectionId = null;
     generation = null;
     channel.dispose();
     previous?.close();
@@ -309,7 +311,12 @@ export function createClient(onState: (state: State) => void) {
         });
         return;
       }
+      if (typeof message.connectionId !== "string" || !message.connectionId) {
+        ws.close(4000, "resync");
+        return;
+      }
       generation = id;
+      connectionId = message.connectionId;
       update({
         room: next,
         board: { snapshot: null, generation, connection: "connected" },
@@ -320,6 +327,7 @@ export function createClient(onState: (state: State) => void) {
     ws.addEventListener("close", (event) => {
       if (socket !== ws) return;
       socket = null;
+      connectionId = null;
       const last = generation;
       if (last === null || event.code === 1008) {
         update({ error: offline });
@@ -347,9 +355,10 @@ export function createClient(onState: (state: State) => void) {
     let target: object = type === "refresh" && room ? { roomId: room.roomId } : {};
     if (type === "create" && command.mode !== undefined) target = { mode: command.mode };
     if (type === "ready" || type === "leave") {
-      if (room?.status !== "waiting" || state.board.connection !== "connected") return;
+      if (room?.status !== "waiting" || state.board.connection !== "connected" || !connectionId)
+        return;
       if (type === "ready" && room.ready[room.seat]) return;
-      target = { roomId: room.roomId, revision: room.revision };
+      target = { roomId: room.roomId, revision: room.revision, connectionId };
     } else if (type === "join") {
       if (!preview || !invite) return;
       target = { roomId: preview.roomId, invite };
