@@ -3,7 +3,7 @@ import { createClient, type State } from "./client";
 import type { RoomView } from "./lobby/protocol";
 import type { BoardSnapshot, ConfirmedInput } from "./board/protocol";
 
-const session = { nickname: "友人", sessionId: crypto.randomUUID() };
+const session = { nickname: "友人", nicknameVersion: 0, sessionId: crypto.randomUUID() };
 const preview = {
   roomId: crypto.randomUUID(),
   nickname: "部屋主",
@@ -130,11 +130,11 @@ it("名前変更は本人のセッションに一度だけ送り、成功を確�
   const pending = app.client.run(rename);
   await app.client.run(rename);
   expect(app.requests.slice(2)).toEqual([
-    { path: "/api/session", body: { ...rename, sessionId: session.sessionId } },
+    { path: "/api/session", body: { ...rename, nicknameVersion: 0, sessionId: session.sessionId } },
   ]);
   expect(app.state.busy).toBe(true);
   expect(app.state.session).toEqual(session);
-  const renamed = { ...session, nickname: rename.nickname };
+  const renamed = { ...session, nickname: rename.nickname, nicknameVersion: 5000 };
   respond(Response.json({ ...renamed, generation: 1, expiresAt: 100_000 }));
   await pending;
   expect(app.state.session).toEqual(renamed);
@@ -167,6 +167,55 @@ it("名前変更に失敗したり、応答が要求と違ったりしても別�
   const count = app.requests.length;
   await app.client.run(rename);
   expect(app.requests).toHaveLength(count);
+});
+
+it("改名の応答消失後は本人名を再照合し、別タブの変更を上書きしない", async () => {
+  const app = setup();
+  app.reply(session);
+  app.reply({ room: null });
+  await app.client.start();
+  const other = { ...session, nickname: "別タブの変更", nicknameVersion: 12_000 };
+  app.reply({}, 503);
+  app.reply(other);
+  await app.client.run(rename);
+  expect(app.requests.at(-1)).toEqual({ path: "/api/session", body: { type: "resume" } });
+  expect(app.state.session).toEqual(other);
+  expect(app.state.error).not.toBe("");
+});
+
+it.each([409, 503])(
+  "名前変更の %s でも再取得で保存済みなら反映し、次回は新しい版で送る",
+  async (status) => {
+    const app = setup();
+    app.reply(session);
+    app.reply({ room: null });
+    await app.client.start();
+    const saved = { ...session, nickname: rename.nickname, nicknameVersion: 12000 };
+    app.reply({}, status);
+    app.reply(saved);
+    await app.client.run(rename);
+    expect(app.state.session).toEqual(saved);
+    expect(app.state.error).toBe("");
+    app.reply({}, 429);
+    await app.client.run({ type: "rename", nickname: session.nickname });
+    expect(app.requests.at(-1)?.body).toEqual({
+      type: "rename",
+      ...session,
+      nicknameVersion: 12000,
+    });
+    expect(app.state.session).toEqual(saved);
+  },
+);
+
+it("同じ部屋の同じ席に別タブで入り直しても本人名を更新する", async () => {
+  const app = setup();
+  app.reply(session);
+  app.reply({ room });
+  await app.client.start();
+  sockets[0].message({ type: "lobby", room, generation: 1 });
+  app.reply({ room: { ...room, revision: 3, names: { ...room.names, B: rename.nickname } } });
+  await app.client.run({ type: "refresh" });
+  expect(app.state.session?.nickname).toBe(rename.nickname);
 });
 
 it("別タブでの改名後に待機室を開いたときは本人の表示名も合わせる", async () => {
@@ -322,7 +371,7 @@ it("別の通信での失効と別ゲストへの切替後、以前の戦績は�
   await app.client.run({ type: "refresh" });
   expect(app.state.session).toBeNull();
   expect(app.state.statistics).toEqual({ status: "closed" });
-  const other = { nickname: "別のゲスト", sessionId: crypto.randomUUID() };
+  const other = { nickname: "別のゲスト", nicknameVersion: 0, sessionId: crypto.randomUUID() };
   app.reply(other);
   await app.client.run({ type: "guest", nickname: other.nickname });
   const newReply = app.defer();

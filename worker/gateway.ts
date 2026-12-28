@@ -67,8 +67,8 @@ export async function statistics(request: Request, db: D1Database | undefined): 
   return summary ? reply(200, summary) : reply(401);
 }
 
-function sessionView({ nickname, sessionId, generation, expiresAt }: Guest) {
-  return { nickname, sessionId, generation, expiresAt };
+function sessionView({ nickname, nicknameVersion, sessionId, generation, expiresAt }: Guest) {
+  return { nickname, nicknameVersion, sessionId, generation, expiresAt };
 }
 
 export async function session(request: Request, db: D1Database | undefined): Promise<Response> {
@@ -79,7 +79,8 @@ export async function session(request: Request, db: D1Database | undefined): Pro
   const register = type === "guest" && size === 2 && typeof nickname === "string";
   const rename =
     type === "rename" &&
-    size === 3 &&
+    size === 4 &&
+    Number.isSafeInteger(input.nicknameVersion) &&
     typeof nickname === "string" &&
     typeof sessionId === "string";
   if (!register && !rename && !(type === "resume" && size === 1)) return reply(400);
@@ -89,10 +90,14 @@ export async function session(request: Request, db: D1Database | undefined): Pro
     const current = await authenticateGuest(db, request.headers.get("Cookie"), now);
     if (rename) {
       if (!current || current.sessionId !== sessionId) return reply(401);
-      const result = await renameGuest(db, current, nickname, Date.now());
+      if (input.nicknameVersion !== current.nicknameVersion) return reply(409);
+      if (nickname === current.nickname) return reply(200, sessionView(current));
+      const nicknameVersion = Date.now();
+      if (nicknameVersion - current.nicknameVersion < 5_000) return reply(429);
+      const result = await renameGuest(db, current, nickname, nicknameVersion);
       if (result === "invalid") return reply(400);
       if (result !== "renamed") return reply(409);
-      return reply(200, sessionView({ ...current, nickname }));
+      return reply(200, sessionView({ ...current, nickname, nicknameVersion }));
     }
     if (!register) return current ? reply(200, sessionView(current)) : reply(401);
     if (current) return reply(409);

@@ -22,7 +22,7 @@ const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{1
 
 function setup(path = ":memory:", migrated = true) {
   const db = new DatabaseSync(path);
-  for (const name of ["results", "guests", "seats"]) {
+  for (const name of ["results", "guests", "seats", "nickname-version"]) {
     db.exec(readFileSync(new URL(`./${name}.sql`, import.meta.url), "utf8"));
   }
   if (migrated) db.exec(readFileSync(new URL("./room-mode.sql", import.meta.url), "utf8"));

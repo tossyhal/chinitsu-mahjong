@@ -167,7 +167,7 @@ export function transition(
         if (!validNickname(request.nickname)) {
           return { state: { ...state, rename: { ...state.rename, invalid: true } } };
         }
-        if (request.nickname === state.rename.originalNickname) {
+        if (request.nickname === state.rename.originalNickname && !context.error) {
           return { state: { ...state, rename: null } };
         }
         command = request;

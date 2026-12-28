@@ -182,7 +182,7 @@ async function guest(nickname) {
     return response.json();
   }
   async function session(type, fields = {}, status = 200) {
-    const body = type === "resume" ? { type } : { type, sessionId, ...fields };
+    const body = type === "resume" ? { type } : { type, sessionId, nicknameVersion: 0, ...fields };
     const response = await post("session", body, cookie, status);
     assert.equal(response.headers.has("Set-Cookie"), false);
     return response.json();
@@ -422,6 +422,20 @@ for (const [mode, hands] of [
   });
 }
 
+test("T13/T21 名前の変更を連打しても、古いタブからの再送でも上書きしない", async () => {
+  const player = await guest("元の名前");
+  const first = { nickname: "変更先", nicknameVersion: 0 };
+  const updated = await player.session("rename", first);
+  assert.ok(updated.nicknameVersion > 0);
+  await player.session("rename", { ...first, nickname: "旧タブ" }, 409);
+  await player.session(
+    "rename",
+    { nickname: "連打", nicknameVersion: updated.nicknameVersion },
+    429,
+  );
+  assert.deepEqual(await player.session("resume"), updated);
+});
+
 test("T10/T13/T21 本人の名前変更後も戦績を保持し、着席中の招待名は固定する", async () => {
   const { host, visitor, a, b, initial } = await start();
   const before = await host.session("resume");
@@ -436,13 +450,13 @@ test("T10/T13/T21 本人の名前変更後も戦績を保持し、着席中の�
   await host.session("rename", { nickname: `${nickname}長` }, 400);
   await host.session("rename", { nickname: "東\u202e西" }, 400);
   assert.deepEqual(await host.session("resume"), before);
-  const renamed = { ...before, nickname };
-  assert.deepEqual(await host.session("rename", { nickname }), renamed);
+  const renamed = await host.session("rename", { nickname });
+  assert.ok(renamed.nicknameVersion > before.nicknameVersion);
+  assert.deepEqual(renamed, { ...before, nickname, nicknameVersion: renamed.nicknameVersion });
   assert.deepEqual(await host.session("resume"), renamed);
   assert.deepEqual(await host.statistics(), stats);
   const { room, invitation } = await host.call("create");
   assert.equal(room.names.A, nickname);
-  await host.session("rename", { nickname: "待機中" }, 409);
   const invite = { code: invitation.code };
   assert.equal((await visitor.call("preview", { invite })).preview.nickname, nickname);
   await visitor.session("rename", { nickname });
@@ -625,6 +639,7 @@ test("T10 退出で準備を解除し、削除後に両者の席と招待を残�
   const A = await guest("北");
   const B = await guest("南");
   const { room, invitation } = await A.call("create");
+  await A.session("rename", { nickname: "待機中" }, 409);
   const { roomId } = room;
   const invite = { token: invitation.token };
   const joined = await B.call("join", { roomId, invite });

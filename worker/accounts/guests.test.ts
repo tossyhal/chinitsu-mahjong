@@ -16,6 +16,7 @@ function setup(path = ":memory:") {
   db.exec(readFileSync(new URL("./results.sql", import.meta.url), "utf8"));
   db.exec(readFileSync(new URL("./guests.sql", import.meta.url), "utf8"));
   db.exec(readFileSync(new URL("./seats.sql", import.meta.url), "utf8"));
+  db.exec(readFileSync(new URL("./nickname-version.sql", import.meta.url), "utf8"));
   return db;
 }
 
@@ -173,7 +174,7 @@ test("T13 未着席の本人はID・セッション・戦績を変えず同名�
   const stats = db.prepare("SELECT * FROM player_stats ORDER BY player_id").all();
 
   assert.equal(await renameGuest(store, issued.guest, other.guest.nickname, now), "renamed");
-  const renamed = { ...issued.guest, nickname: other.guest.nickname };
+  const renamed = { ...issued.guest, nickname: other.guest.nickname, nicknameVersion: now };
   assert.deepEqual(await authenticateGuest(store, issued.cookie.split(";")[0], now), renamed);
   assert.deepEqual(await authenticateGuest(store, other.cookie.split(";")[0], now), other.guest);
   assert.equal(await renameGuest(store, renamed, renamed.nickname, now), "renamed");
@@ -217,7 +218,7 @@ test("T13 名前変更も登録時と同じ見た目の文字数・空白・制�
   let current = issued.guest;
   for (const nickname of ["索", "は\u3099".repeat(12), "👩🏽‍💻".repeat(12), "🇯🇵".repeat(12)]) {
     assert.equal(await renameGuest(store, current, nickname, now), "renamed");
-    current = { ...current, nickname };
+    current = { ...current, nickname, nicknameVersion: now };
     assert.deepEqual(await authenticateGuest(store, issued.cookie.split(";")[0], now), current);
   }
 });
@@ -241,7 +242,7 @@ test("T13・T21 名前変更は別人のセッション・旧世代・古い名�
 
   const expiresAt = issued.guest.expiresAt;
   assert.equal(await renameGuest(store, issued.guest, "新しい名前", expiresAt - 1), "renamed");
-  const renamed = { ...issued.guest, nickname: "新しい名前" };
+  const renamed = { ...issued.guest, nickname: "新しい名前", nicknameVersion: expiresAt - 1 };
   assert.equal(await renameGuest(store, issued.guest, "古い名前", expiresAt - 1), "conflict");
   assert.equal(
     await renameGuest(store, issued.guest, issued.guest.nickname, expiresAt - 1),
@@ -253,6 +254,18 @@ test("T13・T21 名前変更は別人のセッション・旧世代・古い名�
     await authenticateGuest(store, issued.cookie.split(";")[0], expiresAt - 1),
     renamed,
   );
+});
+
+test("T13 同じ名前に戻した後も変更前の版からは上書きできない", async () => {
+  using db = setup();
+  const store = sqlite(db);
+  const issued = await createGuest(store, "元の名前", now);
+  assert.ok(issued);
+  const { guest } = issued;
+  assert.equal(await renameGuest(store, guest, "変更", now), "renamed");
+  const next = { ...guest, nickname: "変更", nicknameVersion: now };
+  assert.equal(await renameGuest(store, next, guest.nickname, now + 5000), "renamed");
+  assert.equal(await renameGuest(store, guest, "遅着", now + 10000), "conflict");
 });
 
 test("T13 同じ認証時点からの2つの名前変更は一つだけ成功する", async () => {
@@ -273,6 +286,7 @@ test("T13 同じ認証時点からの2つの名前変更は一つだけ成功す
   assert.deepEqual(await authenticateGuest(right, issued.cookie.split(";")[0], now), {
     ...issued.guest,
     nickname,
+    nicknameVersion: now,
   });
 });
 

@@ -5,7 +5,7 @@ import { isStatistics, type StatisticsState } from "./lobby/statistics";
 import { isMatchResult, sameMatchResult, type FinishedMatch } from "./result/protocol";
 
 export type State = {
-  session: { nickname: string; sessionId: string } | null;
+  session: { nickname: string; nicknameVersion: number; sessionId: string } | null;
   room: RoomView | null;
   invitation: { token: string; code: string } | null;
   preview: RoomPreview | null;
@@ -24,6 +24,19 @@ const offline = "通信できませんでした。接続を確認して更新し
 
 function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function readSession(data: Record<string, unknown>) {
+  const { nickname, nicknameVersion, sessionId } = data;
+  if (
+    typeof nickname !== "string" ||
+    typeof sessionId !== "string" ||
+    typeof nicknameVersion !== "number" ||
+    !Number.isSafeInteger(nicknameVersion) ||
+    nicknameVersion < 0
+  )
+    throw new Error();
+  return { nickname, nicknameVersion, sessionId };
 }
 
 function isGameMode(value: unknown): value is GameMode {
@@ -355,23 +368,31 @@ export function createClient(onState: (state: State) => void) {
     update({ busy: true, error: "" });
     try {
       let sessionId = session?.sessionId;
-      if (type === "rename") {
-        const body = { type, sessionId, nickname: command.nickname };
-        const data = await post("/api/session", body, signal);
+      if (type === "rename" && session) {
+        const body = {
+          type,
+          sessionId,
+          nickname: command.nickname,
+          nicknameVersion: session.nicknameVersion,
+        };
+        const updated = readSession(await post("/api/session", body, signal));
         signal.throwIfAborted();
-        if (!sessionId || data.sessionId !== sessionId || data.nickname !== command.nickname)
+        if (
+          updated.sessionId !== sessionId ||
+          updated.nickname !== command.nickname ||
+          (updated.nickname !== session.nickname &&
+            updated.nicknameVersion <= session.nicknameVersion)
+        )
           throw new Error();
-        update({ session: { nickname: command.nickname, sessionId } });
+        update({ session: updated });
         return;
       }
       if (!sessionId) {
         const body = type === "guest" ? command : { type: "resume" };
-        const guest = await post("/api/session", body, signal);
+        const guest = readSession(await post("/api/session", body, signal));
         signal.throwIfAborted();
-        if (typeof guest.nickname !== "string" || typeof guest.sessionId !== "string")
-          throw new Error();
         sessionId = guest.sessionId;
-        update({ session: { nickname: guest.nickname, sessionId } });
+        update({ session: guest });
         if (type === "guest" && !invite) return;
       }
       if (invite && (type === "preview" || type === "guest" || (type === "refresh" && !preview))) {
@@ -474,7 +495,8 @@ export function createClient(onState: (state: State) => void) {
         invitation = { token: info.token, code: info.code };
       }
       const nickname = next.names[next.seat];
-      if (nickname === null) throw new Error();
+      if (nickname === null || !state.session) throw new Error();
+      const member = { ...state.session, nickname };
       if (
         !sameSeat ||
         channel.state.connection === "disposed" ||
@@ -482,16 +504,40 @@ export function createClient(onState: (state: State) => void) {
         state.finished?.status === "pending"
       )
         reset({
-          session: { sessionId, nickname },
+          session: member,
           room: next,
           invitation,
           finished: sameSeat ? state.finished : null,
         });
-      else update({ room: next, invitation });
+      else update({ session: member, room: next, invitation });
       if (type === "create" || type === "join" || type === "refresh") connect(null);
     } catch (cause) {
       if (signal.aborted) return;
-      const status = cause instanceof Response ? cause.status : 0;
+      let status = cause instanceof Response ? cause.status : 0;
+      if (type === "rename" && (status === 409 || status === 0 || status >= 500)) {
+        // 保存後に応答だけ失った場合も、編集開始時の名前に戻したと仮定しない。
+        try {
+          const current = readSession(await post("/api/session", { type: "resume" }, signal));
+          signal.throwIfAborted();
+          if (current.sessionId !== session?.sessionId) status = 401;
+          else if (
+            current.nicknameVersion !== session.nicknameVersion ||
+            current.nickname !== session.nickname
+          ) {
+            update({
+              session: current,
+              error:
+                current.nickname === command.nickname
+                  ? ""
+                  : "名前が変更されました。現在の名前を確認してください。",
+            });
+            return;
+          }
+        } catch (error) {
+          if (signal.aborted) return;
+          if (error instanceof Response && error.status === 401) status = 401;
+        }
+      }
       if (status === 401) {
         if (!state.session && type === "refresh") return;
         reset({ session: null, error: "セッションが切れました。更新してください。" });

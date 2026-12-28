@@ -2,7 +2,7 @@ import ael.ref
 import ael.impl
 
 impl.Bind(ref.component("accounts")) {
-    owns = [impl.glob("worker/accounts/guests.ts"), impl.glob("worker/accounts/guests.sql")]
+    owns = [impl.glob("worker/accounts/guests.ts"), impl.glob("worker/accounts/guests.sql"), impl.glob("worker/accounts/nickname-version.sql")]
 }
 
 impl.Bind(ref.component("accounts").operation("authorize")) {
@@ -10,6 +10,7 @@ impl.Bind(ref.component("accounts").operation("authorize")) {
         impl.symbol("createGuest", "worker/accounts/guests.ts")
         impl.symbol("authenticateGuest", "worker/accounts/guests.ts")
         impl.symbol("renameGuest", "worker/accounts/guests.ts")
+        impl.file("worker/accounts/nickname-version.sql", "名前の最終変更時刻を編集時の版と頻度制限に使う。")
         impl.file("worker/accounts/guests.sql", "ゲストの本人情報・セッション・初期戦績を一括で登録する。")
     ]
     verified_by = [impl.file("worker/accounts/guests.test.ts", "T13・T21：SQLiteで表示名の登録・変更、初期戦績、発行失敗時の取り消し、Cookieの重複・改変、再起動後の期限と世代失効を検証する。")]
@@ -26,8 +27,9 @@ impl.Bind(ref.requirement("t13")) {
 
 impl.Bind(ref.requirement("t21")) {
     verified_by = [
-        impl.file("worker/gateway.test.ts", "送信元と現セッションが一致しない名前変更を拒否する。")
+        impl.file("worker/gateway.test.ts", "送信元、現セッション、編集開始時の版が一致しない名前変更を拒否する。")
         impl.file("worker/accounts/guests.test.ts", "認証後の失効、削除、世代交代、競合で名前を上書きしない。")
+        impl.file("tests/table.test.mjs", "古いタブからの再送と短時間の連続変更を拒否する。")
     ]
     unverified = [impl.Gap { reason = "パスキー、休眠中の失効・退会とバックアップ復元は名前変更試験の対象外。" }]
 }

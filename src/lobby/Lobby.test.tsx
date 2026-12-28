@@ -172,6 +172,16 @@ it("名前変更はbusy解除だけで成功にせず、失敗時は入力を保
   const inFlight = transition(sent.state, { type: "sync" }, { ...ctx, busy: true }).state;
   const failed = transition(inFlight, { type: "sync" }, { ...ctx, error: "通信失敗" }).state;
   expect(failed.rename?.nickname).toBe("新しい名前");
+  const uncertain = { ...ctx, error: "通信失敗" };
+  const original = { type: "rename", nickname: session.nickname } as const;
+  const restored = transition(
+    failed,
+    { type: "editRename", nickname: original.nickname },
+    uncertain,
+  );
+  expect(
+    transition(restored.state, { type: "request", command: original }, uncertain).effect,
+  ).toEqual(original);
   expect(
     transition(failed, { type: "request", command }, { ...ctx, error: "通信失敗" }).effect,
   ).toEqual(command);

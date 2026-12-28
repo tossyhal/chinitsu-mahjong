@@ -15,6 +15,7 @@ vi.mock("./accounts/admission.ts", () => ({ admit: vi.fn(async () => true) }));
 const guest = {
   playerId: "internal",
   nickname: "雀",
+  nicknameVersion: 0,
   sessionId: crypto.randomUUID(),
   generation: 2,
   expiresAt: Date.now() + 60_000,
