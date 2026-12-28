@@ -1,0 +1,115 @@
+import { admit } from "./accounts/admission.ts";
+import { authenticateGuest } from "./accounts/guests.ts";
+import {
+  createRoom,
+  currentSeat,
+  previewRoom,
+  reserveSeat,
+  type Invite,
+  type Reservation,
+} from "./accounts/seats.ts";
+import { command, reply, sameOrigin } from "./gateway.ts";
+import { invalidNotice } from "./accounts/invalid.ts";
+import { endedSocket, socketIntent } from "./table/transport.ts";
+
+function inviteOf(value: unknown): Invite | null {
+  if (!value || typeof value !== "object" || Object.keys(value).length !== 1) return null;
+  if ("code" in value && typeof value.code === "string" && /^\d{6}$/.test(value.code))
+    return { code: value.code };
+  if ("token" in value && typeof value.token === "string" && /^[0-9a-f]{64}$/.test(value.token))
+    return { token: value.token };
+  return null;
+}
+
+export async function roomCommand(request: Request, db: D1Database, ctx: ExecutionContext) {
+  const input = await command(request);
+  if (input instanceof Response) return input;
+  const { type, sessionId, roomId, revision } = input;
+  const size = Object.keys(input).length;
+  const invite = inviteOf(input.invite);
+  if (!(
+    typeof sessionId === "string" &&
+    (((type === "create" || type === "refresh") && size === 2) ||
+      (type === "preview" && invite && size === 3) ||
+      (type === "join" && invite && typeof roomId === "string" && size === 4) ||
+      ((type === "leave" || type === "ready") &&
+        typeof roomId === "string" &&
+        Number.isSafeInteger(revision) &&
+        size === 4))
+  ))
+    return reply(400);
+  const guest = await authenticateGuest(db, request.headers.get("Cookie"), Date.now());
+  if (!guest || guest.sessionId !== sessionId) return reply(401);
+  const { playerId, nickname } = guest;
+  const now = Date.now();
+  let seat: Reservation | null;
+  let invitation: { code: string; token: string } | undefined;
+  if (type === "create") {
+    if (!(await admit(db, playerId, "create", now))) return reply(429);
+    const result = await createRoom(db, guest, now);
+    if (!result) return reply(409);
+    seat = result.reservation;
+    invitation = { code: result.code, token: result.token };
+  } else if (type === "preview" || type === "join") {
+    if (!invite || !(await admit(db, playerId, "invite", now))) return reply(429);
+    if (type === "preview") {
+      const preview = await previewRoom(db, invite, now);
+      return preview ? reply(200, { preview }) : reply(404);
+    }
+    if (typeof roomId !== "string") return reply(400);
+    seat = await reserveSeat(db, guest, roomId, invite, now);
+    if (!seat) return reply(409);
+  } else {
+    seat = await currentSeat(db, playerId);
+    if (!seat) return type === "refresh" ? reply(200, { room: null }) : reply(409);
+    if (type !== "refresh" && seat.roomId !== roomId) return reply(409);
+  }
+  const table = ctx.exports.GameTable.getByName(seat.roomId);
+  const response = await table.fetch(
+    new Request("https://table.invalid/lobby", {
+      method: "POST",
+      body: JSON.stringify({ type, seat, nickname, revision }),
+    }),
+  );
+  if (!response.ok) return reply(response.status);
+  return reply(200, { room: await response.json(), invitation });
+}
+
+export async function connect(request: Request, db: D1Database, ctx: ExecutionContext) {
+  if (!sameOrigin(request)) return reply(403);
+  if (
+    request.method !== "GET" ||
+    new URL(request.url).search ||
+    request.headers.get("Upgrade")?.toLowerCase() !== "websocket"
+  )
+    return reply(400);
+  const intent = socketIntent(request.headers.get("Sec-WebSocket-Protocol"));
+  if (!intent) return reply(400);
+  const guest = await authenticateGuest(db, request.headers.get("Cookie"), Date.now());
+  if (!guest || intent.sessionId !== guest.sessionId) return reply(401);
+  if (!(await admit(db, guest.playerId, "connect", Date.now()))) return reply(429);
+  const seat = await currentSeat(db, guest.playerId);
+  if (!seat) {
+    const notice = await invalidNotice(db, guest.playerId, intent.roomId, Date.now());
+    return notice ? endedSocket(notice) : reply(403);
+  }
+  if (!seat.confirmed || seat.roomId !== intent.roomId) return reply(403);
+  const access = {
+    playerId: guest.playerId,
+    sessionId: guest.sessionId,
+    sessionGeneration: guest.generation,
+    expiresAt: guest.expiresAt,
+    seat: seat.seat,
+    reservationId: seat.reservationId,
+    previous: intent.previous,
+  };
+  return ctx.exports.GameTable.getByName(seat.roomId).fetch(
+    new Request("https://table.invalid/socket", {
+      headers: {
+        Upgrade: "websocket",
+        "Sec-WebSocket-Protocol": "chinitsu-v1",
+        "X-Table-Access": JSON.stringify(access),
+      },
+    }),
+  );
+}

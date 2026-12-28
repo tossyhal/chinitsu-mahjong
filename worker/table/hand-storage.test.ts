@@ -281,6 +281,24 @@ test("T11/T22 切断期限を優先し、未提示のまま期限を越えたら
   assert.equal(state.alarm, null);
 });
 
+test("T22/T23 未提示のまま両者が切れたら再起動後も片側だけの敗北にしない", async (t) => {
+  const { clock, flow, current, state, restart } = table(t);
+  const lost = adjudicate(clock, 100, { type: "disconnect", matchId: clock.matchId, ...sender });
+  state.failure = "open";
+  await assert.rejects(flow.start(lost.clock, opening), /open/);
+  state.failure = "";
+  state.at = 200;
+  await flow.presence(current(), state.at, { seat: "B", generation: 2 }, "disconnect");
+  const resumed = restart();
+  assert.equal(resumed.current().clock.connections.B.disconnectedAt, 200);
+  assert.equal(resumed.current().clock.decision, null);
+  assert.equal(state.alarm, 10200);
+  state.at = 60100;
+  assert.equal(await resumed.flow.alarm(resumed.current(), state.at), "ended");
+  assert.equal(resumed.current().clock.result?.kind, "invalid");
+  assert.equal(state.published, 0);
+});
+
 test("T23 双方不在なら早い期限に更新し、無効確定後は山を残さず再予約しない", async (t) => {
   const { clock, flow, current, store, state, restart } = table(t);
   await flow.start(clock, opening);

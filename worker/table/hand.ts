@@ -234,9 +234,14 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
     type: "disconnect" | "reconnect",
   ): Promise<"accepted" | "ignored" | "held" | "ended"> {
     if (hand.clock.result || hand.kind === "cancelled") return "ended";
-    if (unpresented(hand)) return "held";
     const event = { ...connection, type, matchId: hand.clock.matchId };
     const step = adjudicate(hand.clock, at, event);
+    if (unpresented(hand)) {
+      // 受付開始の障害中でも切断を取りこぼすと、双方不在が片側の敗北に変わる。
+      if (type === "disconnect" && step.kind === "accepted")
+        await store.save({ ...hand, clock: step.clock });
+      return "held";
+    }
     if (step.kind === "timeout") {
       if (hand.kind !== "playing") throw new Error("Missing hand decision");
       const result = await apply(hand, restore(hand).state, step, at, event);
@@ -248,8 +253,8 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
   }
 
   async function alarm(hand: Hand, at: number) {
-    if (unpresented(hand)) return "held";
     const step = adjudicate(hand.clock, at, { type: "alarm" });
+    if (unpresented(hand) && step.clock.result?.kind !== "invalid") return "held";
     if (step.kind === "ended") await stop(hand, step.clock);
     if (step.kind !== "timeout") return step.kind;
     if (hand.kind !== "playing") throw new Error("Missing hand decision");

@@ -2,14 +2,18 @@ import { authenticateGuest, createGuest, type Guest } from "./accounts/guests.ts
 
 const MAX_BODY_BYTES = 2048;
 
-function reply(status: number, body: unknown = { error: "request_failed" }, cookie?: string) {
+export function reply(
+  status: number,
+  body: unknown = { error: "request_failed" },
+  cookie?: string,
+) {
   const headers = new Headers({ "Cache-Control": "no-store" });
   if (status === 405) headers.set("Allow", "POST");
   if (cookie) headers.set("Set-Cookie", cookie);
   return Response.json(body, { status, headers });
 }
 
-function sameOrigin(request: Request) {
+export function sameOrigin(request: Request) {
   const url = new URL(request.url);
   const site = request.headers.get("Sec-Fetch-Site");
   return (
@@ -19,7 +23,7 @@ function sameOrigin(request: Request) {
   );
 }
 
-async function command(request: Request): Promise<Response | Record<string, unknown>> {
+export async function command(request: Request): Promise<Response | Record<string, unknown>> {
   if (request.method !== "POST") return reply(405);
   if (!sameOrigin(request) || request.headers.get("X-Chinitsu") !== "1") return reply(403);
   const mime = request.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();

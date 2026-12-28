@@ -1,0 +1,45 @@
+import ael.ref
+import ael.impl
+
+impl.Bind(ref.component("gateway")) {
+    owns = [impl.glob("worker/entry.ts"), impl.glob("worker/room-gateway.ts"), impl.glob("worker/wasm.d.ts")]
+    code = [
+        impl.file("worker/entry.ts", "Worker と卓のエクスポート。")
+        impl.symbol("roomCommand", "worker/room-gateway.ts")
+        impl.symbol("connect", "worker/room-gateway.ts")
+    ]
+    verified_by = [impl.file("worker/room-gateway.test.ts", "送信元、公開セッション識別子、卓、確定した席予約の照合。")]
+}
+
+impl.Bind(ref.component("gateway").operation("admit")) {
+    code = [impl.symbol("roomCommand", "worker/room-gateway.ts"), impl.symbol("connect", "worker/room-gateway.ts")]
+    verified_by = [impl.file("tests/table.test.mjs", "ローカルD1のゲスト登録、招待の確認・参加、両席の準備から実卓を開始する。")]
+}
+
+impl.Bind(ref.component("table")) {
+    owns = [impl.glob("worker/table/room.ts"), impl.glob("worker/table/transport.ts")]
+    code = [
+        impl.file("worker/table/room.ts", "SQLite-backed DO で待機と現局を保存し、認証済み接続・操作・Alarm を直列処理する。")
+        impl.symbol("isCurrent", "worker/table/transport.ts")
+        impl.symbol("socketIntent", "worker/table/transport.ts")
+        impl.symbol("acceptsMessage", "worker/table/transport.ts")
+    ]
+    verified_by = [
+        impl.file("worker/table/transport.test.ts", "接続要求、予約・世代・期限、受信サイズと頻度を照合する。")
+        impl.file("tests/table.test.mjs", "cf dev で2クライアント、実Wasm、D1、DO、WebSocket を接続して検証する。")
+    ]
+}
+
+impl.Bind(ref.requirement("t10")) {
+    verified_by = [impl.file("tests/table.test.mjs", "招待の確認と参加、退出・再入室での準備解除、削除後の予約と招待の失効。")]
+}
+impl.Bind(ref.requirement("t12")) {
+    verified_by = [impl.file("tests/table.test.mjs", "他席の手牌ID、座席の自己申告、操作IDの再送と精算。")]
+}
+impl.Bind(ref.requirement("t17")) {
+    verified_by = [impl.file("tests/table.test.mjs", "明示的な引き継ぎ後に同じ受付を維持し、旧世代の自動復帰を拒否する。")]
+}
+impl.Bind(ref.requirement("t23")) {
+    verified_by = [impl.file("tests/table.test.mjs", "ローカルの実接続を双方とも閉じ、10秒経過後の無効と両者の再着席を確認する。")]
+    unverified = [impl.Gap { reason = "実回線の断線検出、本番環境での休眠・復元・期限競合、無効通知の清掃と独立した再試行経路は未検証。" }]
+}
