@@ -10,6 +10,9 @@
         },
         "worker/table/random.test.ts": {
           "content_hash": "119349811f562a6765ec91344988abe1e28bcea42b1c9be9b1d15c26ebc2433a"
+        },
+        "worker/table/seat-view.test.ts": {
+          "content_hash": "dc58d0da6b98ec2f3d0bae7ecf8b58a235eeabe93c9889ba3a1c53e0c037a87d"
         }
       }
     },
@@ -20,6 +23,9 @@
         },
         "engine/tests/round.rs": {
           "content_hash": "f74470abf0b31c914025610b4b4d179e6ace90611fc2431ebd45216630f045c6"
+        },
+        "worker/table/seat-view.test.ts": {
+          "content_hash": "dc58d0da6b98ec2f3d0bae7ecf8b58a235eeabe93c9889ba3a1c53e0c037a87d"
         }
       }
     },
@@ -30,6 +36,9 @@
         },
         "engine/tests/round.rs": {
           "content_hash": "f74470abf0b31c914025610b4b4d179e6ace90611fc2431ebd45216630f045c6"
+        },
+        "worker/table/seat-view.test.ts": {
+          "content_hash": "dc58d0da6b98ec2f3d0bae7ecf8b58a235eeabe93c9889ba3a1c53e0c037a87d"
         }
       }
     },
@@ -40,6 +49,9 @@
         },
         "engine/tests/round.rs": {
           "content_hash": "f74470abf0b31c914025610b4b4d179e6ace90611fc2431ebd45216630f045c6"
+        },
+        "worker/table/seat-view.test.ts": {
+          "content_hash": "dc58d0da6b98ec2f3d0bae7ecf8b58a235eeabe93c9889ba3a1c53e0c037a87d"
         }
       }
     },
@@ -54,6 +66,9 @@
       "verifier_files": {
         "worker/table/random.test.ts": {
           "content_hash": "119349811f562a6765ec91344988abe1e28bcea42b1c9be9b1d15c26ebc2433a"
+        },
+        "worker/table/seat-view.test.ts": {
+          "content_hash": "dc58d0da6b98ec2f3d0bae7ecf8b58a235eeabe93c9889ba3a1c53e0c037a87d"
         }
       }
     },
@@ -78,6 +93,13 @@
       "verifier_files": {
         ".mise/tasks/spec": {
           "content_hash": "6f0ffa2b5c7b1a99c1d1d90b49526f91c28e16fad0f709c2dbd4fd9039028e34"
+        }
+      }
+    },
+    "invariant.no_hints": {
+      "verifier_files": {
+        "worker/table/seat-view.test.ts": {
+          "content_hash": "dc58d0da6b98ec2f3d0bae7ecf8b58a235eeabe93c9889ba3a1c53e0c037a87d"
         }
       }
     },
@@ -261,6 +283,19 @@
       "verifier_files": {
         "worker/table/deadlines.test.ts": {
           "content_hash": "2f502870ae8679beb30a5907cd68a84f75061d6f2734379754caba7306f7051c"
+        }
+      }
+    },
+    "operation.table::render_seat": {
+      "signatures": {
+        "worker::table::seat-view::seatView": {
+          "file": "worker/table/seat-view.ts",
+          "signature_hash": "bdb5594d38d240271856f8c954bf0cb1ae2387dc4b7ce4588c945066933acc4f"
+        }
+      },
+      "verifier_files": {
+        "worker/table/seat-view.test.ts": {
+          "content_hash": "dc58d0da6b98ec2f3d0bae7ecf8b58a235eeabe93c9889ba3a1c53e0c037a87d"
         }
       }
     }
