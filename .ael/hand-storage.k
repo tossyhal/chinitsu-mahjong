@@ -30,5 +30,5 @@ impl.Bind(ref.requirement("t22")) {
     verified_by = [impl.file("worker/table/hand-storage.test.ts", "模擬Alarmの登録失敗で一括保存を戻し、未提示中の切断期限到来は敗北でなく保留する。")]
 }
 impl.Bind(ref.requirement("t23")) {
-    verified_by = [impl.file("worker/table/hand-storage.test.ts", "双方不在の保存で予約を早め、10秒での無効確定後は再起動でも再予約しない。")]
+    verified_by = [impl.file("worker/table/hand-storage.test.ts", "未提示中も双方の切断を保存し、10秒での無効確定後は現局の判断を再予約しない。")]
 }

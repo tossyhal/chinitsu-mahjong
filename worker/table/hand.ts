@@ -83,7 +83,7 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
     });
   }
 
-  async function commit(hand: Unsettled) {
+  async function commit(hand: Unsettled, pendingClock = hand.clock) {
     const state = replay(hand.replay);
     const { handId, version, clock, accepted, tileIds } = hand;
     if (state.status === "win_settled" || state.status === "chombo") {
@@ -108,7 +108,8 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
     }
     const decision = roundDecision(state, tileIds);
     if (!decision) throw new Error("Missing hand decision");
-    await store.save(hand);
+    // 復帰と時間切れが重なった場合、未提示の自動操作は残すが新接続は受付開始と同時に確定する。
+    await store.save({ ...hand, clock: pendingClock });
     return open(hand, decision);
   }
 
@@ -234,9 +235,22 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
     type: "disconnect" | "reconnect",
   ): Promise<"accepted" | "ignored" | "held" | "ended"> {
     if (hand.clock.result || hand.kind === "cancelled") return "ended";
-    if (unpresented(hand)) return "held";
     const event = { ...connection, type, matchId: hand.clock.matchId };
     const step = adjudicate(hand.clock, at, event);
+    if (unpresented(hand)) {
+      if (step.kind === "ended" && step.clock.result?.kind === "invalid") {
+        await stop(hand, step.clock);
+        return "ended";
+      }
+      if (step.kind !== "accepted") return "held";
+      if (type === "reconnect") {
+        const result = await recover({ ...hand, clock: step.clock });
+        return result === "opened" ? "accepted" : "held";
+      }
+      // 未提示中でも切断を取りこぼすと、双方不在が片側の敗北に変わる。
+      await store.save({ ...hand, clock: step.clock });
+      return "held";
+    }
     if (step.kind === "timeout") {
       if (hand.kind !== "playing") throw new Error("Missing hand decision");
       const result = await apply(hand, restore(hand).state, step, at, event);
@@ -248,8 +262,8 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
   }
 
   async function alarm(hand: Hand, at: number) {
-    if (unpresented(hand)) return "held";
     const step = adjudicate(hand.clock, at, { type: "alarm" });
+    if (unpresented(hand) && step.clock.result?.kind !== "invalid") return "held";
     if (step.kind === "ended") await stop(hand, step.clock);
     if (step.kind !== "timeout") return step.kind;
     if (hand.kind !== "playing") throw new Error("Missing hand decision");
@@ -269,13 +283,16 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
         : timeoutAction(state, hand.tileIds, step.expired, chooseRandom);
     // 期限切れの判断だけを閉じた状態で、残る切断期限と接続通知を入口時刻で再裁定する。
     const next = step.kind === "timeout" ? adjudicate(step.clock, at, event) : step;
-    const result = await commit({
-      ...hand,
-      version: hand.version + 1,
-      clock: next.clock,
-      accepted: step.kind === "accepted" ? [...hand.accepted, step.receipt] : hand.accepted,
-      replay: { ...hand.replay, actions: [...hand.replay.actions, action] },
-    });
+    const result = await commit(
+      {
+        ...hand,
+        version: hand.version + 1,
+        clock: next.clock,
+        accepted: step.kind === "accepted" ? [...hand.accepted, step.receipt] : hand.accepted,
+        replay: { ...hand.replay, actions: [...hand.replay.actions, action] },
+      },
+      event.type === "reconnect" ? step.clock : next.clock,
+    );
     if (result === "held") return result;
     return next.kind === "ignored" ? "timeout" : next.kind;
   }
