@@ -9,6 +9,20 @@ pub enum HandError {
 /// `concealed` counts only tiles still in hand; `fixed_melds` counts chi or pon.
 /// Invalid counts and lengths are never winning shapes.
 pub fn is_complete(concealed: [u8; 9], fixed_melds: u8) -> bool {
+    any_decomposition(concealed, fixed_melds, |_| true)
+}
+
+pub(crate) enum Decomposition<'a> {
+    SevenPairs,
+    Standard { pair: u8, melds: &'a [[u8; 3]] },
+}
+
+/// Waits stop at the first match; scoring visits every concealed decomposition.
+pub(crate) fn any_decomposition(
+    concealed: [u8; 9],
+    fixed_melds: u8,
+    mut accept: impl FnMut(Decomposition) -> bool,
+) -> bool {
     if fixed_melds > 4
         || concealed.iter().any(|&count| count > 4)
         || concealed
@@ -19,45 +33,58 @@ pub fn is_complete(concealed: [u8; 9], fixed_melds: u8) -> bool {
     {
         return false;
     }
-    if fixed_melds == 0 && concealed.iter().filter(|&&count| count == 2).count() == 7 {
+    if fixed_melds == 0
+        && concealed.iter().filter(|&&count| count == 2).count() == 7
+        && accept(Decomposition::SevenPairs)
+    {
         return true;
     }
+    let mut melds = [[0; 3]; 4];
     for pair in 0..9 {
         if concealed[pair] < 2 {
             continue;
         }
         let mut remaining = concealed;
         remaining[pair] -= 2;
-        if groups_complete(&mut remaining) {
+        if groups(remaining, &mut melds, 0, &mut |melds| {
+            accept(Decomposition::Standard {
+                pair: pair as u8 + 1,
+                melds,
+            })
+        }) {
             return true;
         }
     }
     false
 }
 
-fn groups_complete(counts: &mut [u8; 9]) -> bool {
+fn groups(
+    counts: [u8; 9],
+    melds: &mut [[u8; 3]; 4],
+    depth: usize,
+    accept: &mut impl FnMut(&[[u8; 3]]) -> bool,
+) -> bool {
     let Some(first) = counts.iter().position(|&count| count != 0) else {
-        return true;
+        return accept(&melds[..depth]);
     };
-    if counts[first] >= 3 {
-        counts[first] -= 3;
-        let complete = groups_complete(counts);
-        counts[first] += 3;
-        if complete {
+    let rank = first as u8 + 1;
+    // With four copies, a triplet and sequence can start at the same rank.
+    // Emit only the order with the triplet first.
+    if counts[first] >= 3 && (depth == 0 || melds[depth - 1][0] != rank) {
+        let mut rest = counts;
+        rest[first] -= 3;
+        melds[depth] = [rank; 3];
+        if groups(rest, melds, depth + 1, accept) {
             return true;
         }
     }
     if first <= 6 && counts[first + 1] > 0 && counts[first + 2] > 0 {
-        counts[first] -= 1;
-        counts[first + 1] -= 1;
-        counts[first + 2] -= 1;
-        let complete = groups_complete(counts);
-        counts[first] += 1;
-        counts[first + 1] += 1;
-        counts[first + 2] += 1;
-        if complete {
-            return true;
-        }
+        let mut rest = counts;
+        rest[first] -= 1;
+        rest[first + 1] -= 1;
+        rest[first + 2] -= 1;
+        melds[depth] = [rank, rank + 1, rank + 2];
+        return groups(rest, melds, depth + 1, accept);
     }
     false
 }

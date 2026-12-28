@@ -1,5 +1,8 @@
 //! A deterministic, server-only subset of one round.
 
+mod scoring;
+
+pub use scoring::{Scoring, WinningGroup, WinningShape, Yaku, Yakuman};
 use std::collections::VecDeque;
 
 use crate::{
@@ -60,6 +63,7 @@ pub struct Player {
     river: Vec<Discard>,
     melds: Vec<Meld>,
     riichi: Option<RiichiKind>,
+    ippatsu: bool,
     temporary_furiten: bool,
     riichi_furiten: bool,
     draws: u8,
@@ -156,27 +160,6 @@ pub enum WinMethod {
     Ron,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Yakuman {
-    NineGates,
-    PureNineGates,
-    HeavenlyHand,
-    EarthlyHand,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Scoring {
-    /// All applicable yakuman in the currently supported nine-gates case.
-    Settled {
-        yakuman: Vec<Yakuman>,
-        multiplier: u8,
-        payment: i32,
-        deposits: i32,
-    },
-    /// A correct win, but the yaku, payment and settlement are not implemented.
-    Pending,
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Outcome {
     Win {
@@ -239,6 +222,7 @@ impl Round {
             river: Vec::new(),
             melds: Vec::new(),
             riichi: None,
+            ippatsu: false,
             temporary_furiten: false,
             riichi_furiten: false,
             draws: 0,
@@ -387,6 +371,7 @@ impl Round {
             }
         }
         player.temporary_furiten = false;
+        player.ippatsu = false;
         player.river.push(Discard {
             tile,
             claimed: false,
@@ -457,6 +442,7 @@ impl Round {
             } else {
                 RiichiKind::Single
             });
+            self.players[discarder.index()].ippatsu = true;
             self.points[discarder.index()] -= 1_000;
             self.deposits += 1;
             self.round_deposits[discarder.index()] = true;
@@ -528,6 +514,9 @@ impl Round {
             tiles: [tile, selected[0], selected[1]],
         });
         self.calls_made = true;
+        for player in &mut self.players {
+            player.ippatsu = false;
+        }
         self.phase = Phase::Discard {
             seat: actor,
             forbidden,
@@ -557,52 +546,12 @@ impl Round {
     }
 
     fn win(&mut self, winner: Seat, method: WinMethod, tile: Tile) {
-        let player = &self.players[winner.index()];
-        let before = player.counts();
-        let mut complete = before;
-        complete[usize::from(tile.rank() - 1)] += 1;
-        let base = [3, 1, 1, 1, 1, 1, 1, 1, 3];
-        let nine_gates = player.melds.is_empty()
-            && complete
-                .iter()
-                .zip(base)
-                .all(|(&actual, minimum)| actual >= minimum);
-        let scoring = if nine_gates {
-            let pure = before == base;
-            let mut yakuman = vec![if pure {
-                Yakuman::PureNineGates
-            } else {
-                Yakuman::NineGates
-            }];
-            let mut multiplier = if pure { 2 } else { 1 };
-            if method == WinMethod::Tsumo && player.draws == 1 && !self.calls_made {
-                if winner == self.dealer && player.river.is_empty() {
-                    yakuman.push(Yakuman::HeavenlyHand);
-                    multiplier += 1;
-                } else if winner != self.dealer && player.river.is_empty() {
-                    yakuman.push(Yakuman::EarthlyHand);
-                    multiplier += 1;
-                }
-            }
-            let base_payment = if winner == self.dealer {
-                48_000
-            } else {
-                32_000
-            };
-            let payment = base_payment * i32::from(multiplier) + i32::from(self.honba) * 1_000;
-            let deposits = i32::from(self.deposits) * 1_000;
-            self.points[winner.other().index()] -= payment;
-            self.points[winner.index()] += payment + deposits;
-            self.deposits = 0;
-            Scoring::Settled {
-                yakuman,
-                multiplier,
-                payment,
-                deposits,
-            }
-        } else {
-            Scoring::Pending
-        };
+        let scoring = self.score(winner, method, tile.rank());
+        let payment = scoring.payment();
+        self.points[winner.other().index()] -= payment;
+        self.points[winner.index()] += payment + i32::from(self.deposits) * 1_000;
+        self.deposits = 0;
+        self.round_deposits = [false; 2];
         self.phase = Phase::Ended(Outcome::Win {
             winner,
             method,

@@ -3,28 +3,45 @@
     "requirement.t01": {
       "verifier_files": {
         "engine/tests/round.rs": {
-          "content_hash": "cf7267a39e8cc5c6c8114c8934db426bf29b85d6d6e4a946dc9d2e55840073d4"
+          "content_hash": "f74470abf0b31c914025610b4b4d179e6ace90611fc2431ebd45216630f045c6"
         }
       }
     },
     "requirement.t02": {
       "verifier_files": {
         "engine/tests/round.rs": {
-          "content_hash": "cf7267a39e8cc5c6c8114c8934db426bf29b85d6d6e4a946dc9d2e55840073d4"
+          "content_hash": "f74470abf0b31c914025610b4b4d179e6ace90611fc2431ebd45216630f045c6"
         }
       }
     },
     "requirement.t03": {
       "verifier_files": {
         "engine/tests/round.rs": {
-          "content_hash": "cf7267a39e8cc5c6c8114c8934db426bf29b85d6d6e4a946dc9d2e55840073d4"
+          "content_hash": "f74470abf0b31c914025610b4b4d179e6ace90611fc2431ebd45216630f045c6"
         }
       }
     },
     "requirement.t04": {
       "verifier_files": {
         "engine/tests/round.rs": {
-          "content_hash": "cf7267a39e8cc5c6c8114c8934db426bf29b85d6d6e4a946dc9d2e55840073d4"
+          "content_hash": "f74470abf0b31c914025610b4b4d179e6ace90611fc2431ebd45216630f045c6"
+        }
+      }
+    },
+    "requirement.t06": {
+      "verifier_files": {
+        "engine/tests/round/scoring.rs": {
+          "content_hash": "9f2ad823bc316b558c5909acc0b31dc92982db3a1f4d88bff903ba8a23ed67db"
+        }
+      }
+    },
+    "requirement.t19": {
+      "verifier_files": {
+        "engine/tests/round.rs": {
+          "content_hash": "f74470abf0b31c914025610b4b4d179e6ace90611fc2431ebd45216630f045c6"
+        },
+        "engine/tests/round/scoring.rs": {
+          "content_hash": "9f2ad823bc316b558c5909acc0b31dc92982db3a1f4d88bff903ba8a23ed67db"
         }
       }
     },
@@ -51,6 +68,10 @@
     },
     "component.rules": {
       "signatures": {
+        "engine::src::hand::any_decomposition": {
+          "file": "engine/src/hand.rs",
+          "signature_hash": "2dde8d82875e4edb76e328357fec79ccf3a551d247506c321c58d041894f6870"
+        },
         "engine::src::hand::is_complete": {
           "file": "engine/src/hand.rs",
           "signature_hash": "9cbad125981332ed99f06124f4f90f68e0e3fb821a113c27d8b548be4f0d377e"
@@ -73,7 +94,10 @@
           "content_hash": "fac19f1b20443b1e53dd7b6e0784a060f53c8e70e66f84a81e064c93c8fac72c"
         },
         "engine/tests/round.rs": {
-          "content_hash": "cf7267a39e8cc5c6c8114c8934db426bf29b85d6d6e4a946dc9d2e55840073d4"
+          "content_hash": "f74470abf0b31c914025610b4b4d179e6ace90611fc2431ebd45216630f045c6"
+        },
+        "engine/tests/round/scoring.rs": {
+          "content_hash": "9f2ad823bc316b558c5909acc0b31dc92982db3a1f4d88bff903ba8a23ed67db"
         }
       }
     },
@@ -94,7 +118,31 @@
       },
       "verifier_files": {
         "engine/tests/round.rs": {
-          "content_hash": "cf7267a39e8cc5c6c8114c8934db426bf29b85d6d6e4a946dc9d2e55840073d4"
+          "content_hash": "f74470abf0b31c914025610b4b4d179e6ace90611fc2431ebd45216630f045c6"
+        }
+      }
+    },
+    "operation.rules::settle": {
+      "signatures": {
+        "engine::src::round::Round::win": {
+          "file": "engine/src/round.rs",
+          "signature_hash": "b55ee50fcb8a14662db49b8fb3093c7fbeccf01d1b59438b7522ae241efeb8d8"
+        },
+        "engine::src::round::scoring::Round::score": {
+          "file": "engine/src/round/scoring.rs",
+          "signature_hash": "8f1f274797013a69c457a9a3a1327199eb30b3eb1364b540a27532fdaecee13b"
+        },
+        "engine::src::round::scoring::Round::score_shape": {
+          "file": "engine/src/round/scoring.rs",
+          "signature_hash": "9652ab321e6b2c8ba87dc7bbfa91f41fb1149c4125e174261ed31a355e0d8a7e"
+        }
+      },
+      "verifier_files": {
+        "engine/tests/round.rs": {
+          "content_hash": "f74470abf0b31c914025610b4b4d179e6ace90611fc2431ebd45216630f045c6"
+        },
+        "engine/tests/round/scoring.rs": {
+          "content_hash": "9f2ad823bc316b558c5909acc0b31dc92982db3a1f4d88bff903ba8a23ed67db"
         }
       }
     },

@@ -17,11 +17,18 @@ must use separate opaque identifiers and construct an allowlisted view.
    including on error. `Phase` identifies the next decision. `Discard` and
    `Riichi` carry a physical `Tile`; `Chi` and `Pon` carry two distinct owned
    tiles. `Pass` responds to a discard and draws if the wall is nonempty.
-4. Inspect `Outcome` only after it is produced. A `Win` with `Scoring::Pending`
-   is a valid winning declaration **without an implemented score or payment**;
-   points and deposits have not been settled. `ExhaustiveDraw` likewise has
-   no tenpai-declaration settlement. Neither is a settled game result. A
-   chombo is settled, including refunding only the current round's deposits.
+4. Inspect `Outcome` only after it is produced. Every `Win` settles immediately.
+   `Scoring::Normal` gives the yaku and total han (including counted yakuman);
+   `Scoring::Settled` gives actual yakuman and their combined multiplier. Both
+   report the opponent's `payment` including honba and the winner's additional
+   `deposits`, in points. Do not apply them again. Chombo refunds only the
+   current round's deposits. `ExhaustiveDraw` has no tenpai settlement yet.
+
+`WinningShape` records the highest-paying interpretation, with ties resolved
+by §5.1. Ranks are 1–9. Standard hands list the pair and four sorted melds,
+including calls. The winning group is the pair or a zero-based meld index.
+For seven pairs, `winning_pair` indexes the sorted ranks. The shape does not
+own physical tiles: a ron tile remains in the discarder’s river.
 
 The table must authenticate the seat and enforce connection generation,
 receipt/operation IDs, deadlines, retries, persistence and safe notifications
@@ -35,10 +42,9 @@ furiten, the wall, detailed engine errors or declaration validity to clients.
   physical tile and point conservation; draw/discard; riichi response order;
   ron/tsumo declarations; discard, temporary and riichi furiten; chi/pon,
   including kuikae; basic chombo and deposit refund.
-- Complete scoring is implemented **only for nine gates and pure nine gates**,
-  including heavenly/earthly hand, honba and deposits. Other valid wins return
-  `Scoring::Pending`. Ippatsu and the other yaku and scoring interpretations
-  are not implemented. Riichi kind is recorded, but its yaku are not scored.
+- Scoring covers the §5.1 yaku reachable without kan. It considers every
+  decomposition and winning-tile assignment, including seven pairs, and
+  tracks ippatsu through the next draw unless a call interrupts it.
 - Kan, rinshan, chankan, post-riichi kan, exhaustive-draw declarations and
   settlement, next-round/match progression, clocks, networking, random
   shuffling, persistent serialization and a Wasm interface are not implemented.
