@@ -17,8 +17,8 @@ impl.Bind(ref.invariant("no_hints")) {
 }
 
 impl.Bind(ref.requirement("t05")) {
-    verified_by = [impl.file("src/board/Board.test.tsx", "正しい組と誤った組のチー・ポンを同じ選択手順で確定する。")]
-    unverified = [impl.Gap { reason = "槓と実通信による裁定は対象外。" }]
+    verified_by = [impl.file("src/board/Board.test.tsx", "チー・ポン・3種の槓は正誤を問わず同じ手順で選択し、加槓にはロンまたは見送りで応答する。")]
+    unverified = [impl.Gap { reason = "全種の槓と搶槓応答の実通信を通した対照は未検証。" }]
 }
 
 impl.Bind(ref.requirement("t14")) {

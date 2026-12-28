@@ -27,7 +27,7 @@ function snapshot(
       honba: 0,
       deposits: 0,
       wallRemaining: phase === "lastDiscard" ? 0 : 8,
-      players: { A: player, B: player },
+      players: { A: { ...player }, B: { ...player } },
       status: "ongoing",
       hand: {
         concealed: [1, 3, 4, 6].map((rank, index) => ({ rank: rank as Rank, id: `tile-${index}` })),
@@ -119,6 +119,260 @@ it("正しい組と誤った組のチー、ポン、ロンは同じ手順で確�
     action: { type: "ron" },
     tileIds: [],
   });
+});
+
+it("三種類の槓は正誤によらず自由に選び直してから確定できる", () => {
+  for (const action of ["openKan", "closedKan", "addedKan"] as const) {
+    const board = snapshot(action === "openKan" ? "response" : "discard");
+    if (board.board.status !== "ongoing") throw new Error("fixture");
+    board.board.players = {
+      ...board.board.players,
+      A: {
+        ...board.board.players.A,
+        melds: [
+          { kind: "closedKan", tiles: [9, 9, 9, 9] },
+          ...(action === "addedKan" ? [{ kind: "pon" as const, tiles: [5, 5, 5] as Rank[] }] : []),
+        ],
+      },
+    };
+    const count = action === "openKan" ? 3 : action === "closedKan" ? 4 : 1;
+    board.board.hand.concealed = [
+      ...Array.from({ length: count }, (_, i) => ({ rank: 5 as const, id: `five-${i + 1}` })),
+      { rank: 3, id: "wrong" },
+    ];
+    board.board.hand.drawn = action === "openKan" ? null : { rank: 6, id: "drawn" };
+    const key = decisionKey(board);
+    for (const wrong of [false, true]) {
+      let current = step(initialInteraction, board, { type: "action", key, action: "kan" });
+      expect(current.effect).toBeUndefined();
+      current =
+        action === "addedKan"
+          ? step(current.state, board, { type: "addedKan", key, ponId: "1" })
+          : step(current.state, board, { type: "action", key, action });
+      expect(current.effect).toBeUndefined();
+      expect(step(current.state, board, { type: "confirm", key }).effect).toBeUndefined();
+      const ids = Array.from({ length: count }, (_, i) =>
+        wrong && i === count - 1 ? "wrong" : `five-${i + 1}`,
+      );
+      for (const id of ids) {
+        current = step(current.state, board, { type: "tile", key, id });
+        expect(current.effect).toBeUndefined();
+      }
+      const cancelled = step(current.state, board, { type: "cancel", key });
+      expect(cancelled.state.draft).toBeNull();
+      expect(step(cancelled.state, board, { type: "confirm", key }).effect).toBeUndefined();
+      const confirmed = step(current.state, board, { type: "confirm", key });
+      expect(confirmed.effect).toEqual({
+        action: action === "addedKan" ? { type: action, ponId: "1" } : { type: action },
+        tileIds: ids,
+      });
+      expect(step(confirmed.state, board, { type: "confirm", key }).effect).toBeUndefined();
+    }
+  }
+});
+
+it("槓の受付と門前は公開副露・リーチ・山・成立済みの槓だけで決まる", () => {
+  const board = snapshot();
+  if (board.board.status !== "ongoing") throw new Error("fixture");
+  board.board.players = {
+    ...board.board.players,
+    A: { ...board.board.players.A, melds: [{ kind: "closedKan", tiles: [1, 1, 1, 1] }] },
+  };
+  expect(permissions(board, true)).toMatchObject({ reach: true, closedKan: true, addedKan: false });
+  board.board.players.A.riichi = "single";
+  expect(permissions(board, true)).toMatchObject({
+    reach: false,
+    closedKan: true,
+    addedKan: false,
+  });
+  const key = decisionKey(board);
+  let current = step(initialInteraction, board, { type: "action", key, action: "closedKan" });
+  for (const id of ["tile-0", "tile-1", "tile-2", "tile-3"])
+    current = step(current.state, board, { type: "tile", key, id });
+  expect(step(current.state, board, { type: "confirm", key }).effect?.tileIds).toEqual([
+    "tile-0",
+    "tile-1",
+    "tile-2",
+    "tile-3",
+  ]);
+  board.board.players.A.riichi = null;
+  board.board.players = {
+    A: { ...board.board.players.A, melds: [{ kind: "pon", tiles: [5, 5, 5] }] },
+    B: {
+      ...board.board.players.B,
+      melds: [
+        { kind: "openKan", tiles: [2, 2, 2, 2] },
+        { kind: "addedKan", tiles: [3, 3, 3, 3] },
+        { kind: "closedKan", tiles: [4, 4, 4, 4] },
+        { kind: "closedKan", tiles: [6, 6, 6, 6] },
+      ],
+    },
+  };
+  expect(permissions(board, true)).toMatchObject({
+    reach: false,
+    kan: false,
+    closedKan: false,
+    addedKan: false,
+  });
+  board.board.players.B.melds = board.board.players.B.melds.slice(0, 3);
+  expect(permissions(board, true)).toMatchObject({ kan: true, closedKan: true, addedKan: true });
+  board.board.wallRemaining = 0;
+  expect(permissions(board, true)).toMatchObject({ kan: false, closedKan: false, addedKan: false });
+  const afterCall = snapshot("afterCall");
+  expect(permissions(afterCall, true)).toMatchObject({
+    kan: false,
+    closedKan: false,
+    addedKan: false,
+  });
+  const response = snapshot("response");
+  expect(permissions(response, true)).toMatchObject({ kan: true, openKan: true });
+  response.board.players = board.board.players;
+  response.board.players.B.melds = [
+    ...response.board.players.B.melds,
+    { kind: "closedKan", tiles: [6, 6, 6, 6] },
+  ];
+  expect(permissions(response, true)).toMatchObject({ kan: false, openKan: false });
+  response.board.players.B.melds = [];
+  response.board.players.A.riichi = "single";
+  expect(permissions(response, true)).toMatchObject({ kan: false, openKan: false });
+});
+
+it("加槓に使うポンは副露全体の添字で指定し、別の牌や存在しないポンは指定できない", () => {
+  const board = snapshot();
+  if (board.board.status !== "ongoing") throw new Error("fixture");
+  board.board.players = {
+    ...board.board.players,
+    A: {
+      ...board.board.players.A,
+      melds: [
+        { kind: "pon", tiles: [2, 2, 2] },
+        { kind: "closedKan", tiles: [4, 4, 4, 4] },
+        { kind: "pon", tiles: [5, 5, 5] },
+      ],
+    },
+  };
+  const key = decisionKey(board);
+  const menu = step(initialInteraction, board, { type: "action", key, action: "kan" });
+  for (const ponId of ["1", "3", "02", "-1", ""]) {
+    const next = step(menu.state, board, { type: "addedKan", key, ponId });
+    expect(next.state.draft).toEqual(menu.state.draft);
+    expect(next.effect).toBeUndefined();
+  }
+  let current = step(menu.state, board, { type: "addedKan", key, ponId: "2" });
+  current = step(current.state, board, { type: "tile", key, id: "tile-0" });
+  current = step(current.state, board, { type: "tile", key, id: "drawn" });
+  expect(current.state.draft?.tileIds).toEqual(["drawn"]);
+  expect(step(current.state, board, { type: "confirm", key }).effect).toEqual({
+    action: { type: "addedKan", ponId: "2" },
+    tileIds: ["drawn"],
+  });
+  board.board.players.A.riichi = "single";
+  expect(step(menu.state, board, { type: "addedKan", key, ponId: "2" }).state.draft).toEqual(
+    menu.state.draft,
+  );
+});
+
+it("暗槓の選択中に牌を取消・再選択でき、局面更新や切断では選択を破棄する", () => {
+  const board = snapshot();
+  const key = decisionKey(board);
+  let current = step(initialInteraction, board, { type: "action", key, action: "closedKan" });
+  for (const id of ["tile-0", "tile-1", "tile-2", "tile-3", "drawn"])
+    current = step(current.state, board, { type: "tile", key, id });
+  expect(current.state.draft?.tileIds).toEqual(["tile-0", "tile-1", "tile-2", "tile-3"]);
+  current = step(current.state, board, { type: "tile", key, id: "tile-2" });
+  expect(step(current.state, board, { type: "confirm", key }).effect).toBeUndefined();
+  current = step(current.state, board, { type: "tile", key, id: "drawn" });
+  expect(current.state.draft?.tileIds).toEqual(["tile-0", "tile-1", "tile-3", "drawn"]);
+  expect(step(current.state, board, { type: "sync" }, false).state.draft).toBeNull();
+  const next = { ...board, version: 3, decision: { ...board.decision!, receiptId: 8 } };
+  const stale = step(current.state, next, { type: "confirm", key });
+  expect(stale.state.draft).toBeNull();
+  expect(stale.effect).toBeUndefined();
+});
+
+it("槓の受付は本人の牌に依存せず、リーチ後の正当・不正な暗槓も同じ手順で選べる", () => {
+  const boards = [snapshot(), snapshot()];
+  for (const [index, board] of boards.entries()) {
+    if (board.board.status !== "ongoing") throw new Error("fixture");
+    board.board.players.A.riichi = "single";
+    board.board.hand.concealed = Array.from(
+      index === 0 ? "1113444566789" : "1112223335556",
+      (rank, tile) => ({ rank: Number(rank) as Rank, id: `tile-${tile}` }),
+    );
+    board.board.hand.drawn = { rank: 1, id: "drawn" };
+  }
+  expect(permissions(boards[0], true)).toEqual(permissions(boards[1], true));
+  const controls = (board: BoardSnapshot) =>
+    renderToString(() => <Board snapshot={board} connected={true} onConfirm={() => {}} />).match(
+      /<div class="board-actions">([\s\S]*?)<\/div>/,
+    )?.[1];
+  expect(controls(boards[0])).toEqual(controls(boards[1]));
+  for (const board of boards) {
+    const key = decisionKey(board);
+    let current = step(initialInteraction, board, { type: "action", key, action: "kan" });
+    current = step(current.state, board, { type: "action", key, action: "closedKan" });
+    for (const id of ["tile-0", "tile-1", "tile-2", "drawn"])
+      current = step(current.state, board, { type: "tile", key, id });
+    expect(step(current.state, board, { type: "confirm", key }).effect).toEqual({
+      action: { type: "closedKan" },
+      tileIds: ["tile-0", "tile-1", "tile-2", "drawn"],
+    });
+  }
+});
+
+it("搶槓ではロンまたは見送りを受け付け、宣言牌と成立した各槓を表示する", () => {
+  const board = snapshot("response");
+  if (board.board.status !== "ongoing" || !board.decision) throw new Error("fixture");
+  board.board.phase = { kind: "robKan", declarer: "B", rank: 5, ponId: "0" };
+  board.board.wallRemaining = 0;
+  board.decision.phase = "robKan";
+  board.board.players = {
+    ...board.board.players,
+    B: {
+      ...board.board.players.B,
+      melds: [
+        { kind: "pon", tiles: [5, 5, 5] },
+        { kind: "openKan", tiles: [3, 3, 3, 3] },
+        { kind: "closedKan", tiles: [4, 4, 4, 4] },
+        { kind: "addedKan", tiles: [6, 6, 6, 6] },
+      ],
+    },
+  };
+  expect(permissions(board, true)).toMatchObject({
+    ron: true,
+    pass: true,
+    draw: false,
+    kan: false,
+  });
+  const key = decisionKey(board);
+  const ron = step(initialInteraction, board, { type: "action", key, action: "ron" });
+  expect(step(ron.state, board, { type: "confirm", key }).effect).toEqual({
+    action: { type: "ron" },
+    tileIds: [],
+  });
+  expect(step(initialInteraction, board, { type: "action", key, action: "pass" }).effect).toEqual({
+    action: { type: "pass" },
+    tileIds: [],
+  });
+  const html = renderToString(() => (
+    <Board snapshot={board} connected={true} onConfirm={() => {}} />
+  ));
+  expect(html).toContain('aria-label="五索（ウーソー）、加槓宣言牌"');
+  for (const name of ["大明槓", "暗槓", "加槓"]) {
+    expect(html).toContain(`<span class="board-caption">${name}</span>`);
+    const tiles = html.match(
+      new RegExp(`<div class="board-meld" role="group" aria-label="${name}">([\\s\\S]*?)<\\/div>`),
+    );
+    expect(tiles?.[1].match(/role="img"/g)).toHaveLength(4);
+  }
+  expect(html).toContain("見送り");
+  board.board.phase.declarer = "A";
+  board.decision.seat = "B";
+  const declarer = renderToString(() => (
+    <Board snapshot={board} connected={true} onConfirm={() => {}} />
+  ));
+  expect(declarer.replace(/<!--.*?-->/g, "")).toContain("自分の加槓宣言牌");
+  expect(permissions(board, true)).toMatchObject({ ron: false, pass: false, draw: false });
 });
 
 it("選択した実牌を取り消して選び直し、同一IDや所有外の牌を二重指定しない", () => {
@@ -272,6 +526,65 @@ it("相手の判断中は操作できず、宣言牌と直前の捨て牌は公�
   expect(html).toContain("リーチ宣言牌への応答中");
   expect(html).toContain('aria-label="五索（ウーソー）、直前の捨て牌"');
   expect(html).toContain("相手の判断待ち");
+});
+
+it("槓に関係する役名と誤槓を精算画面に表示する", () => {
+  const initial = snapshot();
+  const common = initial.board;
+  const win: BoardSnapshot = {
+    ...initial,
+    decision: null,
+    board: {
+      ...common,
+      status: "win_settled",
+      hands: { A: [1, 2, 3], B: [4, 5, 6] },
+      outcome: {
+        kind: "win",
+        winner: "A",
+        method: "ron",
+        rank: 5,
+        scoring: {
+          kind: "normal",
+          yaku: ["rinshan", "chankan", "sankantsu"],
+          han: 4,
+          payment: 18_000,
+          depositPoints: 0,
+          shape: { kind: "standard", pair: 1, melds: [[2, 2, 2]], winning: "pair" },
+        },
+        delta: { A: 18_000, B: -18_000 },
+      },
+    },
+  };
+  const render = (board: BoardSnapshot) =>
+    renderToString(() => <Board snapshot={board} connected={true} onConfirm={() => {}} />);
+  for (const name of ["嶺上開花", "搶槓", "三槓子"]) expect(render(win)).toContain(name);
+  if (win.board.status !== "win_settled") throw new Error("fixture");
+  win.board.outcome.scoring = {
+    kind: "yakuman",
+    yakuman: ["suukantsu"],
+    multiplier: 1,
+    payment: 48_000,
+    depositPoints: 0,
+    shape: { kind: "standard", pair: 1, melds: [[2, 2, 2]], winning: "pair" },
+  };
+  expect(render(win)).toContain("四槓子");
+  const chombo: BoardSnapshot = {
+    ...initial,
+    decision: null,
+    board: {
+      ...common,
+      status: "chombo",
+      hands: { A: [1], B: [2] },
+      outcome: {
+        kind: "chombo",
+        offender: "B",
+        reason: "invalid_kan",
+        payment: 32_000,
+        delta: { A: 32_000, B: -32_000 },
+      },
+    },
+  };
+  expect(render(chombo)).toContain("誤槓");
 });
 
 it("精算後は両手牌、点数増減と結果を表示し、未精算の流局は保留と表示する", () => {

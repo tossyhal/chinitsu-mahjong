@@ -460,12 +460,255 @@ test("seven pairs and T19 competing decompositions preserve the winning assignme
   }
 });
 
+test("T01/T19: four closed kans consume the tail, preserve all tiles and pay four yakuman", () => {
+  const request = fixture("2222333344446", "1111555577778", "6899998866");
+  const { order, actions } = request;
+  for (const [i, tiles] of [
+    order.slice(0, 4),
+    order.slice(4, 8),
+    order.slice(8, 12),
+    [order[12], order[26], order[35], order[34]],
+  ].entries()) {
+    actions.push({ seat: 0, kind: "closed_kan", tiles });
+    const state = compare(request);
+    assert.equal(state.status, "ongoing");
+    assert.equal(state.wall_remaining, 8 - i);
+    assert.equal(state.players[0].drawn, order[35 - i]);
+    assert.deepEqual(state.players[0].melds[i], { kind: "closed_kan", tiles });
+  }
+  actions.push({ seat: 0, kind: "tsumo" });
+  const result = compare(request);
+  assert.deepEqual(result.points, [292000, -92000]);
+  assert.equal(engine.finalize(result.points, result.deposits).bankrupt, 1);
+  assert.deepEqual(result.phase.outcome.scoring, {
+    kind: "yakuman",
+    yakuman: ["suukantsu", "all_green", "four_concealed_triplets_single_wait"],
+    multiplier: 4,
+    payment: 192000,
+    deposits: 0,
+    shape: {
+      kind: "standard",
+      pair: 8,
+      melds: [
+        [2, 2, 2],
+        [3, 3, 3],
+        [4, 4, 4],
+        [6, 6, 6],
+      ],
+      winning: "pair",
+    },
+  });
+});
+
+test("T04/T05: open kan resolves only after the riichi judgement", () => {
+  for (const first of [A, B]) {
+    const request = fixture(first, C, "5");
+    request.actions.push(
+      { seat: 0, kind: "riichi", tile: request.order[26] },
+      { seat: 1, kind: "open_kan", tiles: request.order.slice(13, 16) },
+    );
+    const result = compare(request);
+    assert.equal(result.phase.outcome.reason, first === A ? "invalid_kan" : "noten_riichi");
+    assert.equal(result.deposits, 0);
+    assert.equal(result.wall_remaining, 9);
+  }
+  const request = fixture("1223344667788", "1112555678899", "5932346794");
+  const tiles = request.order.slice(17, 20);
+  const tile = request.order[26];
+  request.actions.push({ seat: 0, kind: "riichi", tile }, { seat: 1, kind: "open_kan", tiles });
+  const result = compare(request);
+  assert.equal(result.players[0].river[0].claimed, true);
+  assert.deepEqual(result.players[1].melds, [{ kind: "open_kan", tiles: [tile, ...tiles] }]);
+  assert.equal(result.players[1].drawn, request.order[35]);
+  assert.equal(result.deposits, 1);
+  request.actions.push(
+    { seat: 1, kind: "discard", tile: request.order[35] },
+    { seat: 0, kind: "ron" },
+  );
+  assert.ok(!compare(request).phase.outcome.scoring.yaku.includes("ippatsu"));
+});
+
+test("T05: the same waits alone do not authorize a post-riichi closed kan", () => {
+  for (const first of ["1113444566789", "1112223335556"]) {
+    const request = fixture(first, "2345677788899", "691");
+    const { order } = request;
+    request.actions.push(
+      { seat: 0, kind: "riichi", tile: order[26] },
+      { seat: 1, kind: "pass" },
+      { seat: 1, kind: "discard", tile: order[27] },
+      { seat: 0, kind: "pass" },
+      { seat: 0, kind: "closed_kan", tiles: [...order.slice(0, 3), order[28]] },
+    );
+    const state = compare(request);
+    if (first === "1113444566789") {
+      assert.equal(state.players[0].drawn, order[35]);
+      assert.equal(state.players[0].riichi, "double");
+    } else {
+      assert.equal(state.phase.outcome.reason, "invalid_kan");
+      assert.equal(state.wall_remaining, 7);
+      assert.equal(state.deposits, 0);
+    }
+  }
+});
+
+test("T05/T18: a robbed tile matches the responder's claimed discard, so ron is furiten", () => {
+  const request = fixture("1223344446788", "1112555678899", "593");
+  const { order, actions } = request;
+  actions.push(
+    { seat: 0, kind: "discard", tile: order[26] },
+    { seat: 1, kind: "pon", tiles: order.slice(17, 19) },
+    { seat: 1, kind: "discard", tile: order[25] },
+    { seat: 0, kind: "pass" },
+    { seat: 0, kind: "discard", tile: order[27] },
+    { seat: 1, kind: "pass" },
+  );
+  const before = compare(request);
+  const added = { seat: 1, kind: "added_kan", tile: order[19], pon: 0 };
+  const wrong = compare(withActions(request, [...actions, { ...added, tile: order[28] }]));
+  assert.equal(wrong.phase.outcome.reason, "invalid_kan");
+  actions.push(added);
+  const pending = compare(request);
+  assert.deepEqual(pending.phase, { kind: "rob_kan", declarer: 1, tile: order[19], pon: 0 });
+  assert.deepEqual(pending.players, before.players);
+  assert.equal(pending.wall_remaining, 7);
+  const ron = compare(withActions(request, [...actions, { seat: 0, kind: "ron" }]));
+  assert.equal(ron.phase.outcome.reason, "invalid_ron");
+  assert.equal(ron.phase.outcome.offender, 0);
+  assert.deepEqual(ron.players, before.players);
+  assert.equal(ron.wall_remaining, 7);
+  actions.push({ seat: 0, kind: "pass" });
+  const passed = compare(request);
+  assert.equal(passed.players[1].drawn, order[35]);
+  assert.equal(passed.players[0].drawn, null);
+  assert.deepEqual(passed.players[1].melds, [
+    { kind: "added_kan", tiles: [order[26], ...order.slice(17, 20)] },
+  ]);
+  actions.push({ seat: 1, kind: "discard", tile: selected(request, 8) }, { seat: 0, kind: "ron" });
+  assert.equal(compare(request).phase.outcome.reason, "invalid_ron");
+});
+
+test("added kan can target the second meld and use the latest draw", () => {
+  const request = fixture("1223344667788", "1232556788999", "1595");
+  const { order, actions } = request;
+  actions.push(
+    { seat: 0, kind: "discard", tile: order[26] },
+    { seat: 1, kind: "chi", tiles: order.slice(14, 16) },
+    { seat: 1, kind: "discard", tile: order[25] },
+    { seat: 0, kind: "pass" },
+    { seat: 0, kind: "discard", tile: order[27] },
+    { seat: 1, kind: "pon", tiles: order.slice(17, 19) },
+    { seat: 1, kind: "discard", tile: order[24] },
+    { seat: 0, kind: "pass" },
+    { seat: 0, kind: "discard", tile: order[28] },
+    { seat: 1, kind: "pass" },
+    { seat: 1, kind: "added_kan", tile: order[29], pon: 1 },
+  );
+  assert.deepEqual(compare(request).phase, {
+    kind: "rob_kan",
+    declarer: 1,
+    tile: order[29],
+    pon: 1,
+  });
+  actions.push({ seat: 0, kind: "pass" });
+  const result = compare(request);
+  assert.deepEqual(
+    result.players[1].melds.map((m) => m.kind),
+    ["chi", "added_kan"],
+  );
+  assert.equal(result.players[1].drawn, order[35]);
+});
+
+test("T19: three kans and the final rinshan/houtei boundary", () => {
+  const three = fixture("1111222233334", "5556667777888", "4489999654");
+  for (let i = 0; i < 12; i += 4) {
+    three.actions.push({ seat: 0, kind: "closed_kan", tiles: three.order.slice(i, i + 4) });
+  }
+  three.actions.push({ seat: 0, kind: "tsumo" });
+  const score = compare(three).phase.outcome.scoring;
+  assert.deepEqual(score.yaku, ["menzen_tsumo", "rinshan", "sanankou", "sankantsu", "chinitsu"]);
+  assert.equal(score.han, 12);
+  assert.equal(score.payment, 36000);
+  const request = fixture("1111234567899", "2223334456789", "4658587967");
+  const { order, actions } = request;
+  for (let i = 0; i < 8; i++) {
+    actions.push(
+      { seat: i % 2, kind: "discard", tile: order[26 + i] },
+      { seat: 1 - (i % 2), kind: "pass" },
+    );
+  }
+  actions.push({ seat: 0, kind: "closed_kan", tiles: order.slice(0, 4) });
+  assert.equal(compare(request).wall_remaining, 0);
+  const win = compare(withActions(request, [...actions, { seat: 0, kind: "tsumo" }]));
+  assert.ok(win.phase.outcome.scoring.yaku.includes("rinshan"));
+  assert.ok(!win.phase.outcome.scoring.yaku.includes("haitei"));
+  actions.push({ seat: 0, kind: "discard", tile: order[35] }, { seat: 1, kind: "ron" });
+  assert.ok(compare(request).phase.outcome.scoring.yaku.includes("houtei"));
+});
+
+test("version 1 remains readable; version 2 rejects malformed kan records", () => {
+  const request = fixture(C, A, "5");
+  const legacy = Uint8Array.from([
+    1,
+    ...request.order,
+    0,
+    160,
+    134,
+    1,
+    0,
+    160,
+    134,
+    1,
+    0,
+    0,
+    0,
+    0,
+    0,
+    2,
+    0,
+    0,
+    request.order[26],
+    255,
+    1,
+    3,
+    255,
+    255,
+  ]);
+  assert.deepEqual(encodeRequest(t03(A)), legacy);
+  assert.deepEqual(engine.runBytes(legacy), nativeReplay(legacy));
+  assert.equal(engine.runBytes(legacy).status, "win_settled");
+  const action = { seat: 0, kind: "closed_kan", tiles: request.order.slice(0, 4) };
+  const bytes = encodeRequest(withActions(request, [action]));
+  assert.equal(bytes[0], 2);
+  assert.equal(bytes.length, 57);
+  for (const [record, error] of [
+    [[0, 8, 0, 1, 2], "invalid_length"],
+    [[0, 7, 0, 1, 2, 3], "invalid_action_encoding"],
+    [[0, 9, 0, 4, 255, 255], "invalid_action_encoding"],
+    [[0, 8, 0, 1, 2, 36], "invalid_tile"],
+    [[0, 8, ...action.tiles.slice(0, 3), action.tiles[1]], "duplicate_tile"],
+  ]) {
+    const input = Uint8Array.from([...bytes.slice(0, 51), ...record]);
+    const result = engine.runBytes(input);
+    assert.deepEqual(result, nativeReplay(input));
+    assert.equal(result.error, error);
+  }
+  assert.throws(
+    () => encodeRequest(withActions(request, [{ ...action, tiles: [1, 2, 3] }])),
+    TypeError,
+  );
+  assert.throws(
+    () => encodeRequest(withActions(request, [{ seat: 0, kind: "added_kan", tile: 1, pon: -1 }])),
+    RangeError,
+  );
+});
+
 test("bad input is rejected without creating a chombo or partial result", () => {
   const request = fixture(A, C, "5");
   const invalid = [
     [new Uint8Array(), "invalid_length", undefined],
-    [new Uint8Array(308), "invalid_length", undefined],
-    [Uint8Array.from([2, ...encodeRequest(request).slice(1)]), "unsupported_version", undefined],
+    [Uint8Array.from([1, ...new Uint8Array(307)]), "invalid_length", undefined],
+    [new Uint8Array(436), "invalid_length", undefined],
+    [Uint8Array.from([3, ...encodeRequest(request).slice(1)]), "unsupported_version", undefined],
     [
       encodeRequest({ ...request, order: [36, ...request.order.slice(1)] }),
       "invalid_tile",

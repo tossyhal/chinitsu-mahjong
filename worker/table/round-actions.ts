@@ -3,7 +3,7 @@ import type { Decision, Seat } from "./deadlines.ts";
 import type { AcceptedReceipt, AllowedAction } from "./receipts.ts";
 
 export type RoundDecision = {
-  phase: "response" | "discard" | "afterCall" | "lastDiscard";
+  phase: "response" | "discard" | "afterCall" | "lastDiscard" | "robKan";
   seat: Seat;
   allowedActions: readonly AllowedAction[];
   ownedTileIds: readonly string[];
@@ -33,13 +33,29 @@ export function roundDecision(state: RoundState, tileIds: readonly string[]): Ro
   if (!state.inventory_valid) throw new Error("Invalid round inventory");
 
   const phase = state.phase;
-  const position = phase.kind === "discard" ? phase.seat : 1 - phase.discarder;
+  const position =
+    phase.kind === "discard"
+      ? phase.seat
+      : 1 - (phase.kind === "rob_kan" ? phase.declarer : phase.discarder);
   if (position !== 0 && position !== 1) throw new Error("Invalid round seat");
   const seat = position === 0 ? "A" : "B";
   const player = state.players[position];
   const owned = [...player.concealed, ...(player.drawn === null ? [] : [player.drawn])];
   const ownedTileIds = owned.map((tile) => publicTile(tileIds, tile));
 
+  if (phase.kind === "rob_kan") {
+    return {
+      phase: "robKan",
+      seat,
+      allowedActions: [{ type: "ron" }, { type: "pass" }],
+      ownedTileIds,
+    };
+  }
+  const kanCount = state.players.reduce(
+    (total, p) => total + p.melds.filter((meld) => meld.tiles.length === 4).length,
+    0,
+  );
+  const canKan = state.wall_remaining > 0 && kanCount < 4;
   if (phase.kind === "response") {
     if (state.wall_remaining === 0) {
       return {
@@ -50,7 +66,10 @@ export function roundDecision(state: RoundState, tileIds: readonly string[]): Ro
       };
     }
     const allowedActions: AllowedAction[] = [{ type: "ron" }, { type: "draw" }];
-    if (player.riichi === null) allowedActions.push({ type: "chi" }, { type: "pon" });
+    if (player.riichi === null) {
+      allowedActions.push({ type: "chi" }, { type: "pon" });
+      if (canKan) allowedActions.push({ type: "openKan" });
+    }
     return { phase: "response", seat, allowedActions, ownedTileIds };
   }
 
@@ -71,11 +90,19 @@ export function roundDecision(state: RoundState, tileIds: readonly string[]): Ro
   if (player.drawn === null) return { phase: "afterCall", seat, allowedActions, ownedTileIds };
   if (
     player.riichi === null &&
-    player.melds.length === 0 &&
+    player.melds.every((meld) => meld.kind === "closed_kan") &&
     state.points[position] >= 1_000 &&
     state.wall_remaining > 0
   ) {
     allowedActions.push({ type: "reach" });
+  }
+  if (canKan) {
+    allowedActions.push({ type: "closedKan" });
+    if (player.riichi === null) {
+      for (const [i, meld] of player.melds.entries()) {
+        if (meld.kind === "pon") allowedActions.push({ type: "addedKan", ponId: String(i) });
+      }
+    }
   }
   allowedActions.push({ type: "tsumo" });
   return { phase: "discard", seat, allowedActions, ownedTileIds };
@@ -115,6 +142,20 @@ export function toReplayAction(receipt: AcceptedReceipt, tileIds: readonly strin
     case "pon":
       if (selected.length !== 2) throw new Error("Invalid receipt tile count");
       return { seat, kind: action, tiles: [selected[0], selected[1]] };
+    case "openKan":
+      if (selected.length !== 3) throw new Error("Invalid receipt tile count");
+      return { seat, kind: "open_kan", tiles: [selected[0], selected[1], selected[2]] };
+    case "closedKan":
+      if (selected.length !== 4) throw new Error("Invalid receipt tile count");
+      return {
+        seat,
+        kind: "closed_kan",
+        tiles: [selected[0], selected[1], selected[2], selected[3]],
+      };
+    case "addedKan":
+      if (selected.length !== 1 || !/^[0-3]$/.test(receipt.action.ponId))
+        throw new Error("Invalid added kan");
+      return { seat, kind: "added_kan", tile: selected[0], pon: Number(receipt.action.ponId) };
     default:
       throw new Error("Unsupported receipt action");
   }
@@ -137,7 +178,11 @@ export function timeoutAction(
     throw new Error("Expired decision does not match round");
   }
   const seat = position(decision.seat);
-  if (decision.phase === "response" || decision.phase === "lastDiscard") {
+  if (
+    decision.phase === "response" ||
+    decision.phase === "lastDiscard" ||
+    decision.phase === "robKan"
+  ) {
     return { seat, kind: "pass" };
   }
   const allowed = decision.allowedActions.find((action) => action.type === "discard");

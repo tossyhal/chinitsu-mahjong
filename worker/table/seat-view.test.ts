@@ -207,6 +207,53 @@ test("T12 鳴いた実牌・選択順が違っても河と面子に牌種だけ�
   assert.deepEqual(before[1].players.B.melds, [{ kind: "chi", tiles: [3, 4, 5] }]);
 });
 
+test("T01/T12 加槓の公開牌が手牌かツモ牌かで相手の表示は変わらず、保留中はポン1組だけ", () => {
+  const { base, tiles } = deal(C, "1114555888999", "523");
+  const [first, second] = base.players;
+  first.river.push({ tile: tiles[0], claimed: true }, { tile: tiles[1], claimed: false });
+  second.river.push({ tile: second.concealed.pop()!, claimed: false });
+  second.drawn = tiles[2];
+  const [a, b] = second.concealed.splice(4, 2);
+  second.melds.push({ kind: "pon", tiles: [tiles[0], a, b] });
+  const tile = second.concealed[4];
+  const state = {
+    ...base,
+    status: "ongoing",
+    phase: { kind: "rob_kan", declarer: 1, pon: 0, tile },
+  } satisfies RoundState;
+  const view = seatView(state, "A", context);
+  assert.equal(view.status, "ongoing");
+  assert.deepEqual(view.phase, { kind: "robKan", declarer: "B", rank: 5, ponId: "0" });
+  assert.deepEqual(view.players.B.melds, [{ kind: "pon", tiles: [5, 5, 5] }]);
+  assert.ok(!JSON.stringify(view).includes(tileIds[tile]));
+  second.concealed[4] = second.drawn;
+  second.drawn = tile;
+  assert.deepEqual(seatView(state, "A", context), view);
+  assert.throws(() => seatView({ ...state, phase: { ...state.phase, pon: 1 } }, "A", context));
+  assert.throws(() =>
+    seatView({ ...state, phase: { ...state.phase, tile: tiles[0] } }, "B", context),
+  );
+});
+
+test("T01 暗槓と大明槓を区別し、鳴かれた牌の履歴照合で暗槓を飛ばす", () => {
+  const { base, tiles } = deal("2222333444468", "1111355557777", "6899");
+  const [a, b] = base.players;
+  a.melds.push({ kind: "closed_kan", tiles: a.concealed.splice(0, 4) });
+  a.concealed.push(tiles[0]);
+  a.river.push({ tile: tiles[1], claimed: false });
+  const [claimed] = b.concealed.splice(4, 1, tiles[2]);
+  b.river.push({ tile: claimed, claimed: true });
+  a.melds.push({ kind: "open_kan", tiles: [claimed, ...a.concealed.splice(0, 3)] });
+  a.drawn = tiles[3];
+  const state: RoundState = { ...base, status: "ongoing", phase: discard(0) };
+  assert.deepEqual(seatView(state, "B", context).players.A.melds, [
+    { kind: "closedKan", tiles: [2, 2, 2, 2] },
+    { kind: "openKan", tiles: [3, 3, 3, 3] },
+  ]);
+  b.river[0].tile = a.melds[0].tiles[0];
+  assert.throws(() => seatView(state, "A", context));
+});
+
 test("T12 draw_pending は未精算。どちらの席にも相手の手牌を出さない", () => {
   const { base, wall } = deal(B, D, "");
   wall.forEach((tile, i) => base.players[i % 2].river.push({ tile, claimed: false }));

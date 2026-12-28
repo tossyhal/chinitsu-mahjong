@@ -11,7 +11,8 @@ use chinitsu_engine::{
 };
 
 const HEADER_BYTES: usize = 51;
-const ACTION_BYTES: usize = 4;
+const LEGACY_ACTION_BYTES: usize = 4;
+const ACTION_BYTES: usize = 6;
 const FINALIZATION_BYTES: usize = 10;
 pub const MAX_ACTIONS: usize = 64;
 pub const MAX_INPUT_BYTES: usize = HEADER_BYTES + ACTION_BYTES * MAX_ACTIONS;
@@ -55,14 +56,20 @@ fn engine_error(value: Error) -> &'static str {
 fn action(bytes: &[u8]) -> Result<(Seat, Action), &'static str> {
     let actor = seat(bytes[0]).ok_or("invalid_seat")?;
     let tile = |value| Tile::new(value).ok_or("invalid_tile");
-    let action = match (bytes[1], bytes[2], bytes[3]) {
-        (0, id, UNUSED) => Action::Discard(tile(id)?),
-        (1, id, UNUSED) => Action::Riichi(tile(id)?),
-        (2, UNUSED, UNUSED) => Action::Tsumo,
-        (3, UNUSED, UNUSED) => Action::Ron,
-        (4, UNUSED, UNUSED) => Action::Pass,
-        (5, first, second) => Action::Chi([tile(first)?, tile(second)?]),
-        (6, first, second) => Action::Pon([tile(first)?, tile(second)?]),
+    let action = match bytes[1..] {
+        [0, id, UNUSED] | [0, id, UNUSED, UNUSED, UNUSED] => Action::Discard(tile(id)?),
+        [1, id, UNUSED] | [1, id, UNUSED, UNUSED, UNUSED] => Action::Riichi(tile(id)?),
+        [2, UNUSED, UNUSED] | [2, UNUSED, UNUSED, UNUSED, UNUSED] => Action::Tsumo,
+        [3, UNUSED, UNUSED] | [3, UNUSED, UNUSED, UNUSED, UNUSED] => Action::Ron,
+        [4, UNUSED, UNUSED] | [4, UNUSED, UNUSED, UNUSED, UNUSED] => Action::Pass,
+        [5, a, b] | [5, a, b, UNUSED, UNUSED] => Action::Chi([tile(a)?, tile(b)?]),
+        [6, a, b] | [6, a, b, UNUSED, UNUSED] => Action::Pon([tile(a)?, tile(b)?]),
+        [7, a, b, c, UNUSED] => Action::OpenKan([tile(a)?, tile(b)?, tile(c)?]),
+        [8, a, b, c, d] => Action::ClosedKan([tile(a)?, tile(b)?, tile(c)?, tile(d)?]),
+        [9, id, pon @ 0..=3, UNUSED, UNUSED] => Action::AddedKan {
+            tile: tile(id)?,
+            pon: usize::from(pon),
+        },
         _ => return Err("invalid_action_encoding"),
     };
     Ok((actor, action))
@@ -74,11 +81,13 @@ pub fn evaluate(input: &[u8]) -> Vec<u8> {
     if input.len() < HEADER_BYTES || input.len() > MAX_INPUT_BYTES {
         return error("invalid_length", None);
     }
-    if input[0] != 1 {
-        return error("unsupported_version", None);
-    }
+    let width = match input[0] {
+        1 => LEGACY_ACTION_BYTES,
+        2 => ACTION_BYTES,
+        _ => return error("unsupported_version", None),
+    };
     let count = usize::from(input[50]);
-    if count > MAX_ACTIONS || input.len() != HEADER_BYTES + count * ACTION_BYTES {
+    if count > MAX_ACTIONS || input.len() != HEADER_BYTES + count * width {
         return error("invalid_length", None);
     }
     let mut order = [Tile::new(0).unwrap(); 36];
@@ -102,7 +111,7 @@ pub fn evaluate(input: &[u8]) -> Vec<u8> {
     let deposits = u16::from_le_bytes(input[46..48].try_into().unwrap());
     let honba = u16::from_le_bytes(input[48..50].try_into().unwrap());
     let actions = match input[HEADER_BYTES..]
-        .chunks_exact(ACTION_BYTES)
+        .chunks_exact(width)
         .enumerate()
         .map(|(index, bytes)| action(bytes).map_err(|reason| (index, reason)))
         .collect::<Result<Vec<_>, _>>()
@@ -152,12 +161,15 @@ fn yaku_name(yaku: &Yaku) -> &'static str {
         Yaku::Pinfu => "pinfu",
         Yaku::Iipeikou => "iipeikou",
         Yaku::Tanyao => "tanyao",
+        Yaku::Rinshan => "rinshan",
+        Yaku::Chankan => "chankan",
         Yaku::Haitei => "haitei",
         Yaku::Houtei => "houtei",
         Yaku::DoubleRiichi => "double_riichi",
         Yaku::Chiitoitsu => "chiitoitsu",
         Yaku::Toitoi => "toitoi",
         Yaku::Sanankou => "sanankou",
+        Yaku::Sankantsu => "sankantsu",
         Yaku::Ittsu => "ittsu",
         Yaku::Ryanpeikou => "ryanpeikou",
         Yaku::Junchan => "junchan",
@@ -170,6 +182,7 @@ fn yakuman_name(yaku: &Yakuman) -> &'static str {
         Yakuman::HeavenlyHand => "heavenly_hand",
         Yakuman::EarthlyHand => "earthly_hand",
         Yakuman::FourConcealedTriplets => "four_concealed_triplets",
+        Yakuman::Suukantsu => "suukantsu",
         Yakuman::AllGreen => "all_green",
         Yakuman::NineGates => "nine_gates",
         Yakuman::FourConcealedTripletsSingleWait => "four_concealed_triplets_single_wait",
@@ -288,8 +301,11 @@ fn result_json(round: &Round) -> String {
             let kind = match meld.kind {
                 MeldKind::Chi => "chi",
                 MeldKind::Pon => "pon",
+                MeldKind::OpenKan => "open_kan",
+                MeldKind::ClosedKan => "closed_kan",
+                MeldKind::AddedKan => "added_kan",
             };
-            let tiles = meld.tiles.map(|tile| tile.id());
+            let tiles: Vec<_> = meld.tiles.iter().map(|tile| tile.id()).collect();
             write!(json, "{{\"kind\":\"{kind}\",\"tiles\":{tiles:?}}}").unwrap();
         }
         let riichi = match player.riichi() {
@@ -316,6 +332,19 @@ fn result_json(round: &Round) -> String {
         } => {
             write!(json, "{{\"kind\":\"response\",\"discarder\":{},\"tile\":{},\"riichi_pending\":{riichi_pending}}}", seat_number(*discarder), tile.id()).unwrap();
         }
+        Phase::RobKan {
+            declarer,
+            tile,
+            pon,
+        } => {
+            write!(
+                json,
+                r#"{{"kind":"rob_kan","declarer":{},"tile":{},"pon":{pon}}}"#,
+                seat_number(*declarer),
+                tile.id()
+            )
+            .unwrap();
+        }
         Phase::Ended(outcome) => {
             json.push_str("{\"kind\":\"ended\",\"outcome\":");
             match outcome {
@@ -330,6 +359,7 @@ fn result_json(round: &Round) -> String {
                         ChomboReason::InvalidRon => "invalid_ron",
                         ChomboReason::NotenRiichi => "noten_riichi",
                         ChomboReason::InvalidCall => "invalid_call",
+                        ChomboReason::InvalidKan => "invalid_kan",
                     };
                     write!(json, "{{\"kind\":\"chombo\",\"offender\":{},\"reason\":\"{reason}\",\"payment\":{payment}}}", seat_number(*offender)).unwrap();
                 }

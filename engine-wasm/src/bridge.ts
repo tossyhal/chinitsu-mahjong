@@ -10,6 +10,9 @@ export type ReplayAction = { seat: Position } & (
   | { kind: "tsumo" | "ron" | "pass" }
   | { kind: "discard" | "riichi"; tile: number }
   | { kind: "chi" | "pon"; tiles: readonly [number, number] }
+  | { kind: "open_kan"; tiles: readonly [number, number, number] }
+  | { kind: "closed_kan"; tiles: readonly [number, number, number, number] }
+  | { kind: "added_kan"; tile: number; pon: number }
 );
 export type Replay = {
   order: readonly number[];
@@ -24,7 +27,7 @@ type Player = {
   concealed: number[];
   drawn: number | null;
   river: { tile: number; claimed: boolean }[];
-  melds: { kind: "chi" | "pon"; tiles: number[] }[];
+  melds: { kind: "chi" | "pon" | "open_kan" | "closed_kan" | "added_kan"; tiles: number[] }[];
   riichi: "single" | "double" | null;
 };
 export type Scoring = {
@@ -47,7 +50,7 @@ export type Win = {
 export type Chombo = {
   kind: "chombo";
   offender: Position;
-  reason: "invalid_tsumo" | "invalid_ron" | "noten_riichi" | "invalid_call";
+  reason: "invalid_tsumo" | "invalid_ron" | "noten_riichi" | "invalid_call" | "invalid_kan";
   payment: number;
 };
 export type RoundState = {
@@ -61,7 +64,8 @@ export type RoundState = {
       status: "ongoing";
       phase:
         | { kind: "discard"; seat: Position; forbidden: boolean[] }
-        | { kind: "response"; discarder: Position; tile: number; riichi_pending: boolean };
+        | { kind: "response"; discarder: Position; tile: number; riichi_pending: boolean }
+        | { kind: "rob_kan"; declarer: Position; tile: number; pon: number };
     }
   | { status: "draw_pending"; phase: { kind: "ended"; outcome: { kind: "exhaustive_draw" } } }
   | { status: "win_settled"; phase: { kind: "ended"; outcome: Win } }
@@ -90,9 +94,14 @@ export function encodeRequest(request: Replay) {
   ) {
     throw new TypeError("Invalid replay request shape");
   }
-  const bytes = new Uint8Array(HEADER_BYTES + 4 * request.actions.length);
+  const actions: readonly ReplayAction[] = request.actions;
+  const hasKan = actions.some(
+    ({ kind }) => kind === "open_kan" || kind === "closed_kan" || kind === "added_kan",
+  );
+  const width = hasKan ? 6 : 4;
+  const bytes = new Uint8Array(HEADER_BYTES + width * actions.length);
   const view = new DataView(bytes.buffer);
-  bytes[0] = 1;
+  bytes[0] = hasKan ? 2 : 1;
   for (let i = 0; i < 36; i++) bytes[i + 1] = integer(request.order[i], 0, 255, "tile ID");
   bytes[37] = integer(request.dealer, 0, 1, "dealer");
   for (let i = 0; i < 2; i++) {
@@ -101,23 +110,39 @@ export function encodeRequest(request: Replay) {
   view.setUint16(46, integer(request.deposits, 0, 65535, "deposits"), true);
   view.setUint16(48, integer(request.honba, 0, 65535, "honba"), true);
   bytes[50] = request.actions.length;
-  const kinds = { discard: 0, riichi: 1, tsumo: 2, ron: 3, pass: 4, chi: 5, pon: 6 };
-  const actions: readonly ReplayAction[] = request.actions;
+  const kinds = {
+    discard: 0,
+    riichi: 1,
+    tsumo: 2,
+    ron: 3,
+    pass: 4,
+    chi: 5,
+    pon: 6,
+    open_kan: 7,
+    closed_kan: 8,
+    added_kan: 9,
+  };
+  bytes.fill(UNUSED, HEADER_BYTES);
   for (const [i, action] of actions.entries()) {
     if (!action || typeof action.kind !== "string" || !Object.hasOwn(kinds, action.kind))
       throw new TypeError("Invalid action kind");
-    const offset = HEADER_BYTES + 4 * i;
+    const offset = HEADER_BYTES + width * i;
     bytes[offset] = integer(action.seat, 0, 1, "seat");
     bytes[offset + 1] = kinds[action.kind];
-    bytes[offset + 2] = UNUSED;
-    bytes[offset + 3] = UNUSED;
-    if (action.kind === "discard" || action.kind === "riichi") {
+    if (action.kind === "discard" || action.kind === "riichi" || action.kind === "added_kan") {
       bytes[offset + 2] = integer(action.tile, 0, 255, "tile ID");
-    } else if (action.kind === "chi" || action.kind === "pon") {
-      if (!Array.isArray(action.tiles) || action.tiles.length !== 2)
+      if (action.kind === "added_kan") bytes[offset + 3] = integer(action.pon, 0, 3, "pon index");
+    } else if (
+      action.kind === "chi" ||
+      action.kind === "pon" ||
+      action.kind === "open_kan" ||
+      action.kind === "closed_kan"
+    ) {
+      const count = action.kind === "open_kan" ? 3 : action.kind === "closed_kan" ? 4 : 2;
+      if (!Array.isArray(action.tiles) || action.tiles.length !== count)
         throw new TypeError("Invalid selected tiles");
-      bytes[offset + 2] = integer(action.tiles[0], 0, 255, "tile ID");
-      bytes[offset + 3] = integer(action.tiles[1], 0, 255, "tile ID");
+      for (let j = 0; j < count; j++)
+        bytes[offset + 2 + j] = integer(action.tiles[j], 0, 255, "tile ID");
     }
   }
   return bytes;

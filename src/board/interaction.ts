@@ -1,9 +1,35 @@
-import type { BoardSnapshot } from "./protocol";
+import type { BoardSnapshot, ConfirmedInput } from "./protocol";
 
-export type Draft = {
-  action: "discard" | "reach" | "tsumo" | "ron" | "chi" | "pon";
-  tileIds: readonly string[];
+type DraftAction =
+  | "discard"
+  | "reach"
+  | "tsumo"
+  | "ron"
+  | "chi"
+  | "pon"
+  | "kan"
+  | "openKan"
+  | "closedKan";
+export type Draft =
+  | { action: DraftAction; tileIds: readonly string[] }
+  | { action: "addedKan"; ponId: string; tileIds: readonly string[] };
+
+const tileCounts: Record<Draft["action"], number> = {
+  discard: 1,
+  reach: 1,
+  tsumo: 0,
+  ron: 0,
+  chi: 2,
+  pon: 2,
+  kan: 0,
+  openKan: 3,
+  closedKan: 4,
+  addedKan: 1,
 };
+
+export function selectionCount(action: Draft["action"]): number {
+  return tileCounts[action];
+}
 export type Interaction = {
   key: string | null;
   connected: boolean;
@@ -17,11 +43,12 @@ export type Event =
   | {
       type: "action";
       key: string;
-      action: "reach" | "tsumo" | "ron" | "chi" | "pon" | "draw" | "pass";
+      action: Exclude<DraftAction, "discard"> | "draw" | "pass";
     }
+  | { type: "addedKan"; key: string; ponId: string }
   | { type: "confirm"; key: string };
 export type Effect = {
-  action: { type: Draft["action"] | "draw" | "pass" };
+  action: ConfirmedInput["action"];
   tileIds: readonly string[];
 };
 
@@ -47,20 +74,37 @@ export function permissions(snapshot: BoardSnapshot, connected: boolean) {
   const active = connected && board.status === "ongoing" && decision?.seat === board.seat;
   const phase = active ? decision.phase : null;
   const player = board.players[board.seat];
+  const kanCount = Object.values(board.players).reduce(
+    (count, player) =>
+      count +
+      player.melds.filter(
+        (meld) => meld.kind === "openKan" || meld.kind === "closedKan" || meld.kind === "addedKan",
+      ).length,
+    0,
+  );
+  const kanAvailable = board.wallRemaining > 0 && kanCount < 4;
+  const openKan = phase === "response" && player.riichi === null && kanAvailable;
+  const closedKan = phase === "discard" && kanAvailable;
+  const addedKan =
+    closedKan && player.riichi === null && player.melds.some((meld) => meld.kind === "pon");
   return {
     discard: phase === "discard" || phase === "afterCall",
     reach:
       phase === "discard" &&
       player.riichi === null &&
-      player.melds.length === 0 &&
+      player.melds.every((meld) => meld.kind === "closedKan") &&
       player.points >= 1_000 &&
       board.wallRemaining > 0,
     tsumo: phase === "discard",
-    ron: phase === "response" || phase === "lastDiscard",
+    ron: phase === "response" || phase === "lastDiscard" || phase === "robKan",
     chi: phase === "response" && player.riichi === null,
     pon: phase === "response" && player.riichi === null,
+    kan: openKan || closedKan || addedKan,
+    openKan,
+    closedKan,
+    addedKan,
     draw: phase === "response",
-    pass: phase === "lastDiscard",
+    pass: phase === "lastDiscard" || phase === "robKan",
   };
 }
 
@@ -113,15 +157,27 @@ export function transition(
     }
     return { state: { ...state, draft: { action: event.action, tileIds: [] } } };
   }
+  if (event.type === "addedKan") {
+    const player = snapshot.board.players[snapshot.board.seat];
+    if (
+      !allowed.addedKan ||
+      !player.melds.some((meld, index) => meld.kind === "pon" && String(index) === event.ponId)
+    )
+      return { state };
+    return { state: { ...state, draft: { action: "addedKan", ponId: event.ponId, tileIds: [] } } };
+  }
   if (event.type === "confirm") {
     const draft = state.draft;
-    if (!draft || draft.action === "discard" || !allowed[draft.action]) return { state };
-    const count =
-      draft.action === "reach" ? 1 : draft.action === "chi" || draft.action === "pon" ? 2 : 0;
-    if (draft.tileIds.length !== count) return { state };
+    if (!draft || draft.action === "discard" || draft.action === "kan" || !allowed[draft.action])
+      return { state };
+    if (draft.tileIds.length !== selectionCount(draft.action)) return { state };
+    const action: Effect["action"] =
+      draft.action === "addedKan"
+        ? { type: "addedKan", ponId: draft.ponId }
+        : { type: draft.action };
     return {
       state: { ...state, draft: null, sent: true },
-      effect: { action: { type: draft.action }, tileIds: draft.tileIds },
+      effect: { action, tileIds: draft.tileIds },
     };
   }
   const board = snapshot.board;
@@ -139,9 +195,8 @@ export function transition(
     }
     return { state: { ...state, draft: { action: "discard", tileIds: [event.id] } } };
   }
-  if (draft.action !== "reach" && draft.action !== "chi" && draft.action !== "pon")
-    return { state };
-  const max = draft.action === "reach" ? 1 : 2;
+  const max = selectionCount(draft.action);
+  if (max === 0 || !allowed[draft.action]) return { state };
   const selected = draft.tileIds.includes(event.id)
     ? draft.tileIds.filter((id) => id !== event.id)
     : max === 1

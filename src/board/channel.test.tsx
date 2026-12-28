@@ -1,6 +1,7 @@
 import { expect, expectTypeOf, it, vi } from "vitest";
 import { createBoardChannel, type BoardSocket } from "./channel";
-import type { BoardSnapshot, ConfirmedInput } from "./protocol";
+import { decisionKey, initialInteraction, transition, type Event } from "./interaction";
+import type { BoardSnapshot, ConfirmedInput, Rank } from "./protocol";
 
 class Socket extends EventTarget {
   readyState = 1;
@@ -447,6 +448,253 @@ it("手牌が異なっても確定前には送らず、確定と復帰の通信�
     for (const log of logs) expect(log).not.toHaveBeenCalled();
   } finally {
     for (const log of logs) log.mockRestore();
+  }
+});
+
+it("槓の副露・搶槓局面・誤槓の結果を受信し、不正な形式を無視する", () => {
+  const initial = snapshot();
+  const melds = [
+    { kind: "chi", tiles: [1, 2, 3] },
+    { kind: "pon", tiles: [4, 4, 4] },
+    { kind: "openKan", tiles: [5, 5, 5, 5] },
+    { kind: "closedKan", tiles: [6, 6, 6, 6] },
+    { kind: "addedKan", tiles: [7, 7, 7, 7] },
+  ];
+  const robKan = {
+    ...initial,
+    board: {
+      ...initial.board,
+      players: {
+        ...initial.board.players,
+        B: { ...initial.board.players.B, melds },
+      },
+      phase: { kind: "robKan", declarer: "B", rank: 4, ponId: "1" },
+    },
+    decision: { ...initial.decision!, phase: "robKan" },
+  };
+  const channel = createBoardChannel(() => {});
+  const socket = new Socket();
+  channel.attach(socket);
+  const receive = (view: unknown) =>
+    socket.message({ type: "snapshot", snapshot: view, generation: 1 });
+  receive(robKan);
+  expect(channel.state.snapshot).toEqual(robKan);
+
+  const broken = [
+    { ...robKan.board.phase, ponId: "" },
+    { ...robKan.board.phase, declarer: "C" },
+    { ...robKan.board.phase, rank: 10 },
+  ];
+  for (const phase of broken) {
+    receive({ ...robKan, version: 3, board: { ...robKan.board, phase } });
+    expect(channel.state.snapshot).toEqual(robKan);
+  }
+  for (const meld of [
+    { kind: "closedKan", tiles: [6, 6, 6] },
+    { kind: "pon", tiles: [4, 4, 4, 4] },
+    { kind: "openKan", tiles: [5, 5, 5, 10] },
+    { kind: "unknown", tiles: [5, 5, 5, 5] },
+  ]) {
+    receive({
+      ...robKan,
+      version: 3,
+      board: {
+        ...robKan.board,
+        players: { ...robKan.board.players, B: { ...robKan.board.players.B, melds: [meld] } },
+      },
+    });
+    expect(channel.state.snapshot).toEqual(robKan);
+  }
+  const chombo = {
+    ...robKan,
+    version: 3,
+    decision: null,
+    board: {
+      ...robKan.board,
+      status: "chombo",
+      hands: { A: [1], B: [2] },
+      outcome: {
+        kind: "chombo",
+        offender: "A",
+        reason: "invalid_kan",
+        payment: 48_000,
+        delta: { A: -48_000, B: 48_000 },
+      },
+    },
+  };
+  receive(chombo);
+  expect(channel.state.snapshot).toEqual(chombo);
+});
+
+it("槓の和了形は面子を3枚で受け取り、4枚の和了形を拒否する", () => {
+  const initial = snapshot();
+  const win = {
+    ...initial,
+    decision: null,
+    board: {
+      ...initial.board,
+      status: "win_settled",
+      hands: { A: [1], B: [2] },
+      outcome: {
+        kind: "win",
+        winner: "A",
+        method: "tsumo",
+        rank: 5,
+        scoring: {
+          kind: "yakuman",
+          yakuman: ["suukantsu"],
+          multiplier: 1,
+          payment: 48_000,
+          depositPoints: 0,
+          shape: {
+            kind: "standard",
+            pair: 5,
+            melds: [
+              [1, 1, 1],
+              [2, 2, 2],
+              [3, 3, 3],
+              [4, 4, 4],
+            ],
+            winning: "pair",
+          },
+        },
+        delta: { A: 48_000, B: -48_000 },
+      },
+    },
+  };
+  const channel = createBoardChannel(() => {});
+  const socket = new Socket();
+  channel.attach(socket);
+  socket.message({ type: "snapshot", snapshot: win, generation: 1 });
+  expect(channel.state.snapshot).toEqual(win);
+  const invalid = structuredClone(win);
+  invalid.version = 3;
+  invalid.board.outcome.scoring.shape.melds[0].push(1);
+  socket.message({ type: "snapshot", snapshot: invalid, generation: 1 });
+  expect(channel.state.snapshot).toEqual(win);
+});
+
+it("槓と搶槓は選択中に通信せず、確定または見送りを一度だけ送る", () => {
+  for (const action of ["openKan", "closedKan", "addedKan", "ron", "pass"] as const) {
+    const view = snapshot();
+    if (view.board.status !== "ongoing" || !view.decision) throw new Error("fixture");
+    view.board.hand.concealed = [1, 2, 3, 4].map((rank) => ({
+      rank: rank as Rank,
+      id: `tile-${rank}`,
+    }));
+    if (action === "openKan") {
+      view.board.phase = { kind: "response", discarder: "B", rank: 5, riichiPending: false };
+      view.decision.phase = "response";
+    } else if (action === "ron" || action === "pass") {
+      view.board.phase = { kind: "robKan", declarer: "B", rank: 5, ponId: "0" };
+      view.decision.phase = "robKan";
+    } else if (action === "addedKan") {
+      view.board.players = {
+        ...view.board.players,
+        A: { ...view.board.players.A, melds: [{ kind: "pon", tiles: [5, 5, 5] }] },
+      };
+    }
+    const channel = createBoardChannel(() => {});
+    const socket = new Socket();
+    channel.attach(socket);
+    socket.message({ type: "snapshot", snapshot: view, generation: 1 });
+    const key = decisionKey(view);
+    let state = initialInteraction;
+    const apply = (event: Event) => {
+      const result = transition(state, event, view, true);
+      state = result.state;
+      return result.effect;
+    };
+    let effect;
+    if (action === "pass") {
+      effect = apply({ type: "action", key, action });
+    } else {
+      if (action !== "ron") {
+        expect(apply({ type: "action", key, action: "kan" })).toBeUndefined();
+        expect(
+          action === "addedKan"
+            ? apply({ type: "addedKan", key, ponId: "0" })
+            : apply({ type: "action", key, action }),
+        ).toBeUndefined();
+        const count = action === "openKan" ? 3 : action === "closedKan" ? 4 : 1;
+        for (let i = 1; i <= count; i++)
+          expect(apply({ type: "tile", key, id: `tile-${i}` })).toBeUndefined();
+      } else {
+        expect(apply({ type: "action", key, action })).toBeUndefined();
+      }
+      expect(socket.sent).toEqual([]);
+      effect = apply({ type: "confirm", key });
+    }
+    expect(effect).toBeDefined();
+    const command = { ...input(), ...effect! };
+    expect(channel.confirm(command)).toBe(true);
+    expect(channel.confirm(command)).toBe(false);
+    expect(socket.sent).toEqual([JSON.stringify(command)]);
+  }
+});
+
+it("正誤の異なる各槓は選択・取消・確定・復帰で同じ種類と回数だけ通信する", () => {
+  for (const action of ["openKan", "closedKan", "addedKan"] as const) {
+    const transcripts = [false, true].map((wrong) => {
+      const view = snapshot();
+      if (view.board.status !== "ongoing" || !view.decision) throw new Error("fixture");
+      const ranks: Rank[] = wrong ? [1, 2, 3] : [5, 5, 5];
+      view.board.hand.concealed = ranks.map((rank, index) => ({ rank, id: `tile-${index}` }));
+      if (action === "openKan") {
+        view.board.hand.drawn = null;
+        view.board.phase = { kind: "response", discarder: "B", rank: 5, riichiPending: false };
+        view.decision.phase = "response";
+      } else if (action === "closedKan") {
+        view.board.hand.drawn = { rank: 5, id: "drawn" };
+      } else {
+        view.board.hand.concealed = [view.board.hand.concealed[0]];
+        view.board.hand.drawn = { rank: 9, id: "drawn" };
+        view.board.players = {
+          ...view.board.players,
+          A: { ...view.board.players.A, melds: [{ kind: "pon", tiles: [5, 5, 5] }] },
+        };
+      }
+      const channel = createBoardChannel(() => {});
+      const first = new Socket();
+      channel.attach(first);
+      first.message({ type: "snapshot", snapshot: view, generation: 1 });
+      const key = decisionKey(view);
+      let state = initialInteraction;
+      const apply = (event: Event) => {
+        const next = transition(state, event, view, true);
+        state = next.state;
+        return next.effect;
+      };
+      const choose = () => {
+        expect(apply({ type: "action", key, action: "kan" })).toBeUndefined();
+        expect(
+          action === "addedKan"
+            ? apply({ type: "addedKan", key, ponId: "0" })
+            : apply({ type: "action", key, action }),
+        ).toBeUndefined();
+        const tiles =
+          action === "openKan"
+            ? ["tile-0", "tile-1", "tile-2"]
+            : action === "closedKan"
+              ? ["tile-0", "tile-1", "tile-2", "drawn"]
+              : ["tile-0"];
+        for (const id of tiles) expect(apply({ type: "tile", key, id })).toBeUndefined();
+      };
+      choose();
+      expect(apply({ type: "cancel", key })).toBeUndefined();
+      choose();
+      expect(first.sent).toEqual([]);
+      const effect = apply({ type: "confirm", key });
+      expect(effect).toBeDefined();
+      expect(channel.confirm({ ...input(), ...effect! })).toBe(true);
+      first.close();
+      const second = new Socket();
+      channel.attach(second);
+      second.message({ type: "snapshot", snapshot: view, generation: 2 });
+      return [first.sent, second.sent];
+    });
+    expect(transcripts[0]).toEqual(transcripts[1]);
+    expect(transcripts[0].map((messages) => messages.length)).toEqual([1, 1]);
   }
 });
 

@@ -1,5 +1,6 @@
 //! A deterministic, server-only subset of one round.
 
+mod kan;
 mod scoring;
 
 pub use scoring::{Scoring, WinningGroup, WinningShape, Yaku, Yakuman};
@@ -42,12 +43,22 @@ pub struct Discard {
 pub enum MeldKind {
     Chi,
     Pon,
+    OpenKan,
+    ClosedKan,
+    AddedKan,
+}
+
+impl MeldKind {
+    fn is_kan(self) -> bool {
+        matches!(self, Self::OpenKan | Self::ClosedKan | Self::AddedKan)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Meld {
     pub kind: MeldKind,
-    pub tiles: [Tile; 3],
+    /// Three tiles for chi/pon, four for kan. A claimed discard always comes first.
+    pub tiles: Vec<Tile>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -56,10 +67,16 @@ pub enum RiichiKind {
     Double,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DrawSource {
+    Normal,
+    Rinshan,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Player {
     concealed: Vec<Tile>,
-    drawn: Option<Tile>,
+    drawn: Option<(Tile, DrawSource)>,
     river: Vec<Discard>,
     melds: Vec<Meld>,
     riichi: Option<RiichiKind>,
@@ -75,7 +92,7 @@ impl Player {
     }
 
     pub fn drawn(&self) -> Option<Tile> {
-        self.drawn
+        self.drawn.map(|(tile, _)| tile)
     }
 
     pub fn river(&self) -> &[Discard] {
@@ -90,14 +107,44 @@ impl Player {
         self.riichi
     }
 
+    fn closed(&self) -> bool {
+        self.melds.iter().all(|m| m.kind == MeldKind::ClosedKan)
+    }
+
+    fn check_selection(&self, selected: &[Tile]) -> Result<(), Error> {
+        for (i, tile) in selected.iter().enumerate() {
+            if selected[..i].contains(tile) {
+                return Err(Error::DuplicateTile);
+            }
+            if !self.concealed.contains(tile) && self.drawn() != Some(*tile) {
+                return Err(Error::TileNotOwned);
+            }
+        }
+        Ok(())
+    }
+
+    fn remove_selected(&mut self, selected: &[Tile]) {
+        self.concealed.extend(self.drawn());
+        self.drawn = None;
+        self.concealed.retain(|tile| !selected.contains(tile));
+    }
+
     fn counts(&self) -> [u8; 9] {
         counts(self.concealed.iter().copied())
     }
 
     fn waits(&self) -> Vec<u8> {
-        let fixed = counts(self.melds.iter().flat_map(|meld| meld.tiles));
+        let fixed = counts(self.melds.iter().flat_map(|meld| &meld.tiles).copied());
         waits(self.counts(), fixed, self.melds.len() as u8)
             .expect("round maintains valid hand and meld lengths")
+    }
+
+    fn miss_ron(&mut self, tile: Tile) {
+        if self.riichi.is_some() {
+            self.riichi_furiten |= self.can_ron(tile);
+        } else if self.waits().contains(&tile.rank()) {
+            self.temporary_furiten = true;
+        }
     }
 
     fn can_ron(&self, tile: Tile) -> bool {
@@ -129,6 +176,9 @@ pub enum Action {
     Pass,
     Chi([Tile; 2]),
     Pon([Tile; 2]),
+    OpenKan([Tile; 3]),
+    ClosedKan([Tile; 4]),
+    AddedKan { tile: Tile, pon: usize },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -143,6 +193,11 @@ pub enum Phase {
         tile: Tile,
         riichi_pending: bool,
     },
+    RobKan {
+        declarer: Seat,
+        tile: Tile,
+        pon: usize,
+    },
     Ended(Outcome),
 }
 
@@ -152,6 +207,7 @@ pub enum ChomboReason {
     InvalidRon,
     NotenRiichi,
     InvalidCall,
+    InvalidKan,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -288,7 +344,7 @@ impl Round {
                 forbidden: [false; 9],
             },
         };
-        result.draw(dealer);
+        result.draw(dealer, DrawSource::Normal);
         Ok(result)
     }
 
@@ -323,7 +379,7 @@ impl Round {
             for &tile in &player.concealed {
                 record(tile);
             }
-            if let Some(tile) = player.drawn {
+            if let Some(tile) = player.drawn() {
                 record(tile);
             }
             for discard in &player.river {
@@ -354,6 +410,8 @@ impl Round {
                 Action::Discard(tile) => self.discard(seat, tile, forbidden, false),
                 Action::Riichi(tile) => self.discard(seat, tile, forbidden, true),
                 Action::Tsumo => self.tsumo(seat),
+                Action::ClosedKan(selected) => self.closed_kan(seat, selected),
+                Action::AddedKan { tile, pon } => self.declare_added_kan(seat, tile, pon),
                 _ => Err(Error::WrongSeatOrPhase),
             },
             Phase::Response {
@@ -363,17 +421,33 @@ impl Round {
             } if discarder.other() == actor => {
                 self.respond(actor, action, discarder, tile, riichi_pending)
             }
+            Phase::RobKan {
+                declarer,
+                tile,
+                pon,
+            } if declarer.other() == actor => {
+                match action {
+                    Action::Ron => self.ron(actor, tile),
+                    Action::Pass => {
+                        self.players[actor.index()].miss_ron(tile);
+                        self.complete_added_kan(declarer, tile, pon);
+                    }
+                    _ => return Err(Error::WrongSeatOrPhase),
+                }
+                Ok(())
+            }
             _ => Err(Error::WrongSeatOrPhase),
         }
     }
 
-    fn draw(&mut self, seat: Seat) {
-        let tile = self
-            .wall
-            .pop_front()
-            .expect("draw only from a nonempty wall");
+    fn draw(&mut self, seat: Seat, source: DrawSource) {
+        let tile = match source {
+            DrawSource::Normal => self.wall.pop_front(),
+            DrawSource::Rinshan => self.wall.pop_back(),
+        }
+        .expect("draw only from a nonempty wall");
         let player = &mut self.players[seat.index()];
-        player.drawn = Some(tile);
+        player.drawn = Some((tile, source));
         player.draws += 1;
         self.phase = Phase::Discard {
             seat,
@@ -389,34 +463,24 @@ impl Round {
         declare_riichi: bool,
     ) -> Result<(), Error> {
         let player = &self.players[seat.index()];
-        if !player.concealed.contains(&tile) && player.drawn != Some(tile) {
-            return Err(Error::TileNotOwned);
-        }
+        player.check_selection(&[tile])?;
         if forbidden[usize::from(tile.rank() - 1)] {
             return Err(Error::ForbiddenDiscard);
         }
-        if player.riichi.is_some() && player.drawn != Some(tile) {
+        if player.riichi.is_some() && player.drawn() != Some(tile) {
             return Err(Error::WrongSeatOrPhase);
         }
         if declare_riichi
             && (player.riichi.is_some()
                 || player.drawn.is_none()
-                || !player.melds.is_empty()
+                || !player.closed()
                 || self.points[seat.index()] < 1_000
                 || self.wall.is_empty())
         {
             return Err(Error::WrongSeatOrPhase);
         }
         let player = &mut self.players[seat.index()];
-        if player.drawn == Some(tile) {
-            player.drawn = None;
-        } else {
-            let index = player.concealed.iter().position(|&t| t == tile).unwrap();
-            player.concealed.remove(index);
-            if let Some(drawn) = player.drawn.take() {
-                player.concealed.push(drawn);
-            }
-        }
+        player.remove_selected(&[tile]);
         player.temporary_furiten = false;
         player.ippatsu = false;
         player.river.push(Discard {
@@ -433,7 +497,7 @@ impl Round {
 
     fn tsumo(&mut self, seat: Seat) -> Result<(), Error> {
         let player = &self.players[seat.index()];
-        let tile = player.drawn.ok_or(Error::WrongSeatOrPhase)?;
+        let tile = player.drawn().ok_or(Error::WrongSeatOrPhase)?;
         let mut hand = player.counts();
         hand[usize::from(tile.rank() - 1)] += 1;
         if is_complete(hand, player.melds.len() as u8) {
@@ -444,6 +508,14 @@ impl Round {
         Ok(())
     }
 
+    fn ron(&mut self, actor: Seat, tile: Tile) {
+        if self.player(actor).can_ron(tile) {
+            self.win(actor, WinMethod::Ron, tile);
+        } else {
+            self.chombo(actor, ChomboReason::InvalidRon);
+        }
+    }
+
     fn respond(
         &mut self,
         actor: Seat,
@@ -452,31 +524,21 @@ impl Round {
         tile: Tile,
         riichi_pending: bool,
     ) -> Result<(), Error> {
-        if action == Action::Ron {
-            if self.players[actor.index()].can_ron(tile) {
-                self.win(actor, WinMethod::Ron, tile);
-            } else {
-                self.chombo(actor, ChomboReason::InvalidRon);
+        let selected: &[Tile] = match &action {
+            Action::Ron => {
+                self.ron(actor, tile);
+                return Ok(());
             }
-            return Ok(());
-        }
-        match action {
-            Action::Pass => {}
-            Action::Chi(selected) | Action::Pon(selected) => {
-                if self.wall.is_empty() || self.players[actor.index()].riichi.is_some() {
-                    return Err(Error::WrongSeatOrPhase);
-                }
-                if selected[0] == selected[1] {
-                    return Err(Error::DuplicateTile);
-                }
-                if selected
-                    .iter()
-                    .any(|t| !self.players[actor.index()].concealed.contains(t))
-                {
-                    return Err(Error::TileNotOwned);
-                }
-            }
+            Action::Pass => &[],
+            Action::Chi(tiles) | Action::Pon(tiles) => tiles,
+            Action::OpenKan(tiles) if self.kan_available() => tiles,
             _ => return Err(Error::WrongSeatOrPhase),
+        };
+        if !selected.is_empty() {
+            if self.wall.is_empty() || self.player(actor).riichi.is_some() {
+                return Err(Error::WrongSeatOrPhase);
+            }
+            self.player(actor).check_selection(selected)?;
         }
         if riichi_pending {
             if self.players[discarder.index()].waits().is_empty() {
@@ -494,24 +556,18 @@ impl Round {
             self.deposits += 1;
             self.round_deposits[discarder.index()] = true;
         }
-        let player = &mut self.players[actor.index()];
-        if player.riichi.is_some() {
-            if player.can_ron(tile) {
-                player.riichi_furiten = true;
-            }
-        } else if player.waits().contains(&tile.rank()) {
-            player.temporary_furiten = true;
-        }
+        self.players[actor.index()].miss_ron(tile);
         match action {
             Action::Pass => {
                 if self.wall.is_empty() {
                     self.phase = Phase::Ended(Outcome::ExhaustiveDraw);
                 } else {
-                    self.draw(actor);
+                    self.draw(actor, DrawSource::Normal);
                 }
             }
             Action::Chi(selected) => self.claim(actor, discarder, tile, selected, MeldKind::Chi),
             Action::Pon(selected) => self.claim(actor, discarder, tile, selected, MeldKind::Pon),
+            Action::OpenKan(selected) => self.open_kan(actor, discarder, tile, selected),
             _ => unreachable!(),
         }
         Ok(())
@@ -530,6 +586,7 @@ impl Round {
         let valid = match kind {
             MeldKind::Chi => ranks[0] + 1 == ranks[1] && ranks[1] + 1 == ranks[2],
             MeldKind::Pon => ranks[0] == ranks[2],
+            _ => unreachable!("only chi and pon need a kuikae check"),
         };
         let mut forbidden = [false; 9];
         forbidden[usize::from(tile.rank() - 1)] = true;
@@ -555,19 +612,23 @@ impl Round {
             .unwrap()
             .claimed = true;
         let player = &mut self.players[actor.index()];
-        player.concealed.retain(|t| !selected.contains(t));
+        player.remove_selected(&selected);
         player.melds.push(Meld {
             kind,
-            tiles: [tile, selected[0], selected[1]],
+            tiles: vec![tile, selected[0], selected[1]],
         });
-        self.calls_made = true;
-        for player in &mut self.players {
-            player.ippatsu = false;
-        }
+        self.record_call();
         self.phase = Phase::Discard {
             seat: actor,
             forbidden,
         };
+    }
+
+    fn record_call(&mut self) {
+        self.calls_made = true;
+        for player in &mut self.players {
+            player.ippatsu = false;
+        }
     }
 
     fn chombo(&mut self, offender: Seat, reason: ChomboReason) {
