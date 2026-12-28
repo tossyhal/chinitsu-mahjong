@@ -1,0 +1,75 @@
+import { authenticateGuest, createGuest, type Guest } from "./accounts/guests.ts";
+
+const MAX_BODY_BYTES = 2048;
+
+function reply(status: number, body: unknown = { error: "request_failed" }, cookie?: string) {
+  const headers = new Headers({ "Cache-Control": "no-store" });
+  if (status === 405) headers.set("Allow", "POST");
+  if (cookie) headers.set("Set-Cookie", cookie);
+  return Response.json(body, { status, headers });
+}
+
+function sameOrigin(request: Request) {
+  const url = new URL(request.url);
+  const site = request.headers.get("Sec-Fetch-Site");
+  return (
+    (url.protocol === "https:" || url.origin === "http://127.0.0.1:8787") &&
+    request.headers.get("Origin") === url.origin &&
+    (site === null || site === "same-origin")
+  );
+}
+
+async function command(request: Request): Promise<Response | Record<string, unknown>> {
+  if (request.method !== "POST") return reply(405);
+  if (!sameOrigin(request) || request.headers.get("X-Chinitsu") !== "1") return reply(403);
+  const mime = request.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();
+  if (mime !== "application/json" || request.headers.has("Content-Encoding")) return reply(415);
+  if (new URL(request.url).search || !request.body) return reply(400);
+  if (Number(request.headers.get("Content-Length")) > MAX_BODY_BYTES) return reply(413);
+  const reader = request.body.getReader();
+  const buffer = new Uint8Array(MAX_BODY_BYTES);
+  let length = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (length + value.byteLength > buffer.length) {
+        await reader.cancel();
+        return reply(413);
+      }
+      buffer.set(value, length);
+      length += value.byteLength;
+    }
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, length));
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+  } catch {
+    // パーサーの例外には受信した文字列が含まれることがある。
+  } finally {
+    reader.releaseLock();
+  }
+  return reply(400);
+}
+
+function sessionView({ nickname, sessionId, generation, expiresAt }: Guest) {
+  return { nickname, sessionId, generation, expiresAt };
+}
+
+export async function session(request: Request, db: D1Database | undefined): Promise<Response> {
+  const input = await command(request);
+  if (input instanceof Response) return input;
+  const size = Object.keys(input).length;
+  const register = input.type === "guest" && size === 2 && typeof input.nickname === "string";
+  if (!register && !(input.type === "resume" && size === 1)) return reply(400);
+  if (!db) return reply(503);
+  try {
+    const now = Date.now();
+    const current = await authenticateGuest(db, request.headers.get("Cookie"), now);
+    if (!register) return current ? reply(200, sessionView(current)) : reply(401);
+    if (current) return reply(409);
+    const result = await createGuest(db, input.nickname, now);
+    return result ? reply(201, sessionView(result.guest), result.cookie) : reply(400);
+  } catch {
+    return reply(503);
+  }
+}

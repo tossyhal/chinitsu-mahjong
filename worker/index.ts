@@ -1,6 +1,12 @@
+import { session } from "./gateway.ts";
+
+type Env = { DB: D1Database };
+
 export default {
-  fetch(request: Request): Response {
-    if (new URL(request.url).pathname !== "/api/health") {
+  fetch(request: Request, env?: Env) {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/session") return session(request, env?.DB);
+    if (path !== "/api/health") {
       return new Response("Not Found", { status: 404 });
     }
 
@@ -10,4 +16,4 @@ export default {
 
     return Response.json({ status: "ok" }, { headers: { "Cache-Control": "no-store" } });
   },
-} satisfies ExportedHandler;
+} satisfies ExportedHandler<Env>;

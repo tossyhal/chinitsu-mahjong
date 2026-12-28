@@ -12,6 +12,6 @@ impl.Bind(ref.component("client")) {
 
 impl.Bind(ref.component("gateway")) {
     owns = [impl.glob("worker/index.ts"), impl.glob("cloudflare.config.ts")]
-    code = [impl.file("worker/index.ts", "疎通確認の HTTP 窓口。")]
+    code = [impl.file("worker/index.ts", "疎通確認とゲストセッションの HTTP 窓口。")]
     verified_by = [impl.file("worker/index.test.ts", "疎通応答、許可しないメソッドと未知のパスを確認する。")]
 }

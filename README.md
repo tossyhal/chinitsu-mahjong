@@ -12,10 +12,13 @@ Linux（glibc）またはmacOSのx86_64・ARM64で、mise、Git、Bash、curl、
 mise install --locked
 pnpm install --frozen-lockfile
 ./scripts/ael bootstrap
+mise run db-local
 mise run dev
 ```
 
-`http://127.0.0.1:8787/` に仮の起動画面が表示されます。ブラウザからの対戦と認証は未実装で、デザインは未決定です。終了するには `Ctrl-C` を押します。ポートが使用中なら起動は失敗します。
+`mise run db-local` は `cf d1 migrations apply --local` でローカルのD1に戦績とゲスト用のテーブルを作ります。適用済みの移行は再実行せず、外部のD1には接続しません。`cloudflare.config.ts` のDB識別子はローカル専用です。
+
+`http://127.0.0.1:8787/` に仮の起動画面が表示されます。ゲスト登録と再開のAPIは `POST /api/session` です。ブラウザ画面との接続は開発中です。終了するには `Ctrl-C` を押します。ポートが使用中なら起動は失敗します。
 
 Workerの疎通は別のターミナルから確認できます。
 

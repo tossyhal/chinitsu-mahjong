@@ -197,9 +197,18 @@
       }
     },
     "component.gateway": {
+      "signatures": {
+        "worker::gateway::session": {
+          "file": "worker/gateway.ts",
+          "signature_hash": "1614b36503d5893c6357b43cfa85704503e037b65f55ba0d84a4d777f8a34bd6"
+        }
+      },
       "verifier_files": {
+        "worker/gateway.test.ts": {
+          "content_hash": "0cde20db36a418edc909d16ede30489bdbd3a7870647d719b9114f0b4785d7f3"
+        },
         "worker/index.test.ts": {
-          "content_hash": "05eedd228a50e30b35cd3b7163b5c472fb1291f4182877ae70f40e2b01b1ec0a"
+          "content_hash": "0dede0e544cb62898012609b9dd0ebd082c3f18c8b69b0e867919011e80c1ddb"
         }
       }
     },
@@ -287,6 +296,23 @@
         }
       }
     },
+    "operation.accounts::authorize": {
+      "signatures": {
+        "worker::accounts::guests::authenticateGuest": {
+          "file": "worker/accounts/guests.ts",
+          "signature_hash": "48385a291c217038ff86088abd2c5a9232f4a5045db08103ac22268575aad1b5"
+        },
+        "worker::accounts::guests::createGuest": {
+          "file": "worker/accounts/guests.ts",
+          "signature_hash": "b73743133d93678dcfacda086df2590cdcef3c8b760d4240913d70de52b8cd41"
+        }
+      },
+      "verifier_files": {
+        "worker/accounts/guests.test.ts": {
+          "content_hash": "795a7c3cfffa7daeea1baf4fb4ca5214a08cd309fbaccff3b46b5d63129d153d"
+        }
+      }
+    },
     "operation.accounts::record_result": {
       "signatures": {
         "worker::accounts::results::recordResult": {
@@ -297,6 +323,19 @@
       "verifier_files": {
         "worker/accounts/results.test.ts": {
           "content_hash": "9de5d32bce9697102babf10b07aabbe20c7041fc2fd70a3cc8cb93db698739b1"
+        }
+      }
+    },
+    "operation.gateway::admit": {
+      "signatures": {
+        "worker::gateway::session": {
+          "file": "worker/gateway.ts",
+          "signature_hash": "1614b36503d5893c6357b43cfa85704503e037b65f55ba0d84a4d777f8a34bd6"
+        }
+      },
+      "verifier_files": {
+        "worker/gateway.test.ts": {
+          "content_hash": "0cde20db36a418edc909d16ede30489bdbd3a7870647d719b9114f0b4785d7f3"
         }
       }
     },
