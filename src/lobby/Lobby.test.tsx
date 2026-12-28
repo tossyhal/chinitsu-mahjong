@@ -43,7 +43,10 @@ function render(overrides: Partial<LobbyProps> = {}) {
     ...context(),
     invitation: null,
     connected: true,
+    statistics: { status: "closed" },
     onCommand: () => {},
+    onOpenStatistics: () => {},
+    onCloseStatistics: () => {},
     ...overrides,
   };
   return renderToString(() => <Lobby {...props} />).replace(/<!--.*?-->/g, "");
@@ -218,6 +221,132 @@ it("作成時は3形式から選べ、確認と待機には予約された形式
   }
   expect(previewKey(preview)).not.toBe(previewKey({ ...preview, mode: "half" }));
   expect(roomKey(room())).not.toBe(roomKey({ ...room(), mode: "east" }));
+});
+
+it("戦績画面は引き分けを含む勝率と記録済み対戦だけの平均を示す", () => {
+  const empty = {
+    wins: 0,
+    losses: 0,
+    draws: 0,
+    bestStreak: 0,
+    netPoints: 0,
+    busts: 0,
+    knockouts: 0,
+    scoredGames: 0,
+  };
+  const data = {
+    overall: {
+      ...empty,
+      wins: 1,
+      losses: 1,
+      draws: 1,
+      bestStreak: 1,
+      netPoints: 10000,
+      scoredGames: 2,
+    },
+    deathmatch: { ...empty, wins: 1, draws: 1, bestStreak: 1, netPoints: 10000, scoredGames: 2 },
+    east: empty,
+    half: empty,
+  };
+  const html = render({ statistics: { status: "ready", data } });
+  for (const text of [
+    "自分の戦績",
+    "33.33%",
+    "5,000点",
+    "記録のある対戦のみ",
+    "データなし",
+    "デスマッチ",
+    "東風戦",
+    "半荘戦",
+  ])
+    expect(html).toContain(text);
+  expect(html).not.toContain("部屋を作る");
+});
+
+it("未対戦、読込中、取得失敗と再試行を区別する", () => {
+  const loading = render({ statistics: { status: "loading" } });
+  expect(loading).toContain("戦績を読み込んでいます");
+  expect(loading).toContain("閉じる");
+  const error = render({ statistics: { status: "error", message: "取得できません" } });
+  expect(error).toContain("取得できません");
+  expect(error).toContain("再試行");
+  const empty = {
+    wins: 0,
+    losses: 0,
+    draws: 0,
+    bestStreak: 0,
+    netPoints: 0,
+    busts: 0,
+    knockouts: 0,
+    scoredGames: 0,
+  };
+  const html = render({
+    statistics: {
+      status: "ready",
+      data: { overall: empty, deathmatch: empty, east: empty, half: empty },
+    },
+  });
+  expect(html).toContain("未対戦");
+  expect(html).toContain("データなし");
+  expect(html).not.toContain("NaN");
+  expect(html).not.toContain("Infinity");
+});
+
+it("記録済みの零収支と未記録を区別し、負の平均収支を計算する", () => {
+  const empty = {
+    wins: 0,
+    losses: 0,
+    draws: 0,
+    bestStreak: 0,
+    netPoints: 0,
+    busts: 0,
+    knockouts: 0,
+    scoredGames: 0,
+  };
+  const legacy = { ...empty, wins: 1, bestStreak: 1 };
+  const noScores = render({
+    statistics: {
+      status: "ready",
+      data: { overall: legacy, deathmatch: empty, east: empty, half: empty },
+    },
+  });
+  expect(noScores).toContain("記録のある対戦のみ");
+  expect(noScores).toMatch(/平均得点収支<\/dt><dd>データなし<\/dd>/);
+  expect(noScores).toMatch(/飛び<\/dt><dd>データなし<\/dd>/);
+  const recorded = {
+    ...empty,
+    wins: 1,
+    losses: 1,
+    draws: 2,
+    bestStreak: 1,
+    scoredGames: 4,
+    netPoints: -1,
+  };
+  const complete = render({
+    statistics: {
+      status: "ready",
+      data: { overall: recorded, deathmatch: recorded, east: empty, half: empty },
+    },
+  });
+  expect(complete).toContain("25%");
+  expect(complete).toContain("-0.25点");
+  expect(complete).not.toContain("記録のある対戦のみ");
+  const zero = { ...recorded, netPoints: 0 };
+  expect(
+    render({
+      statistics: {
+        status: "ready",
+        data: { overall: zero, deathmatch: zero, east: empty, half: empty },
+      },
+    }),
+  ).toMatch(/平均得点収支<\/dt><dd>0点<\/dd>/);
+});
+
+it("戦績の入口は本人のロビーだけに出す", () => {
+  expect(render()).toContain("自分の戦績を見る");
+  expect(render({ session: null })).not.toContain("自分の戦績を見る");
+  expect(render({ preview })).not.toContain("自分の戦績を見る");
+  expect(render({ room: room() })).not.toContain("自分の戦績を見る");
 });
 
 it("画面はゲスト、コード照合、参加確認、進行中を区別し、条件と状態を表示する", () => {

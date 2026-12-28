@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { URL } from "node:url";
 import { finishMatch, finishedNotice, type FinishedResult } from "./finished.ts";
 import { recordResult } from "./results.ts";
+import { playerStatistics } from "./statistics.ts";
 import { invalidNotice, releaseInvalid } from "./invalid.ts";
 
 const members = {
@@ -25,7 +26,7 @@ const result: FinishedResult = {
 
 function fixture(path = ":memory:") {
   const db = new DatabaseSync(path);
-  for (const file of ["results", "guests", "seats", "invalid", "finished"])
+  for (const file of ["results", "guests", "seats", "invalid", "finished", "statistics"])
     db.exec(readFileSync(new URL(`./${file}.sql`, import.meta.url), "utf8"));
   db.exec(`INSERT INTO players VALUES ('alice','東',1), ('bob','西',1);
     INSERT INTO player_stats (player_id) VALUES ('alice'), ('bob');
@@ -91,6 +92,160 @@ function reserve(db: DatabaseSync, room: string, a: string, b: string, code: str
     B: { playerId: "bob", reservationId: b },
   };
 }
+
+test("T20 同じ対戦の形式を変更した再送は拒否し、初回の結果だけを反映する", async () => {
+  using db = fixture();
+  const store = sqlite(db);
+  await finishMatch(store, "room", "match", members, result, "east");
+  await assert.rejects(finishMatch(store, "room", "match", members, result, "half"), /UNIQUE/);
+  assert.deepEqual(counts(db), { seats: 0, receipts: 1, notices: 2 });
+});
+
+function identity(db: DatabaseSync, playerId: string) {
+  const guest = {
+    playerId,
+    nickname: "雀",
+    sessionId: `session-${playerId}`,
+    generation: 1,
+    expiresAt: 5000,
+  };
+  db.prepare(
+    "INSERT INTO sessions (session_id, player_id, generation, expires_at, token_hash) VALUES (?, ?, 1, 5000, ?)",
+  ).run(guest.sessionId, playerId, new TextEncoder().encode(playerId));
+  return guest;
+}
+
+test("T13 本人専用集計は旧セッションと期限ちょうど、世代変更後の照会を拒否する", async () => {
+  using db = fixture();
+  const store = sqlite(db);
+  const alice = identity(db, "alice");
+  assert.equal((await playerStatistics(store, alice, 4999))?.overall.scoredGames, 0);
+  assert.equal(await playerStatistics(store, { ...alice, playerId: "bob" }, 1000), null);
+  assert.equal(await playerStatistics(store, { ...alice, generation: 2 }, 1000), null);
+  assert.equal(await playerStatistics(store, alice, 5000), null);
+  db.exec("UPDATE players SET session_generation = 2 WHERE player_id = 'alice'");
+  assert.equal(await playerStatistics(store, alice, 1000), null);
+});
+
+test("T20 形式別に勝敗・連勝・収支と飛びを集計し、無効と遅延再送を除外する", async () => {
+  using db = fixture();
+  const store = sqlite(db);
+  const alice = identity(db, "alice"),
+    bob = identity(db, "bob");
+  const bust: FinishedResult = {
+    ...result,
+    kind: "settled",
+    loser: "B",
+    points: { A: 201000, B: -1000 },
+  };
+  await Promise.all(
+    Array.from({ length: 12 }, () => finishMatch(store, "room", "match", members, bust, "east")),
+  );
+  const next = reserve(db, "second", "ra2", "rb2", "000002");
+  await finishMatch(store, "second", "second", next, result, "half");
+  await recordResult(store, { kind: "invalid", matchId: "void" });
+  const third = reserve(db, "third", "ra3", "rb3", "000003");
+  await finishMatch(
+    store,
+    "third",
+    "third",
+    third,
+    { ...result, kind: "surrender", loser: "B" },
+    "east",
+  );
+  const fourth = reserve(db, "fourth", "ra4", "rb4", "000004");
+  await finishMatch(
+    store,
+    "fourth",
+    "fourth",
+    fourth,
+    { ...result, kind: "settled", loser: null },
+    "deathmatch",
+  );
+  await finishMatch(store, "room", "match", members, bust, "east");
+  const stats = await playerStatistics(store, alice, 1000);
+  assert.ok(stats);
+  assert.deepEqual(stats.overall, {
+    wins: 2,
+    losses: 1,
+    draws: 1,
+    bestStreak: 1,
+    scoredGames: 4,
+    netPoints: 161000,
+    busts: 0,
+    knockouts: 1,
+  });
+  assert.deepEqual(stats.east, {
+    wins: 2,
+    losses: 0,
+    draws: 0,
+    bestStreak: 2,
+    scoredGames: 2,
+    netPoints: 121000,
+    busts: 0,
+    knockouts: 1,
+  });
+  assert.equal(stats.half.losses, 1);
+  assert.equal(stats.half.busts, 0);
+  assert.equal(stats.deathmatch.draws, 1);
+  const opponent = await playerStatistics(store, bob, 1000);
+  assert.deepEqual(opponent?.overall, {
+    wins: 1,
+    losses: 2,
+    draws: 1,
+    bestStreak: 1,
+    scoredGames: 4,
+    netPoints: -161000,
+    busts: 1,
+    knockouts: 0,
+  });
+  db.exec("DELETE FROM player_stats WHERE player_id = 'alice'");
+  await finishMatch(store, "room", "match", members, bust, "east");
+  assert.equal(
+    db.prepare("SELECT count(*) n FROM mode_stats WHERE player_id = 'alice'").get()?.n,
+    0,
+  );
+  assert.deepEqual(await playerStatistics(store, bob, 1000), opponent);
+});
+
+test("T20 旧版の全結果を照合して席を解放し、未記録の形式や収支を補わない", async () => {
+  using db = fixture();
+  const store = sqlite(db);
+  const alice = identity(db, "alice");
+  const snapshot = {
+    kind: result.kind,
+    loser: result.loser,
+    at: result.at,
+    points: result.points,
+    wins: result.wins,
+    chombos: result.chombos,
+    durationMs: result.durationMs,
+  };
+  await recordResult(store, {
+    kind: "valid",
+    matchId: "old",
+    players: { A: "alice", B: "bob" },
+    winner: "B",
+    details: JSON.stringify(["room", "ra", "rb", snapshot]),
+  });
+  await finishMatch(store, "room", "old", members, result);
+  assert.deepEqual(counts(db), { seats: 0, receipts: 1, notices: 2 });
+  const stats = await playerStatistics(store, alice, 1000);
+  assert.equal(stats?.overall.losses, 1);
+  assert.equal(stats?.overall.scoredGames, 0);
+  assert.equal(stats?.deathmatch.losses, 0);
+});
+
+test("T20 形式別の一方に書き込めなければ全体・相手・照合記録を巻き戻す", async () => {
+  using db = fixture();
+  const store = sqlite(db);
+  db.exec(`CREATE TRIGGER fail_stats BEFORE INSERT ON mode_stats WHEN NEW.player_id = 'bob'
+    BEGIN SELECT RAISE(ABORT, 'unavailable'); END`);
+  await assert.rejects(finishMatch(store, "room", "match", members, result), /unavailable/);
+  assert.deepEqual(counts(db), { seats: 2, receipts: 0, notices: 0 });
+  assert.equal(db.prepare("SELECT sum(wins+losses+draws) n FROM player_stats").get()?.n, 0);
+  assert.equal(db.prepare("SELECT count(*) n FROM mode_stats").get()?.n, 0);
+});
 
 test("T11・T20 確定済み対戦は勝敗を一度反映して両席を解放し、本人に結果を返す", async () => {
   using db = fixture();
@@ -466,6 +621,9 @@ test("不正な勝敗・数値・本人の重複は戦績と席に触れる前�
     { ...result, wins: { A: -1, B: 0 } },
     { ...result, points: { A: Infinity, B: 0 } },
     { ...result, points: { A: 100000, B: 99000 } },
+    { ...result, points: { A: 99999, B: 100001 } },
+    { ...result, points: { A: -1000, B: 201000 } },
+    { ...result, kind: "settled" as const, points: { A: 201000, B: -1000 } },
   ])
     await assert.rejects(
       finishMatch(store, "room", "match", members, invalid),

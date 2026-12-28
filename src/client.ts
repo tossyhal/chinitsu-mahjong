@@ -1,6 +1,7 @@
 import { createBoardChannel, type BoardChannelState } from "./board/channel";
 import type { ConfirmedInput, SurrenderInput } from "./board/protocol";
 import type { GameMode, LobbyCommand, RoomPreview, RoomView } from "./lobby/protocol";
+import { isStatistics, type StatisticsState } from "./lobby/statistics";
 import { isMatchResult, sameMatchResult, type FinishedMatch } from "./result/protocol";
 
 export type State = {
@@ -13,6 +14,7 @@ export type State = {
   board: BoardChannelState;
   ended: string | null;
   finished: FinishedMatch | null;
+  statistics: StatisticsState;
 };
 
 type Invite = { token: string } | { code: string };
@@ -72,13 +74,14 @@ function invalidEnding(result: unknown) {
     : "対戦を続行できないため無効試合です。";
 }
 
-async function post(path: string, body: object, signal: AbortSignal) {
+async function post(path: string, body: object, signal: AbortSignal, cache?: RequestCache) {
   const response = await fetch(path, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Chinitsu": "1" },
     body: JSON.stringify(body),
     redirect: "error",
     signal,
+    cache,
   });
   if (!response.ok) throw response;
   const data: unknown = await response.json();
@@ -90,6 +93,7 @@ export function createClient(onState: (state: State) => void) {
   let started = false;
   let disposed = false;
   let request: { controller: AbortController; type: LobbyCommand["type"] } | null = null;
+  let statisticsRequest: AbortController | null = null;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let generation: number | null = null;
   let invite: Invite | null = null;
@@ -105,6 +109,7 @@ export function createClient(onState: (state: State) => void) {
     board: channel.state,
     ended: null,
     finished: null,
+    statistics: { status: "closed" },
   };
   function update(change: Partial<State>) {
     if (disposed) return;
@@ -117,6 +122,16 @@ export function createClient(onState: (state: State) => void) {
     request = null;
   }
 
+  function cancelStatistics() {
+    statisticsRequest?.abort();
+    statisticsRequest = null;
+  }
+
+  function closeStatistics() {
+    cancelStatistics();
+    if (state.statistics.status !== "closed") update({ statistics: { status: "closed" } });
+  }
+
   function disconnect() {
     clearTimeout(retry);
     const previous = socket;
@@ -127,6 +142,7 @@ export function createClient(onState: (state: State) => void) {
   }
 
   function reset(change: Partial<State> = {}) {
+    cancelStatistics();
     disconnect();
     channel = createBoardChannel(onBoard);
     invite = null;
@@ -137,6 +153,7 @@ export function createClient(onState: (state: State) => void) {
       board: channel.state,
       ended: null,
       finished: null,
+      statistics: { status: "closed" },
       ...change,
     });
   }
@@ -326,6 +343,7 @@ export function createClient(onState: (state: State) => void) {
       }
       invite = { code: command.code };
     }
+    closeStatistics();
     request = { controller: new AbortController(), type };
     const { signal } = request.controller;
     update({ busy: true, error: "" });
@@ -472,6 +490,49 @@ export function createClient(onState: (state: State) => void) {
     }
   }
 
+  async function openStatistics() {
+    const sessionId = state.session?.sessionId;
+    if (
+      disposed ||
+      !sessionId ||
+      state.busy ||
+      state.room ||
+      state.preview ||
+      state.finished ||
+      (state.statistics.status !== "closed" && state.statistics.status !== "error")
+    )
+      return;
+    const controller = new AbortController();
+    statisticsRequest = controller;
+    const active = () =>
+      !disposed &&
+      !controller.signal.aborted &&
+      statisticsRequest === controller &&
+      state.session?.sessionId === sessionId;
+    update({ error: "", statistics: { status: "loading" } });
+    try {
+      if (!active()) return;
+      const data = await post("/api/statistics", { sessionId }, controller.signal, "no-store");
+      if (!active()) return;
+      if (!isStatistics(data)) throw new Error();
+      update({ statistics: { status: "ready", data } });
+    } catch (cause) {
+      if (!active()) return;
+      if (cause instanceof Response && cause.status === 401) {
+        reset({ session: null, error: "セッションが切れました。更新してください。" });
+      } else {
+        update({
+          statistics: {
+            status: "error",
+            message: "戦績を取得できませんでした。再試行してください。",
+          },
+        });
+      }
+    } finally {
+      if (statisticsRequest === controller) statisticsRequest = null;
+    }
+  }
+
   return {
     async start() {
       if (started || disposed) return;
@@ -484,6 +545,8 @@ export function createClient(onState: (state: State) => void) {
       await run({ type: "refresh" });
     },
     run,
+    openStatistics,
+    closeStatistics,
     confirm(input: ConfirmedInput) {
       return state.finished ? false : channel.confirm(input);
     },
@@ -496,6 +559,7 @@ export function createClient(onState: (state: State) => void) {
     dispose() {
       disposed = true;
       cancelRequest();
+      cancelStatistics();
       disconnect();
       invite = null;
     },

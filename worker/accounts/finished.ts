@@ -1,4 +1,5 @@
 import { recordResult } from "./results.ts";
+import type { GameMode } from "./seats.ts";
 
 export type FinishedResult = {
   kind: "surrender" | "disconnect" | "settled";
@@ -28,6 +29,7 @@ export async function finishMatch(
   matchId: string,
   members: { A: Member; B: Member },
   result: FinishedResult,
+  mode: GameMode = "deathmatch",
 ): Promise<void> {
   const A = { ...members.A };
   const B = { ...members.B };
@@ -57,7 +59,13 @@ export async function finishMatch(
       snapshot.chombos.A,
       snapshot.chombos.B,
     ].every((value) => Number.isSafeInteger(value) && value >= 0) ||
-    ![snapshot.points.A, snapshot.points.B].every(Number.isSafeInteger) ||
+    !["deathmatch", "east", "half"].includes(mode) ||
+    ![snapshot.points.A, snapshot.points.B].every(
+      (p) =>
+        Number.isSafeInteger(p) &&
+        p % 1000 === 0 &&
+        (p >= 0 || (kind === "settled" && loser !== null && snapshot.points[loser] === p)),
+    ) ||
     snapshot.points.A + snapshot.points.B !== 200_000
   )
     throw new Error("Invalid finished match");
@@ -67,6 +75,11 @@ export async function finishMatch(
     details: JSON.stringify([roomId, A.reservationId, B.reservationId, snapshot]),
     kind: "valid",
     matchId,
+    score: {
+      mode,
+      netA: snapshot.points.A - 100_000,
+      bankrupt: loser !== null && snapshot.points[loser] < 0 ? loser : null,
+    },
     players: { A: A.playerId, B: B.playerId },
     winner: loser === null ? null : loser === "A" ? "B" : "A",
   });

@@ -1,3 +1,5 @@
+import type { StatisticsState } from "./statistics";
+
 export type GameMode = "deathmatch" | "east" | "half";
 
 export type RoomPreview = { roomId: string; nickname: string; expiresAt: number; mode: GameMode };
@@ -27,5 +29,8 @@ export type LobbyProps = {
   connected: boolean;
   busy: boolean;
   error: string;
+  statistics: StatisticsState;
   onCommand: (command: LobbyCommand) => void;
+  onOpenStatistics: () => void;
+  onCloseStatistics: () => void;
 };

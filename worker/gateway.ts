@@ -1,4 +1,5 @@
 import { authenticateGuest, createGuest, type Guest } from "./accounts/guests.ts";
+import { playerStatistics } from "./accounts/statistics.ts";
 
 const MAX_BODY_BYTES = 2048;
 
@@ -53,6 +54,17 @@ export async function command(request: Request): Promise<Response | Record<strin
     reader.releaseLock();
   }
   return reply(400);
+}
+
+export async function statistics(request: Request, db: D1Database | undefined): Promise<Response> {
+  const input = await command(request);
+  if (input instanceof Response) return input;
+  if (typeof input.sessionId !== "string" || Object.keys(input).length !== 1) return reply(400);
+  if (!db) return reply(503);
+  const guest = await authenticateGuest(db, request.headers.get("Cookie"), Date.now());
+  if (!guest || guest.sessionId !== input.sessionId) return reply(401);
+  const summary = await playerStatistics(db, guest, Date.now());
+  return summary ? reply(200, summary) : reply(401);
 }
 
 function sessionView({ nickname, sessionId, generation, expiresAt }: Guest) {

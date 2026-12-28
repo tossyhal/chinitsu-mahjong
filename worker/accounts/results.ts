@@ -1,3 +1,5 @@
+import type { GameMode } from "./seats.ts";
+
 export type MatchResult =
   | { kind: "invalid"; matchId: string }
   | {
@@ -6,14 +8,20 @@ export type MatchResult =
       players: Readonly<Record<"A" | "B", string>>;
       winner: "A" | "B" | null;
       details?: string;
+      score?: { mode: GameMode; netA: number; bankrupt: "A" | "B" | null };
     };
 
 interface ResultDatabase {
   prepare(sql: string): {
-    bind(...values: (string | Uint8Array | null)[]): {
+    bind(...values: (string | number | Uint8Array | null)[]): {
       all(): Promise<{ results: unknown[] }>;
     };
   };
+}
+
+async function fingerprint(fields: readonly unknown[]) {
+  const payload = new TextEncoder().encode(JSON.stringify(fields));
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", payload));
 }
 
 export async function recordResult(
@@ -27,18 +35,35 @@ export async function recordResult(
   const winnerId = winner === null ? null : players[winner];
   const fields = [matchId, A, B, winner];
   if (result.details !== undefined) fields.push(result.details);
-  const payload = new TextEncoder().encode(JSON.stringify(fields));
-  const fingerprint = new Uint8Array(await crypto.subtle.digest("SHA-256", payload));
-
-  // 同じ内容だけを読み飛ばす。対戦IDだけが同じなら主キー制約で拒否する。
-  const { results } = await db
-    .prepare(
-      `INSERT INTO match_results (match_id, fingerprint, player_a, player_b, winner)
+  if (!result.score) {
+    const hash = await fingerprint(fields);
+    const { results } = await db
+      .prepare(
+        `INSERT INTO match_results (match_id, fingerprint, player_a, player_b, winner)
        SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (
          SELECT 1 FROM result_receipts WHERE match_id = ? AND fingerprint = ?
        ) RETURNING match_id`,
+      )
+      .bind(matchId, hash, A, B, winnerId, matchId, hash)
+      .all();
+    return results.length === 0 ? "duplicate" : "recorded";
+  }
+
+  const { mode, netA, bankrupt } = result.score;
+  const bankruptId = bankrupt === null ? null : players[bankrupt];
+  // 旧版で反映済みの詳細付き結果は照合だけ行い、再送で形式別に加算しない。
+  const [hash, legacy] = await Promise.all([
+    fingerprint([...fields, mode, netA, bankrupt]),
+    result.details === undefined ? null : fingerprint(fields),
+  ]);
+  const { results } = await db
+    .prepare(
+      `INSERT INTO match_results_scored (match_id, fingerprint, player_a, player_b, winner, mode, net_a, bankrupt)
+     SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (
+       SELECT 1 FROM result_receipts WHERE match_id = ? AND fingerprint IN (?, ?)
+     ) RETURNING match_id`,
     )
-    .bind(matchId, fingerprint, A, B, winnerId, matchId, fingerprint)
+    .bind(matchId, hash, A, B, winnerId, mode, netA, bankruptId, matchId, hash, legacy)
     .all();
   return results.length === 0 ? "duplicate" : "recorded";
 }

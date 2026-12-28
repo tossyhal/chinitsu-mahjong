@@ -135,7 +135,12 @@ async function guest(nickname) {
     }
     return { next, close: () => ws.close(), send: (input) => ws.send(JSON.stringify(input)) };
   }
-  return { call, connect };
+  async function statistics(fields = {}, status = 200) {
+    const response = await post("statistics", { sessionId, ...fields }, cookie, status);
+    assert.equal(response.headers.get("Cache-Control"), "no-store");
+    return response.json();
+  }
+  return { call, connect, statistics, sessionId };
 }
 
 async function start(visitorName = "西", mode) {
@@ -272,9 +277,38 @@ for (const [mode, hands] of [
       assert.equal(result.loser, null);
       assert.deepEqual(result.points, { A: 100000, B: 100000 });
       assert.deepEqual((await client.call("refresh", { roomId })).finished.result, result);
+      const summary = await client.statistics();
+      assert.deepEqual(summary.overall, summary[mode]);
+      assert.equal(summary[mode].draws, 1);
+      assert.equal(summary[mode].scoredGames, 1);
+      assert.equal(summary[mode].netPoints, 0);
     }
   });
 }
+
+test("T13 本人の戦績は現セッションでのみ取得でき、別のIDや旧タブを受け付けない", async () => {
+  const a = await guest("東"),
+    b = await guest("西");
+  await a.statistics({ sessionId: b.sessionId }, 401);
+  await b.statistics({ playerId: "other" }, 400);
+  await post("statistics", { sessionId: a.sessionId }, "", 401);
+  const empty = {
+    wins: 0,
+    losses: 0,
+    draws: 0,
+    bestStreak: 0,
+    netPoints: 0,
+    busts: 0,
+    knockouts: 0,
+    scoredGames: 0,
+  };
+  assert.deepEqual(await a.statistics(), {
+    overall: empty,
+    deathmatch: empty,
+    east: empty,
+    half: empty,
+  });
+});
 
 test("T10/T12/T17 実卓の引き継ぎ・重複送信・席別の精算", async () => {
   const { roomId, actor, active, other, initial } = await start();
@@ -363,6 +397,17 @@ test("T05/T12 重複指定を拒否した同じ受付で、異なる実牌4枚�
   assert.ok(JSON.stringify((await resumed.next("snapshot")).snapshot) === JSON.stringify(mine));
   resumed.send({ type: "surrender", matchId, handId, version: mine.version });
   assert.deepEqual((await resumed.next("ended")).result, (await other.next("ended")).result);
+  const stats = await actor.statistics();
+  assert.deepEqual(stats.overall, {
+    wins: 0,
+    losses: 1,
+    draws: 0,
+    bestStreak: 0,
+    netPoints: -48000,
+    busts: 0,
+    knockouts: 0,
+    scoredGames: 1,
+  });
 });
 
 test("T11/T20 降参保存後のD1障害で次戦を止め、再接続で戦績を二重に加算せず両席を解放する", async () => {
@@ -443,6 +488,7 @@ test("T23 両者の接続を閉じて10秒経過後に卓の無効を確認す�
     const refreshed = await client.call("refresh");
     assert.equal(refreshed.room, null, "invalid seat not released");
     assert.deepEqual(refreshed.invalid, result);
+    assert.equal((await client.statistics()).overall.scoredGames, 0);
     assert.equal((await client.call("create")).room.seat, "A");
   }
 });

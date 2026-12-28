@@ -23,6 +23,28 @@ function request(body = '{"type":"resume"}', headers: Record<string, string> = {
   });
 }
 
+it("T13 戦績照会は送信元と現セッションを確認し、照合障害を空戦績と混同しない", async () => {
+  function read(fields: object = {}, from = origin) {
+    return gateway.fetch(
+      new Request(`${origin}/api/statistics`, {
+        method: "POST",
+        headers: { Origin: from, "X-Chinitsu": "1", "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: guest.sessionId, ...fields }),
+      }),
+      env,
+    );
+  }
+  expect((await read({}, "https://other.example")).status).toBe(403);
+  expect((await read({ playerId: "other" })).status).toBe(400);
+  expect(authenticateGuest).not.toHaveBeenCalled();
+  expect((await read()).status).toBe(401);
+  vi.mocked(authenticateGuest).mockRejectedValue(new Error("secret"));
+  const failed = await read();
+  expect(failed.status).toBe(503);
+  expect(failed.headers.get("Cache-Control")).toBe("no-store");
+  expect(await failed.text()).not.toContain("secret");
+});
+
 describe("ゲストセッションの入口", () => {
   it("登録時だけCookieを発行し、本人IDと秘密をJSONに含めない", async () => {
     const cookie = "__Host-guest=opaque; Path=/; Secure; HttpOnly; SameSite=Strict";

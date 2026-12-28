@@ -47,7 +47,10 @@ export default function App() {
                       connected={connected()}
                       busy={current().busy}
                       error={current().error}
+                      statistics={current().statistics}
                       onCommand={(command) => void client.run(command)}
+                      onOpenStatistics={() => void client.openStatistics()}
+                      onCloseStatistics={() => client.closeStatistics()}
                     />
                   </>
                 }
