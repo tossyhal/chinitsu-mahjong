@@ -1,10 +1,13 @@
 use chinitsu_engine::{
     round::{
         Action, ChomboReason, Error, Outcome, Phase, RiichiKind, Round, Scoring, Seat, WinMethod,
-        Yakuman,
+        Yaku, Yakuman,
     },
     tiles::{Deal, DealError, Tile},
 };
+
+#[path = "round/scoring.rs"]
+mod scoring;
 
 const A: &str = "1112345678999";
 const B: &str = "1122344567899";
@@ -229,11 +232,11 @@ fn t04_ron_beats_riichi_validity_but_other_responses_do_not() {
                     ron.phase(),
                     Phase::Ended(Outcome::Win {
                         winner: Seat::Second,
-                        scoring: Scoring::Pending,
+                        scoring: Scoring::Normal { yaku, han: 6, payment: 12_000, deposits: 0, .. },
                         ..
-                    })
+                    }) if yaku == &[Yaku::Chinitsu]
                 ));
-                assert_eq!(ron.points(), [100_000; 2]);
+                assert_eq!(ron.points(), [88_000, 112_000]);
             } else {
                 assert!(matches!(
                     ron.phase(),
@@ -369,7 +372,7 @@ fn non_pure_nine_gates_settles_honba_and_carried_deposits_once() {
     assert_eq!(drawn(&round, Seat::First).rank(), 9);
     round = apply(&round, Seat::First, Action::Tsumo);
     assert!(matches!(round.phase(), Phase::Ended(Outcome::Win {
-        scoring: Scoring::Settled { yakuman, multiplier: 1, payment: 50_000, deposits: 1_000 }, ..
+        scoring: Scoring::Settled { yakuman, multiplier: 1, payment: 50_000, deposits: 1_000, .. }, ..
     }) if yakuman == &[Yakuman::NineGates]));
     assert_eq!((round.points(), round.deposits()), ([150_000, 50_000], 0));
 }
@@ -391,7 +394,7 @@ fn child_first_draw_can_combine_earthly_hand_with_pure_nine_gates() {
     let round = apply(&round, Seat::Second, Action::Tsumo);
     assert!(matches!(round.phase(), Phase::Ended(Outcome::Win {
         scoring: Scoring::Settled { yakuman, multiplier: 3, payment: 96_000, .. }, ..
-    }) if yakuman == &[Yakuman::PureNineGates, Yakuman::EarthlyHand]));
+    }) if yakuman == &[Yakuman::EarthlyHand, Yakuman::PureNineGates]));
     assert_eq!(round.points(), [4_000, 196_000]);
 }
 
@@ -401,7 +404,7 @@ fn pure_nine_gates_on_first_draw_combines_with_heavenly_hand() {
     let round = apply(&round, Seat::First, Action::Tsumo);
     assert!(matches!(round.phase(), Phase::Ended(Outcome::Win {
         scoring: Scoring::Settled { yakuman, multiplier: 3, payment: 144_000, .. }, ..
-    }) if yakuman == &[Yakuman::PureNineGates, Yakuman::HeavenlyHand]));
+    }) if yakuman == &[Yakuman::HeavenlyHand, Yakuman::PureNineGates]));
     assert_eq!(round.points(), [244_000, -44_000]);
 }
 
@@ -442,10 +445,11 @@ fn temporary_furiten_clears_on_own_discard_but_riichi_furiten_does_not() {
         outcome.phase(),
         Phase::Ended(Outcome::Win {
             winner: Seat::Second,
-            scoring: Scoring::Pending,
+            scoring: Scoring::Normal { yaku, han: 6, payment: 12_000, deposits: 0, .. },
             ..
-        })
+        }) if yaku == &[Yaku::Chinitsu]
     ));
+    assert_eq!(outcome.points(), [88_000, 112_000]);
 
     let after_riichi = missed_ron_then_own_discard(true);
     let outcome = apply(&after_riichi, Seat::Second, Action::Ron);
@@ -568,10 +572,11 @@ fn t18_claimed_discard_is_not_duplicated_and_own_discard_clears_furiten() {
         round.phase(),
         Phase::Ended(Outcome::Win {
             winner: Seat::Second,
-            scoring: Scoring::Pending,
+            scoring: Scoring::Normal { yaku, han: 5, payment: 8_000, deposits: 0, .. },
             ..
-        })
+        }) if yaku == &[Yaku::Chinitsu]
     ));
+    assert_eq!(round.points(), [92_000, 108_000]);
 }
 
 #[test]
