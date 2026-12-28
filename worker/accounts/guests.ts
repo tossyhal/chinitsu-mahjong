@@ -1,0 +1,102 @@
+export type Guest = {
+  playerId: string;
+  nickname: string;
+  sessionId: string;
+  generation: number;
+  expiresAt: number;
+};
+
+interface GuestDatabase {
+  prepare(sql: string): {
+    bind(...values: (string | number | Uint8Array)[]): {
+      run(): Promise<unknown>;
+      first<T>(): Promise<T | null>;
+    };
+  };
+}
+
+const cookieName = "__Host-guest";
+const maxAge = 30 * 24 * 60 * 60;
+const graphemes = new Intl.Segmenter("ja", { granularity: "grapheme" });
+
+function validNickname(name: unknown): name is string {
+  if (typeof name !== "string") return false;
+  if (!/[^\p{White_Space}\p{Default_Ignorable_Code_Point}\p{Mark}]/u.test(name)) return false;
+  // 絵文字や文字の連結に使う ZWJ・ZWNJ は書式制御文字から除く。
+  if (/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]|(?!\p{Join_Control})\p{Cf}/u.test(name)) return false;
+  let count = 0;
+  for (const _ of graphemes.segment(name)) {
+    if (++count > 12) return false;
+  }
+  return true;
+}
+
+async function tokenHash(token: string) {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)));
+}
+
+export async function createGuest(
+  db: GuestDatabase,
+  nickname: unknown,
+  now: number,
+): Promise<{ guest: Guest; cookie: string } | null> {
+  if (!validNickname(nickname)) return null;
+
+  const guest = {
+    playerId: crypto.randomUUID(),
+    nickname,
+    sessionId: crypto.randomUUID(),
+    generation: 1,
+    expiresAt: now + maxAge * 1000,
+  };
+  const token = Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+  await db
+    .prepare(
+      `INSERT INTO new_guests (player_id, nickname, session_id, generation, expires_at, token_hash)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+    .bind(
+      guest.playerId,
+      guest.nickname,
+      guest.sessionId,
+      guest.generation,
+      guest.expiresAt,
+      await tokenHash(token),
+    )
+    .run();
+  const cookie = `${cookieName}=${token}; Max-Age=${maxAge}; Path=/; Secure; HttpOnly; SameSite=Strict`;
+  return { guest, cookie };
+}
+
+function sessionToken(cookie: string | null): string | null {
+  if (!cookie) return null;
+  let token: string | null = null;
+  for (const pair of cookie.split(";")) {
+    const [key, value, extra] = pair.trim().split("=", 3);
+    if (key.trim() !== cookieName) continue;
+    if (key !== cookieName || token !== null) return null;
+    if (extra !== undefined || !/^[a-f0-9]{64}$/.test(value)) return null;
+    token = value;
+  }
+  return token;
+}
+
+export async function authenticateGuest(
+  db: GuestDatabase,
+  cookie: string | null,
+  now: number,
+): Promise<Guest | null> {
+  const token = sessionToken(cookie);
+  if (token === null) return null;
+  return db
+    .prepare(
+      `SELECT p.player_id AS playerId, p.nickname, s.session_id AS sessionId,
+              s.generation, s.expires_at AS expiresAt
+       FROM sessions s JOIN players p ON p.player_id = s.player_id
+       WHERE s.token_hash = ? AND s.expires_at > ? AND s.generation = p.session_generation`,
+    )
+    .bind(await tokenHash(token), now)
+    .first<Guest>();
+}

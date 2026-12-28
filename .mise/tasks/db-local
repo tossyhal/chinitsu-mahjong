@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+export CI=1 DO_NOT_TRACK=1 CLOUDFLARE_CF_FETCH_ENABLED=false
+migrations=$(mktemp -d)
+trap 'rm -rf -- "$migrations"' EXIT
+cp worker/accounts/results.sql "$migrations/0001_results.sql"
+cp worker/accounts/guests.sql "$migrations/0002_guests.sql"
+pnpm exec cf d1 migrations apply 00000000-0000-4000-8000-000000000001 --local --dir "$migrations"
