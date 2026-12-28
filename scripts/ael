@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+version=0.3.0
+cache="$(git rev-parse --path-format=absolute --git-common-dir)/chinitsu-tools"
+bin="$cache/ael-$version-$(uname -s)-$(uname -m)"
+
+if [[ ${1:-} == bootstrap ]]; then
+  case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64) target=x86_64-unknown-linux-gnu; sha=77fb50379f891f3ae3923cd16dbd9d64b5da8dfcbc3b19fc58583ac9240c4b4c ;;
+    Linux-aarch64) target=aarch64-unknown-linux-gnu; sha=09456de5f2de2560cd496b8509034458077e1db5ab458e19edc652a643d38ecb ;;
+    Darwin-x86_64) target=x86_64-apple-darwin; sha=0ecb43e3bdb0d7b90b42e49e941dd3ab46d9cfb72e8fce1822fe172a442202cd ;;
+    Darwin-arm64) target=aarch64-apple-darwin; sha=28706e5ec4373fa09a58b8ffcd8683aee5a4ae2543779331ee842958372fa016 ;;
+    *) echo 'Use Linux (including WSL) or macOS.' >&2; exit 2 ;;
+  esac
+  if [[ ! -x $bin ]]; then
+    mkdir -p "$cache"
+    tmp=$(mktemp -d "$cache/install.XXXXXXXX")
+    trap 'rm -rf "$tmp"' EXIT
+    curl --proto '=https' --proto-redir '=https' -fsSL --max-time 120 \
+      "https://github.com/0xff-ai/ael/releases/download/v$version/ael-$target.tar.gz" -o "$tmp/ael.tar.gz"
+    (
+      cd "$tmp"
+      if command -v sha256sum >/dev/null; then
+        printf '%s  ael.tar.gz\n' "$sha" | sha256sum -c -
+      else
+        printf '%s  ael.tar.gz\n' "$sha" | shasum -a 256 -c -
+      fi
+      tar -xzf ael.tar.gz ael
+      [[ $(./ael --version) == "ael $version" ]]
+      mv ael "$bin"
+    )
+  fi
+  "$bin" --version
+  exit 0
+fi
+
+if [[ ! -x $bin ]]; then
+  echo "Run ./scripts/ael bootstrap to install AEL $version for this repository." >&2
+  exit 2
+fi
+export AEL_NO_DAEMON=1
+exec "$bin" "$@"
