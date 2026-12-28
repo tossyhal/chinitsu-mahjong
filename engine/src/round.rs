@@ -1,6 +1,9 @@
 //! A deterministic, server-only subset of one round.
 
 mod kan;
+#[cfg(test)]
+#[path = "../tests/round/kan_state.rs"]
+mod kan_state;
 mod scoring;
 
 pub use scoring::{Scoring, WinningGroup, WinningShape, Yaku, Yakuman};

@@ -83,10 +83,12 @@ export function permissions(snapshot: BoardSnapshot, connected: boolean) {
     0,
   );
   const kanAvailable = board.wallRemaining > 0 && kanCount < 4;
-  const openKan = phase === "response" && player.riichi === null && kanAvailable;
-  const closedKan = phase === "discard" && kanAvailable;
+  const canCall = phase === "response" && player.riichi === null && player.melds.length < 4;
+  const openKan = canCall && kanAvailable;
+  const kanAfterDraw = phase === "discard" && kanAvailable;
+  const closedKan = kanAfterDraw && player.melds.length < 4;
   const addedKan =
-    closedKan && player.riichi === null && player.melds.some((meld) => meld.kind === "pon");
+    kanAfterDraw && player.riichi === null && player.melds.some((meld) => meld.kind === "pon");
   return {
     discard: phase === "discard" || phase === "afterCall",
     reach:
@@ -97,8 +99,8 @@ export function permissions(snapshot: BoardSnapshot, connected: boolean) {
       board.wallRemaining > 0,
     tsumo: phase === "discard",
     ron: phase === "response" || phase === "lastDiscard" || phase === "robKan",
-    chi: phase === "response" && player.riichi === null,
-    pon: phase === "response" && player.riichi === null,
+    chi: canCall,
+    pon: canCall,
     kan: openKan || closedKan || addedKan,
     openKan,
     closedKan,

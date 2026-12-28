@@ -487,6 +487,27 @@ test("T05/T19 公開ポンの位置、山と成立槓の総数だけで受付を
   assert.deepEqual(types(fifth), ["chi", "draw", "pon", "ron"]);
 });
 
+test("公開4面子では加槓以外の新たな鳴きを受け付けない", () => {
+  const { state } = fixture("1112345678999", "1223344667778", "5");
+  state.players[0].melds = [
+    { kind: "chi", tiles: [0, 4, 8] },
+    { kind: "pon", tiles: [12, 13, 14] },
+    { kind: "pon", tiles: [20, 21, 22] },
+    { kind: "pon", tiles: [28, 29, 30] },
+  ];
+  const decision = requireDecision(state);
+  assert.deepEqual(types(decision), ["addedKan", "addedKan", "addedKan", "discard", "tsumo"]);
+  assert.deepEqual(
+    decision.allowedActions.filter((action) => action.type === "addedKan"),
+    ["1", "2", "3"].map((ponId) => ({ type: "addedKan", ponId })),
+  );
+  const response = requireDecision({
+    ...state,
+    phase: { kind: "response", discarder: 1, tile: 15, riichi_pending: false },
+  });
+  assert.deepEqual(types(response), ["draw", "ron"]);
+});
+
 test("変換不能な受理済み操作・ID対応表では例外で処理を中止する", () => {
   const decision = requireDecision(fixture("1112345678999", "1223344667778", "5").state);
   const receipt = accepted(decision, { type: "discard" }, [decision.ownedTileIds[0]]);

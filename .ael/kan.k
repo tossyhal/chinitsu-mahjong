@@ -42,12 +42,14 @@ impl.Bind(ref.requirement("t12")) {
 impl.Bind(ref.requirement("t18")) {
     verified_by = [
         impl.file("engine/tests/round/kan.rs", "加槓を見送った直後の別の待ちへのロンと、合法打牌がないチーを罰する。")
+        impl.file("engine/tests/round/kan_state.rs", "捨て牌フリテンと重複する同巡内フリテンの発生・継続・解除を内部状態で確認する。")
         impl.file("worker/table/hand.wasm.test.mts", "3副露後の誤チーと禁止打牌を区別し、打牌確定で同巡内フリテンが解けることを確認する。")
     ]
 }
 impl.Bind(ref.requirement("t19")) {
     verified_by = [
         impl.file("engine/tests/round/kan.rs", "槓と一発、嶺上開花と海底・河底、三槓子と四槓子を検証する。")
+        impl.file("src/result/Result.test.tsx", "四槓子で飛び終了した対戦結果に暗槓4組の実牌を表示する。")
         impl.file("engine-wasm/tests/wasm.test.mjs", "4倍役満と最終嶺上・河底の採点をネイティブ版と比較する。")
         impl.file("worker/table/hand.wasm.test.mts", "4倍役満と飛び、加槓への誤ロン時にポンと山を維持することを確認する。")
     ]

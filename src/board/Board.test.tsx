@@ -237,6 +237,26 @@ it("槓の受付と門前は公開副露・リーチ・山・成立済みの槓�
   expect(permissions(response, true)).toMatchObject({ kan: false, openKan: false });
 });
 
+it("公開済みの4面子に新しい面子は追加できないが、既存のポンには加槓できる", () => {
+  for (const phase of ["response", "discard"] as const) {
+    const board = snapshot(phase);
+    board.board.players.A.melds = [
+      { kind: "chi", tiles: [1, 2, 3] },
+      { kind: "pon", tiles: [4, 4, 4] },
+      { kind: "pon", tiles: [6, 6, 6] },
+      { kind: "pon", tiles: [8, 8, 8] },
+    ];
+    expect(permissions(board, true)).toMatchObject({
+      chi: false,
+      pon: false,
+      openKan: false,
+      closedKan: false,
+      addedKan: phase === "discard",
+      kan: phase === "discard",
+    });
+  }
+});
+
 it("加槓に使うポンは副露全体の添字で指定し、別の牌や存在しないポンは指定できない", () => {
   const board = snapshot();
   if (board.board.status !== "ongoing") throw new Error("fixture");

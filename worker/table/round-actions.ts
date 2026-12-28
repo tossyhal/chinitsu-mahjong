@@ -66,7 +66,7 @@ export function roundDecision(state: RoundState, tileIds: readonly string[]): Ro
       };
     }
     const allowedActions: AllowedAction[] = [{ type: "ron" }, { type: "draw" }];
-    if (player.riichi === null) {
+    if (player.riichi === null && player.melds.length < 4) {
       allowedActions.push({ type: "chi" }, { type: "pon" });
       if (canKan) allowedActions.push({ type: "openKan" });
     }
@@ -97,7 +97,7 @@ export function roundDecision(state: RoundState, tileIds: readonly string[]): Ro
     allowedActions.push({ type: "reach" });
   }
   if (canKan) {
-    allowedActions.push({ type: "closedKan" });
+    if (player.melds.length < 4) allowedActions.push({ type: "closedKan" });
     if (player.riichi === null) {
       for (const [i, meld] of player.melds.entries()) {
         if (meld.kind === "pon") allowedActions.push({ type: "addedKan", ponId: String(i) });

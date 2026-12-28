@@ -84,6 +84,25 @@ function ReadonlyTile(props: {
   );
 }
 
+function Melds(props: { melds: BoardSnapshot["board"]["players"][Seat]["melds"] }) {
+  return (
+    <Show when={props.melds.length > 0}>
+      <div class="board-melds">
+        <For each={props.melds}>
+          {(meld) => (
+            <div>
+              <span class="board-caption">{meldNames[meld.kind]}</span>
+              <div class="board-meld" role="group" aria-label={meldNames[meld.kind]}>
+                <For each={meld.tiles}>{(rank) => <ReadonlyTile rank={rank} />}</For>
+              </div>
+            </div>
+          )}
+        </For>
+      </div>
+    </Show>
+  );
+}
+
 function PublicPlayer(props: { snapshot: BoardSnapshot; seat: Seat; label: string }) {
   const player = () => props.snapshot.board.players[props.seat];
   const latest = (index: number) => {
@@ -119,22 +138,8 @@ function PublicPlayer(props: { snapshot: BoardSnapshot; seat: Seat; label: strin
             </For>
           </div>
         </div>
-        <Show when={player().melds.length > 0}>
-          <div>
-            <span class="board-caption">副露</span>
-            <div class="board-melds">
-              <For each={player().melds}>
-                {(meld) => (
-                  <div>
-                    <span class="board-caption">{meldNames[meld.kind]}</span>
-                    <div class="board-meld" role="group" aria-label={meldNames[meld.kind]}>
-                      <For each={meld.tiles}>{(rank) => <ReadonlyTile rank={rank} />}</For>
-                    </div>
-                  </div>
-                )}
-              </For>
-            </div>
-          </div>
+        <Show when={"hand" in props.snapshot.board}>
+          <Melds melds={player().melds} />
         </Show>
       </div>
     </section>
@@ -210,6 +215,7 @@ export function Settlement(props: { snapshot: BoardSnapshot }) {
                     <div class="board-tile-row">
                       <For each={result.hands[seat]}>{(rank) => <ReadonlyTile rank={rank} />}</For>
                     </div>
+                    <Melds melds={result.players[seat].melds} />
                   </div>
                 )}
               </For>
