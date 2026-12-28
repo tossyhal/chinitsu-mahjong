@@ -34,4 +34,6 @@ mise run spec   # AELと受け入れ条件のID・名称を照合
 
 Vitestの対象は仮画面と `worker/` 直下の疎通テストです。卓の処理には別途Node.js標準のテストランナーを使用します。`mise run spec` はAELの契約変更が未承認の場合、終了コード3になります。試験実行や契約承認の代わりにはなりません。
 
+PRのCIではWebの型・lint・format、テスト、ビルドと、Rust 1.93.1のfmt・clippy・テスト・Wasmビルドを実行します。Rustのローカル検査は[engine/README.md](engine/README.md)を参照してください。Wasmビルドは実行時の同一性を検証しません。
+
 ローカル開発とビルドはCloudflare公式 `cf` CLIとViteプラグインを使い、ログインやデプロイを必要としません。タスクはCLIのテレメトリーを無効にし、Miniflareの `Request.cf` 情報の取得を抑止して既定の代替データを使います。デプロイ元は将来も `main` のみとし、実デプロイやCloudflareの設定変更は別途承認を得ます。
