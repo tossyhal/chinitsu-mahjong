@@ -1,11 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { authenticateGuest, createGuest } from "./accounts/guests.ts";
+import { authenticateGuest, createGuest, renameGuest } from "./accounts/guests.ts";
 import gateway from "./index";
 
-vi.mock("./accounts/guests.ts", () => ({ authenticateGuest: vi.fn(), createGuest: vi.fn() }));
+vi.mock("./accounts/guests.ts", () => ({
+  authenticateGuest: vi.fn(),
+  createGuest: vi.fn(),
+  renameGuest: vi.fn(),
+}));
 
 const env = { DB: {} as D1Database };
-const view = { nickname: "南", sessionId: "public", generation: 1, expiresAt: 100_000 };
+const view = {
+  nickname: "南",
+  nicknameVersion: 0,
+  sessionId: "public",
+  generation: 1,
+  expiresAt: 100_000,
+};
 const guest = { ...view, playerId: "internal" };
 const register = JSON.stringify({ type: "guest", nickname: guest.nickname });
 
@@ -66,6 +76,49 @@ describe("ゲストセッションの入口", () => {
     expect(await resumed.json()).toEqual(view);
     expect((await gateway.fetch(request(register), env)).status).toBe(409);
     expect(createGuest).toHaveBeenCalledTimes(1);
+  });
+
+  it("T13/T21 名前変更には本人の現セッションが必要で、Cookieも識別子も変更しない", async () => {
+    const change = {
+      type: "rename",
+      nickname: "西",
+      nicknameVersion: 0,
+      sessionId: guest.sessionId,
+    };
+    const rename = (fields = {}, headers = {}) =>
+      gateway.fetch(request(JSON.stringify({ ...change, ...fields }), headers), env);
+    expect((await rename({}, { Origin: "https://other.example" })).status).toBe(403);
+    expect((await rename({}, { "X-Chinitsu": "" })).status).toBe(403);
+    expect((await rename({ playerId: guest.playerId })).status).toBe(400);
+    expect((await rename({ sessionId: undefined })).status).toBe(400);
+    expect((await rename({ nickname: 1 })).status).toBe(400);
+    expect(authenticateGuest).not.toHaveBeenCalled();
+    expect((await rename()).status).toBe(401);
+    vi.mocked(authenticateGuest).mockResolvedValue(guest);
+    expect((await rename({ sessionId: "old" })).status).toBe(401);
+    expect((await rename({ nicknameVersion: 1 })).status).toBe(409);
+    expect((await rename({ nicknameVersion: undefined })).status).toBe(400);
+    expect((await rename({ nickname: guest.nickname })).status).toBe(200);
+    expect(renameGuest).not.toHaveBeenCalled();
+    vi.mocked(renameGuest).mockResolvedValueOnce("renamed");
+    const response = await rename();
+    expect(renameGuest).toHaveBeenCalledWith(env.DB, guest, change.nickname, expect.any(Number));
+    expect(response.status).toBe(200);
+    expect(response.headers.has("Set-Cookie")).toBe(false);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(await response.json()).toEqual({
+      ...view,
+      nickname: change.nickname,
+      nicknameVersion: vi.mocked(renameGuest).mock.calls[0][3],
+    });
+    vi.mocked(renameGuest).mockResolvedValueOnce("invalid").mockResolvedValueOnce("conflict");
+    expect((await rename()).status).toBe(400);
+    expect((await rename()).status).toBe(409);
+    vi.mocked(renameGuest).mockRejectedValueOnce(new Error("secret"));
+    const failed = await rename();
+    expect(failed.status).toBe(503);
+    expect(await failed.text()).not.toContain("secret");
+    expect(createGuest).not.toHaveBeenCalled();
   });
 
   it("本人不明や照合障害を新規登録と区別し、例外の内容を返さない", async () => {

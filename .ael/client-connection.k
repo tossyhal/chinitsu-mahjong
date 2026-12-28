@@ -11,6 +11,10 @@ impl.Bind(ref.requirement("t10")) {
     unverified = [impl.Gap { reason = "独立した端末と実卓での参加・削除の競合、対戦完走と再戦は対象外。" }]
 }
 
+impl.Bind(ref.requirement("t13")) {
+    verified_by = [impl.file("src/client.test.tsx", "名前変更は現セッションで成功したときだけ反映し、別タブでの変更後は本人の席と表示名を合わせる。")]
+}
+
 impl.Bind(ref.requirement("t17")) {
     verified_by = [impl.file("src/client.test.tsx", "待機・盤面で確認した世代を自動復帰に使い、失効・拒否後は明示更新を待つ。遅着と同一操作の再送も確認する。")]
     unverified = [impl.Gap { reason = "実端末間の引き継ぎと卓の世代更新・受付の競合は模擬通信では未検証。" }]

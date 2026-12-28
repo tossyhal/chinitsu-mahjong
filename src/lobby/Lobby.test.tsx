@@ -1,6 +1,6 @@
 import { renderToString } from "solid-js/web";
 import { afterEach, expect, it, vi } from "vitest";
-import { Lobby, invitationUrl } from "./Lobby";
+import { Lobby, RenameForm, invitationUrl } from "./Lobby";
 import {
   initialInteraction,
   previewKey,
@@ -35,7 +35,15 @@ function room(seat: "A" | "B" = "A"): RoomView {
 }
 
 function context(overrides: Partial<LobbyContext> = {}): LobbyContext {
-  return { session, room: null, preview: null, busy: false, error: "", ...overrides };
+  return {
+    session,
+    room: null,
+    preview: null,
+    busy: false,
+    error: "",
+    statistics: { status: "closed" },
+    ...overrides,
+  };
 }
 
 function render(overrides: Partial<LobbyProps> = {}) {
@@ -53,17 +61,11 @@ function render(overrides: Partial<LobbyProps> = {}) {
 }
 
 it("ゲスト登録の連打は親へ一度だけ渡す", () => {
-  const context: LobbyContext = {
-    session: null,
-    room: null,
-    preview: null,
-    busy: false,
-    error: "",
-  };
+  const ctx = context({ session: null });
   const event = { type: "request", command: { type: "guest", nickname: "たろう" } } as const;
-  const first = transition(initialInteraction, event, context);
+  const first = transition(initialInteraction, event, ctx);
   expect(first.effect).toEqual(event.command);
-  expect(transition(first.state, event, context).effect).toBeUndefined();
+  expect(transition(first.state, event, ctx).effect).toBeUndefined();
 });
 
 it("名前は見た目の文字数で検証し、空白・制御文字・13文字を拒否する", () => {
@@ -72,6 +74,180 @@ it("名前は見た目の文字数で検証し、空白・制御文字・13文�
   }
   expect(validNickname("👨‍👩‍👧‍👦".repeat(12))).toBe(true);
   expect(validNickname("か\u3099")).toBe(true);
+});
+
+it("名前変更フォームは入力値をテキストで示し、検証エラーと送信中を表す", () => {
+  const view = (invalid: boolean, disabled: boolean) =>
+    renderToString(() => (
+      <RenameForm
+        nickname={'"><script>'}
+        invalid={invalid}
+        disabled={disabled}
+        onEdit={() => {}}
+        onSave={() => {}}
+        onCancel={() => {}}
+      />
+    ));
+  const normal = view(false, false);
+  expect(normal).toContain('for="lobby-rename"');
+  expect(normal).toContain('value="&quot;><script>"');
+  expect(normal).not.toContain('"><script>');
+  expect(normal).toContain('aria-invalid="false"');
+  expect(normal).toContain('type="submit"');
+  expect(normal).toContain("取消");
+  const invalid = view(true, false);
+  expect(invalid).toContain('aria-invalid="true"');
+  expect(invalid).toContain("表示できる文字を1〜12文字で入力してください。");
+  const busy = view(false, true);
+  expect(busy).toContain('aria-describedby="lobby-rename-hint lobby-rename-error" disabled>');
+  expect(busy).toMatch(/<button[^>]*disabled[^>]*>取消<\/button>/);
+  expect(busy).toMatch(/<button[^>]*disabled[^>]*>保存<\/button>/);
+});
+
+it("名前の編集を現在名から始め、取消と未変更の保存では送信しない", () => {
+  const ctx = context();
+  const opened = transition(initialInteraction, { type: "openRename" }, ctx);
+  expect(opened.state.rename?.nickname).toBe(session.nickname);
+  expect(opened.effect).toBeUndefined();
+  const edited = transition(opened.state, { type: "editRename", nickname: "下書き" }, ctx).state;
+  expect(edited.rename?.key).toBe(opened.state.rename?.key);
+  const canceled = transition(edited, { type: "cancel" }, ctx).state;
+  expect(canceled.rename).toBeNull();
+  const reopened = transition(canceled, { type: "openRename" }, ctx).state;
+  expect(reopened.rename?.nickname).toBe(session.nickname);
+  expect(reopened.rename?.key).not.toBe(opened.state.rename?.key);
+  const unchanged = transition(
+    opened.state,
+    { type: "request", command: { type: "rename", nickname: session.nickname } },
+    ctx,
+  );
+  expect(unchanged.effect).toBeUndefined();
+  expect(unchanged.state.rename).toBeNull();
+});
+
+it("名前変更は登録と同じ検証を行い、処理中は他の操作も重複送信もしない", () => {
+  const ctx = context();
+  const opened = transition(initialInteraction, { type: "openRename" }, ctx).state;
+  for (const nickname of ["", "　", "a\n", "a\u202e", "あ".repeat(13), "\u0301"]) {
+    const edited = transition(opened, { type: "editRename", nickname }, ctx).state;
+    const result = transition(
+      edited,
+      { type: "request", command: { type: "rename", nickname } },
+      ctx,
+    );
+    expect(result.effect).toBeUndefined();
+    expect(result.state.rename?.invalid).toBe(true);
+    const corrected = transition(result.state, { type: "editRename", nickname: "新しい名前" }, ctx);
+    expect(corrected.state.rename?.invalid).toBe(false);
+  }
+  const nickname = "👨‍👩‍👧‍👦".repeat(12);
+  const edited = transition(opened, { type: "editRename", nickname }, ctx).state;
+  const command = { type: "rename", nickname } as const;
+  expect(
+    transition(edited, { type: "request", command: { type: "rename", nickname: "古い入力" } }, ctx)
+      .effect,
+  ).toBeUndefined();
+  expect(
+    transition(edited, { type: "request", command: { type: "create" } }, ctx).effect,
+  ).toBeUndefined();
+  expect(
+    transition(edited, { type: "request", command: { type: "preview", code: "123456" } }, ctx)
+      .effect,
+  ).toBeUndefined();
+  const sent = transition(edited, { type: "request", command }, ctx);
+  expect(sent.effect).toEqual(command);
+  expect(transition(sent.state, { type: "request", command }, ctx).effect).toBeUndefined();
+  expect(transition(sent.state, { type: "cancel" }, ctx).state.rename).not.toBeNull();
+  expect(
+    transition(sent.state, { type: "request", command: { type: "create" } }, ctx).effect,
+  ).toBeUndefined();
+});
+
+it("名前変更はbusy解除だけで成功にせず、失敗時は入力を保って再試行できる", () => {
+  const ctx = context();
+  const opened = transition(initialInteraction, { type: "openRename" }, ctx).state;
+  const edited = transition(opened, { type: "editRename", nickname: "新しい名前" }, ctx).state;
+  const command = { type: "rename", nickname: "新しい名前" } as const;
+  const sent = transition(edited, { type: "request", command }, ctx);
+  const inFlight = transition(sent.state, { type: "sync" }, { ...ctx, busy: true }).state;
+  const failed = transition(inFlight, { type: "sync" }, { ...ctx, error: "通信失敗" }).state;
+  expect(failed.rename?.nickname).toBe("新しい名前");
+  const uncertain = { ...ctx, error: "通信失敗" };
+  const original = { type: "rename", nickname: session.nickname } as const;
+  const restored = transition(
+    failed,
+    { type: "editRename", nickname: original.nickname },
+    uncertain,
+  );
+  expect(
+    transition(restored.state, { type: "request", command: original }, uncertain).effect,
+  ).toEqual(original);
+  expect(
+    transition(failed, { type: "request", command }, { ...ctx, error: "通信失敗" }).effect,
+  ).toEqual(command);
+  const caught = transition(sent.state, { type: "failed" }, ctx).state;
+  expect(transition(caught, { type: "request", command }, ctx).effect).toEqual(command);
+  const retry = transition(failed, { type: "request", command }, ctx).state;
+  const stillWaiting = transition(retry, { type: "sync" }, ctx).state;
+  expect(stillWaiting.rename).not.toBeNull();
+  expect(transition(stillWaiting, { type: "request", command }, ctx).effect).toBeUndefined();
+  const reflected = context({ session: { nickname: "新しい名前" } });
+  const succeeded = transition(stillWaiting, { type: "sync" }, reflected).state;
+  expect(succeeded.rename).toBeNull();
+  expect(succeeded.pending).toBeNull();
+  const reflectedWhileBusy = { ...reflected, busy: true };
+  const acknowledged = transition(inFlight, { type: "sync" }, reflectedWhileBusy).state;
+  expect(acknowledged.rename).toBeNull();
+  expect(acknowledged.pending).not.toBeNull();
+  expect(transition(acknowledged, { type: "sync" }, reflected).state.pending).toBeNull();
+});
+
+it("名前変更中に本人・席・プレビュー・戦績が変われば古い編集と送信を破棄する", () => {
+  const ctx = context();
+  for (const unavailable of [
+    context({ session: null }),
+    context({ room: room() }),
+    context({ preview }),
+    context({ statistics: { status: "loading" } }),
+    context({ busy: true }),
+  ]) {
+    expect(
+      transition(initialInteraction, { type: "openRename" }, unavailable).state.rename,
+    ).toBeNull();
+  }
+  const opened = transition(initialInteraction, { type: "openRename" }, ctx).state;
+  const edited = transition(opened, { type: "editRename", nickname: "変更先" }, ctx).state;
+  const command = { type: "rename", nickname: "変更先" } as const;
+  for (const changed of [
+    context({ session: null }),
+    context({ session: { nickname: session.nickname } }),
+    context({ session: { nickname: "別の本人" } }),
+    context({ room: room() }),
+    context({ preview }),
+    context({ statistics: { status: "loading" } }),
+  ]) {
+    expect(transition(edited, { type: "sync" }, changed).state.rename).toBeNull();
+    expect(transition(edited, { type: "request", command }, changed).effect).toBeUndefined();
+    expect(
+      transition(edited, { type: "request", command: { type: "create" } }, changed).effect,
+    ).toBeUndefined();
+  }
+  const sent = transition(edited, { type: "request", command }, ctx).state;
+  const switched = transition(sent, { type: "sync" }, context({ session: { ...session } })).state;
+  expect(switched.rename).toBeNull();
+  expect(switched.pending).toBeNull();
+  const inFlight = transition(sent, { type: "sync" }, { ...ctx, busy: true }).state;
+  const newSession = context({ session: { ...session }, busy: true });
+  const switchedInFlight = transition(inFlight, { type: "sync" }, newSession).state;
+  expect(switchedInFlight.rename).toBeNull();
+  expect(switchedInFlight.pending).not.toBeNull();
+  expect(
+    transition(switchedInFlight, { type: "request", command: { type: "create" } }, newSession)
+      .effect,
+  ).toBeUndefined();
+  expect(
+    transition(switchedInFlight, { type: "sync" }, { ...newSession, busy: false }).state.pending,
+  ).toBeNull();
 });
 
 it("コード照合では入室せず、表示したプレビューへの明示参加だけを送る", () => {
@@ -340,6 +516,19 @@ it("記録済みの零収支と未記録を区別し、負の平均収支を計�
       },
     }),
   ).toMatch(/平均得点収支<\/dt><dd>0点<\/dd>/);
+});
+
+it("名前変更の入口は本人の着席前ロビーの設定だけに出す", () => {
+  expect(render()).toContain("設定");
+  expect(render()).toContain("名前を変更");
+  for (const overrides of [
+    { session: null },
+    { preview },
+    { room: room() },
+    { statistics: { status: "loading" } as const },
+  ]) {
+    expect(render(overrides)).not.toContain("名前を変更");
+  }
 });
 
 it("戦績の入口は本人のロビーだけに出す", () => {

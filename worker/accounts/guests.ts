@@ -1,6 +1,7 @@
 export type Guest = {
   playerId: string;
   nickname: string;
+  nicknameVersion: number;
   sessionId: string;
   generation: number;
   expiresAt: number;
@@ -45,6 +46,7 @@ export async function createGuest(
   const guest = {
     playerId: crypto.randomUUID(),
     nickname,
+    nicknameVersion: 0,
     sessionId: crypto.randomUUID(),
     generation: 1,
     expiresAt: now + maxAge * 1000,
@@ -70,6 +72,40 @@ export async function createGuest(
   return { guest, cookie };
 }
 
+export async function renameGuest(
+  db: GuestDatabase,
+  guest: Guest,
+  nickname: unknown,
+  now: number,
+): Promise<"renamed" | "invalid" | "conflict"> {
+  if (!validNickname(nickname)) return "invalid";
+
+  const updated = await db
+    .prepare(
+      `UPDATE players SET nickname = ?, nickname_version = ?
+       WHERE player_id = ? AND nickname = ? AND nickname_version = ? AND session_generation = ?
+         AND EXISTS (
+           SELECT 1 FROM sessions s
+           WHERE s.session_id = ? AND s.player_id = players.player_id
+             AND s.generation = players.session_generation AND s.expires_at > ?
+         )
+         AND NOT EXISTS (SELECT 1 FROM seat_reservations WHERE player_id = players.player_id)
+       RETURNING player_id`,
+    )
+    .bind(
+      nickname,
+      now,
+      guest.playerId,
+      guest.nickname,
+      guest.nicknameVersion,
+      guest.generation,
+      guest.sessionId,
+      now,
+    )
+    .first();
+  return updated ? "renamed" : "conflict";
+}
+
 function sessionToken(cookie: string | null): string | null {
   if (!cookie) return null;
   let token: string | null = null;
@@ -92,8 +128,8 @@ export async function authenticateGuest(
   if (token === null) return null;
   return db
     .prepare(
-      `SELECT p.player_id AS playerId, p.nickname, s.session_id AS sessionId,
-              s.generation, s.expires_at AS expiresAt
+      `SELECT p.player_id AS playerId, p.nickname, p.nickname_version AS nicknameVersion,
+              s.session_id AS sessionId, s.generation, s.expires_at AS expiresAt
        FROM sessions s JOIN players p ON p.player_id = s.player_id
        WHERE s.token_hash = ? AND s.expires_at > ? AND s.generation = p.session_generation`,
     )

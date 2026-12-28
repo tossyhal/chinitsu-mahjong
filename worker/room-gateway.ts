@@ -44,7 +44,8 @@ export async function roomCommand(request: Request, db: D1Database, ctx: Executi
     return reply(400);
   const guest = await authenticateGuest(db, request.headers.get("Cookie"), Date.now());
   if (!guest || guest.sessionId !== sessionId) return reply(401);
-  const { playerId, nickname } = guest;
+  const { playerId } = guest;
+  let nickname = guest.nickname;
   const now = Date.now();
   let seat: Reservation | null;
   let invitation: { code: string; token: string } | undefined;
@@ -79,6 +80,13 @@ export async function roomCommand(request: Request, db: D1Database, ctx: Executi
       });
     }
     if (type !== "refresh" && seat.roomId !== roomId) return reply(409);
+    if (!seat.confirmed) {
+      // 認証と予約の取得の間に、別タブで改名してから着席した可能性がある。
+      const current = await authenticateGuest(db, request.headers.get("Cookie"), Date.now());
+      if (!current || current.sessionId !== sessionId || current.playerId !== playerId)
+        return reply(401);
+      nickname = current.nickname;
+    }
   }
   const table = ctx.exports.GameTable.getByName(seat.roomId);
   const response = await table.fetch(

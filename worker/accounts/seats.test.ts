@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { test } from "node:test";
 import { URL } from "node:url";
-import { createGuest } from "./guests.ts";
+import { authenticateGuest, createGuest, renameGuest } from "./guests.ts";
 import {
   confirmSeat,
   createRoom,
@@ -22,7 +22,7 @@ const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{1
 
 function setup(path = ":memory:", migrated = true) {
   const db = new DatabaseSync(path);
-  for (const name of ["results", "guests", "seats"]) {
+  for (const name of ["results", "guests", "seats", "nickname-version"]) {
     db.exec(readFileSync(new URL(`./${name}.sql`, import.meta.url), "utf8"));
   }
   if (migrated) db.exec(readFileSync(new URL("./room-mode.sql", import.meta.url), "utf8"));
@@ -331,6 +331,68 @@ test("T13 認証後にセッションが失効・世代交代していれば作�
     assert.equal(await createRoom(store, stale, now), null);
     assert.equal(await reserveSeat(store, stale, roomId, { token: room.token }, now), null);
   }
+});
+
+test("T10・T13 名前変更と部屋作成は両順で競合し、未確定・確定済みの予約が名前を保護する", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "rename-create-"));
+  const path = join(dir.path, "accounts.sqlite");
+  using db = setup(path);
+  using otherDb = new DatabaseSync(path);
+  const left = sqlite(db);
+  const right = sqlite(otherDb);
+  const issued = await createGuest(left, "旧名", now);
+  assert.ok(issued);
+
+  assert.equal(await renameGuest(left, issued.guest, "変更後", now), "renamed");
+  assert.ok((await createRoom(right, issued.guest, now)) === null);
+  assert.equal(await currentSeat(right, issued.guest.playerId), null);
+  const current = await authenticateGuest(right, issued.cookie.split(";")[0], now);
+  assert.ok(current);
+  const room = await createRoom(right, current, now);
+  assert.ok(room);
+  assert.equal(await renameGuest(left, current, "さらに変更", now), "conflict");
+  assert.equal(await renameGuest(left, current, current.nickname, now), "conflict");
+  assert.equal(
+    await renameGuest(left, current, "さらに変更", room.reservation.expiresAt + 1),
+    "conflict",
+  );
+  assert.deepEqual(await currentSeat(left, current.playerId), room.reservation);
+  assert.ok(await confirmSeat(right, room.reservation));
+  assert.equal(await renameGuest(left, current, "さらに変更", now), "conflict");
+  assert.equal((await previewRoom(left, { code: room.code }, now))?.nickname, current.nickname);
+  assert.ok(await releaseSeat(right, room.reservation));
+  assert.equal(await renameGuest(left, current, "さらに変更", now), "renamed");
+});
+
+test("T10・T13 名前変更と参加予約は両順で競合し、古い名前では着席しない", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "rename-join-"));
+  const path = join(dir.path, "accounts.sqlite");
+  using db = setup(path);
+  using otherDb = new DatabaseSync(path);
+  const left = sqlite(db);
+  const right = sqlite(otherDb);
+  const room = await createRoom(left, await guest(db), now);
+  assert.ok(room && (await confirmSeat(left, room.reservation)));
+  const issued = await createGuest(left, "旧名", now);
+  assert.ok(issued);
+  const invite = { code: room.code };
+
+  assert.equal(await renameGuest(left, issued.guest, "変更後", now), "renamed");
+  assert.equal(await reserveSeat(right, issued.guest, room.reservation.roomId, invite, now), null);
+  assert.equal(await currentSeat(right, issued.guest.playerId), null);
+  const current = await authenticateGuest(right, issued.cookie.split(";")[0], now);
+  assert.ok(current);
+  const seat = await reserveSeat(right, current, room.reservation.roomId, invite, now);
+  assert.ok(seat);
+  assert.equal(await renameGuest(left, current, "さらに変更", now), "conflict");
+  assert.equal(await renameGuest(left, current, current.nickname, now), "conflict");
+  assert.equal(await renameGuest(left, current, "さらに変更", seat.expiresAt + 1), "conflict");
+  assert.deepEqual(await currentSeat(left, current.playerId), seat);
+  assert.ok(await confirmSeat(right, seat));
+  assert.equal(await renameGuest(left, current, "さらに変更", now), "conflict");
+  assert.deepEqual(await authenticateGuest(left, issued.cookie.split(";")[0], now), current);
+  assert.ok(await releaseSeat(right, seat));
+  assert.equal(await renameGuest(left, current, "さらに変更", now), "renamed");
 });
 
 test("T22 書き込み後に応答を失っても本人から予約を照合し、同じ予約の確定を再送できる", async () => {

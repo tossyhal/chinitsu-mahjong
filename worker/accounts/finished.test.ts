@@ -113,6 +113,7 @@ function identity(db: DatabaseSync, playerId: string) {
   const guest = {
     playerId,
     nickname: "雀",
+    nicknameVersion: 0,
     sessionId: `session-${playerId}`,
     generation: 1,
     expiresAt: 5000,
