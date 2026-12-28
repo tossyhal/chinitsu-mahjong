@@ -241,6 +241,14 @@
         "worker::table::receipts::acceptAction": {
           "file": "worker/table/receipts.ts",
           "signature_hash": "5c572d086874f802215675f36652e41dd46d13884deb5307d17f47001035fa94"
+        },
+        "worker::table::round-actions::roundDecision": {
+          "file": "worker/table/round-actions.ts",
+          "signature_hash": "44161dd80c233045b4fdcb7045ee3b5209226876579ee4280f4eaff56ce745b1"
+        },
+        "worker::table::round-actions::toReplayAction": {
+          "file": "worker/table/round-actions.ts",
+          "signature_hash": "74880186b65e4e7f9e527526f9c1199b07edf7f2374183f7c2e54e849f1b7459"
         }
       },
       "verifier_files": {
@@ -249,6 +257,9 @@
         },
         "worker/table/receipts.test.ts": {
           "content_hash": "838c016ede55ef0a7cdad885e2e98d18c3f4ad7b495737f95e2376f14cf9f4d4"
+        },
+        "worker/table/round-actions.test.ts": {
+          "content_hash": "03951ab875a3441a9cfcddfbd37f70c71e3942bc8a3d4814a62fc3d6eb46f0d2"
         }
       }
     },
@@ -265,11 +276,18 @@
         "worker::table::deadlines::nextDeadline": {
           "file": "worker/table/deadlines.ts",
           "signature_hash": "febdf52f8720938e11a928114ee539ced2317dd10b62bca4f83f948d9bb72a6e"
+        },
+        "worker::table::round-actions::timeoutAction": {
+          "file": "worker/table/round-actions.ts",
+          "signature_hash": "d73c9d76232ad3c0c96b2b2217f59097a5bf904b5aad934d7d4b07dcaf9d66a0"
         }
       },
       "verifier_files": {
         "worker/table/deadlines.test.ts": {
           "content_hash": "2f502870ae8679beb30a5907cd68a84f75061d6f2734379754caba7306f7051c"
+        },
+        "worker/table/round-actions.test.ts": {
+          "content_hash": "03951ab875a3441a9cfcddfbd37f70c71e3942bc8a3d4814a62fc3d6eb46f0d2"
         }
       }
     },
