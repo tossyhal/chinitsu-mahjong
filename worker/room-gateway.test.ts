@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { authenticateGuest } from "./accounts/guests.ts";
-import { currentSeat, previewRoom, reserveSeat } from "./accounts/seats.ts";
+import { createRoom, currentSeat, previewRoom, reserveSeat } from "./accounts/seats.ts";
 import gateway from "./index";
 
 vi.mock("./accounts/guests.ts", () => ({ authenticateGuest: vi.fn() }));
 vi.mock("./accounts/seats.ts", () => ({
+  createRoom: vi.fn(),
   currentSeat: vi.fn(),
   previewRoom: vi.fn(),
   reserveSeat: vi.fn(),
@@ -24,6 +25,7 @@ const seat = {
   playerId: guest.playerId,
   reservationId: "reservation",
   seat: "B",
+  mode: "deathmatch",
   confirmed: true,
   expiresAt: 1,
 } as const;
@@ -65,6 +67,32 @@ beforeEach(() => {
   vi.mocked(currentSeat).mockResolvedValue(seat);
 });
 
+describe("部屋の形式", () => {
+  it("既定と指定した形式を席予約と卓へ渡し、それ以外は予約前に拒否する", async () => {
+    for (const value of [undefined, "deathmatch", "east", "half"] as const) {
+      const mode = value ?? "deathmatch";
+      const reservation = { ...seat, seat: "A" as const, mode };
+      vi.mocked(createRoom).mockResolvedValueOnce({ reservation, token: "t", code: "000001" });
+      send.mockResolvedValueOnce(Response.json({ roomId, mode }));
+      const response = await post(
+        value === undefined ? { type: "create" } : { type: "create", mode: value },
+      );
+      expect(response.status).toBe(200);
+      expect(createRoom).toHaveBeenLastCalledWith(env.DB, guest, expect.any(Number), mode);
+      expect(await send.mock.lastCall![0].json()).toMatchObject({ type: "create", seat: { mode } });
+    }
+    const count = vi.mocked(createRoom).mock.calls.length;
+    for (const mode of [null, "", "East", "unknown", 0, false, {}, []]) {
+      expect((await post({ type: "create", mode })).status).toBe(400);
+    }
+    expect((await post({ type: "create", mode: "east", points: 1 })).status).toBe(400);
+    expect(
+      (await post({ type: "join", roomId, invite: { code: "123456" }, mode: "east" })).status,
+    ).toBe(400);
+    expect(vi.mocked(createRoom).mock.calls.length).toBe(count);
+  });
+});
+
 describe("卓への接続", () => {
   it("T12 別オリジン、別タブ、別卓、席の自己申告を拒否する", async () => {
     expect((await open(protocols, "https://other.example")).status).toBe(403);
@@ -87,7 +115,12 @@ describe("卓への接続", () => {
     expect(previewRoom).not.toHaveBeenCalled();
   });
   it("T10 招待確認だけで予約せず、別セッションや余分な入力を拒否する", async () => {
-    vi.mocked(previewRoom).mockResolvedValue({ roomId, nickname: "親", expiresAt: 100 });
+    vi.mocked(previewRoom).mockResolvedValue({
+      roomId,
+      nickname: "親",
+      expiresAt: 100,
+      mode: "east",
+    });
     const input = { type: "preview", invite: { code: "123456" } };
     expect((await post(input)).status).toBe(200);
     expect((await post({ ...input, seat: "A" })).status).toBe(400);

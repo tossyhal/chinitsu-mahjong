@@ -10,7 +10,7 @@ impl.Bind(ref.component("table")) {
 impl.Bind(ref.component("table").operation("commit")) {
     code = [impl.symbol("createHandFlow", "worker/table/hand.ts")]
     verified_by = [impl.file("worker/table/hand.wasm.test.mts", "再送・保存失敗・時間切れ・精算後の山破棄をJSON保存のテストで確認する。")]
-    unverified = [impl.Gap { reason = "実卓での保存と通知、障害保留の照合・無効化、局間・対戦の終了処理、保存形式の移行は未試験。" }]
+    unverified = [impl.Gap { reason = "本番環境での保存と通知、障害保留の照合・無効化は未試験。" }]
 }
 
 impl.Bind(ref.component("table").operation("presence_changed")) {
@@ -35,6 +35,21 @@ impl.Bind(ref.requirement("t03")) {
 }
 impl.Bind(ref.requirement("t04")) {
     verified_by = [impl.file("worker/table/hand.wasm.test.mts", "リーチ宣言と正誤ロン・見送り・誤チーの12通りで裁定と残高を照合する。")]
+}
+impl.Bind(ref.requirement("t08")) {
+    verified_by = [impl.file("worker/table/hand.wasm.test.mts", "最終打牌後の同時申告、強制開示、両者虚偽、3形式の進行と合意期限を確認する。")]
+}
+impl.Bind(ref.requirement("t09")) {
+    verified_by = [
+        impl.file("worker/table/deadlines.test.ts", "基本時間と考慮時間、復帰と次局での持ち時間を確認する。")
+        impl.file("worker/table/hand.wasm.test.mts", "申告と局間の自動進行、遅延、期限と手動操作の競合を確認する。")
+    ]
+}
+impl.Bind(ref.requirement("t15")) {
+    verified_by = [
+        impl.file("engine/tests/match_play.rs", "親聴牌止めと虚偽申告による再局、飛びの優先順位を確認する。")
+        impl.file("worker/table/hand.wasm.test.mts", "オーラスでの子の虚偽で同じ親・本場の新局IDへ進み、負点なら終了する。")
+    ]
 }
 impl.Bind(ref.requirement("t11")) {
     verified_by = [impl.file("worker/table/hand.wasm.test.mts", "片側切断の59秒・60秒境界と重複通知で山・受付・期限が変わらないことを確認する。")]

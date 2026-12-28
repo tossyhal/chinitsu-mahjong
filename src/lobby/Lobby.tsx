@@ -8,7 +8,7 @@ import {
   type LobbyContext,
   type LobbyEvent,
 } from "./interaction";
-import type { LobbyProps } from "./protocol";
+import type { GameMode, LobbyProps } from "./protocol";
 import "./lobby.css";
 
 export type { LobbyCommand, LobbyProps, RoomView } from "./protocol";
@@ -17,12 +17,18 @@ export function invitationUrl(origin: string, token: string): string {
   return `${origin}/#invite=${token}`;
 }
 
-function Rules() {
+const modeLabels: Record<GameMode, string> = {
+  deathmatch: "デスマッチ",
+  east: "東風戦",
+  half: "半荘戦",
+};
+
+function Rules(props: { mode: GameMode }) {
   return (
     <div class="lobby-rules">
-      <strong>デスマッチ</strong>
+      <strong>{modeLabels[props.mode]}</strong>
       <span>各100,000点・鳴きあり</span>
-      <span>動作検証版では最初の一局まで遊べます。槓・流局精算・次局は開発中です。</span>
+      <span>動作検証版です。</span>
       <span>持ち時間 1回20秒＋局内40秒</span>
     </div>
   );
@@ -36,6 +42,7 @@ export function Lobby(props: LobbyProps) {
   const [state, setState] = createSignal(initialInteraction);
   const [nickname, setNickname] = createSignal("");
   const [code, setCode] = createSignal("");
+  const [mode, setMode] = createSignal<GameMode>("deathmatch");
   const [nicknameError, setNicknameError] = createSignal("");
   const [codeError, setCodeError] = createSignal("");
   const [localError, setLocalError] = createSignal("");
@@ -175,7 +182,7 @@ export function Lobby(props: LobbyProps) {
               <h2 id="room-heading">待機室</h2>
               <Switch>
                 <Match when={props.room?.status === "waiting"}>
-                  <Rules />
+                  <Rules mode={props.room!.mode} />
                   <p class="lobby-hint">待機期限 {expiresAt(props.room!.expiresAt)}</p>
                   <ul class="lobby-players" aria-label="参加者と準備状況" aria-live="polite">
                     <li>
@@ -324,7 +331,7 @@ export function Lobby(props: LobbyProps) {
               <p>
                 部屋主 <strong class="lobby-name">{props.preview!.nickname}</strong>
               </p>
-              <Rules />
+              <Rules mode={props.preview!.mode} />
               <p class="lobby-hint">待機期限 {expiresAt(props.preview!.expiresAt)}</p>
               <p>
                 この画面を開いただけでは参加しません。部屋主と条件を確認してから参加してください。
@@ -353,11 +360,30 @@ export function Lobby(props: LobbyProps) {
         <Match when={props.session}>
           <section class="lobby-section" aria-labelledby="create-heading">
             <h2 id="create-heading">対局を始める</h2>
-            <Rules />
+            <label for="lobby-mode">対局形式</label>
+            <select
+              id="lobby-mode"
+              disabled={disabled()}
+              value={mode()}
+              onChange={(event) => setMode(event.currentTarget.value as GameMode)}
+            >
+              <option value="deathmatch" selected={mode() === "deathmatch"}>
+                デスマッチ
+              </option>
+              <option value="east" selected={mode() === "east"}>
+                東風戦
+              </option>
+              <option value="half" selected={mode() === "half"}>
+                半荘戦
+              </option>
+            </select>
+            <Rules mode={mode()} />
             <button
               type="button"
               disabled={disabled()}
-              onClick={() => dispatch({ type: "request", command: { type: "create" } })}
+              onClick={() =>
+                dispatch({ type: "request", command: { type: "create", mode: mode() } })
+              }
             >
               部屋を作る
             </button>

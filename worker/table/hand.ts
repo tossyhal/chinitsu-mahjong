@@ -1,21 +1,30 @@
-import type { createRoundEngine, Replay, RoundState } from "../../engine-wasm/src/bridge.ts";
+import type { createRoundEngine, Mode, Replay, RoundState } from "../../engine-wasm/src/bridge.ts";
 import type { FinishedResult } from "../accounts/finished.ts";
 import { adjudicate, markSettled, type Clock, type ClockEvent, type Seat } from "./deadlines.ts";
 import { chooseRandom, createHandRandomness, type HandRandomness } from "./random.ts";
 import {
   acceptAction,
   type AcceptedReceipt,
+  type AllowedAction,
   type ReceiptContext,
   type ReceiptStep,
 } from "./receipts.ts";
 import { roundDecision, timeoutAction, toReplayAction } from "./round-actions.ts";
 import { seatView } from "./seat-view.ts";
 
-type Opening = Pick<Replay, "points" | "honba" | "deposits"> & { handId: string; dealer: Seat };
-type Result = Extract<RoundState, { status: "win_settled" | "chombo" }>;
+const seats = ["A", "B"] as const;
+type Opening = Pick<Replay, "points" | "honba" | "deposits"> & {
+  handId: string;
+  dealer: Seat;
+  mode?: Mode;
+  handNumber?: number;
+};
+type Match = Pick<FinishedResult, "wins" | "chombos"> & { mode: Mode; handNumber: number };
+type Result = Extract<RoundState, { status: "win_settled" | "chombo" | "draw_settled" }>;
 export type Hand = {
   handId: string;
   startedAt: number;
+  match: Match;
   version: number;
   clock: Clock;
   accepted: readonly AcceptedReceipt[];
@@ -26,6 +35,9 @@ export type Hand = {
 );
 
 type Unsettled = Extract<Hand, { replay: Replay }>;
+type Settled = Extract<Hand, { kind: "settled" }>;
+type Change = Extract<ReceiptStep, { kind: "accepted" | "timeout" }>;
+type Offer = Extract<ClockEvent, { type: "offer" }>;
 export type EndResult = FinishedResult | Extract<Clock["result"], { kind: "invalid" }>;
 
 type Engine = Pick<ReturnType<typeof createRoundEngine>, "run" | "finalize">;
@@ -37,12 +49,84 @@ export type HandStore = {
   prepareOpen: () => Promise<(opened: Hand) => undefined>;
 };
 
+export function countRound(match: Match, result: Result): Match {
+  const wins = { ...match.wins };
+  const chombos = { ...match.chombos };
+  const outcome = result.phase.outcome;
+  if (outcome.kind === "win") wins[seats[outcome.winner]]++;
+  else if (outcome.kind === "chombo") chombos[seats[outcome.offender]]++;
+  else for (const offender of outcome.offenders) chombos[seats[offender]]++;
+  return { ...match, wins, chombos };
+}
+
+export function unpresented(hand: Hand) {
+  return !hand.clock.decision && !hand.clock.result && hand.kind !== "cancelled";
+}
+
+function interval(hand: Settled, seat: Seat) {
+  const drawOfferedBy = hand.accepted.find((r) => r.action.type === "offerDraw")?.seat ?? null;
+  const possible = hand.match.mode === "deathmatch" && hand.clock.decision?.pending.length === 2;
+  return {
+    drawOfferedBy,
+    canOfferDraw: possible && drawOfferedBy === null,
+    canAcceptDraw: possible && drawOfferedBy !== null && drawOfferedBy !== seat,
+  };
+}
+
+function decisionView(hand: Hand, seat: Seat) {
+  const decision = hand.clock.decision;
+  if (!decision) return null;
+  const { receiptId, openedAt, deadline, phase, pending } = decision;
+  const common = { receiptId, openedAt, deadline, phase };
+  // 相手の申告状況や受付順を pending 配列から漏らさない。
+  if (phase === "declaration" || phase === "interval")
+    return {
+      ...common,
+      seat,
+      submitted: !pending.includes(seat),
+      ...(hand.kind === "settled" ? interval(hand, seat) : {}),
+    };
+  return { ...common, seat: pending[0] };
+}
+
 /** 卓がイベントを直列化し、保存に失敗したら次の入力より先に永続状態を再読込する。 */
 export function createHandFlow(engine: Engine, store: HandStore, now: () => number) {
-  function replay(input: Replay): RoundState {
-    const state = engine.run(input);
+  function replay(hand: Unsettled, declarations?: [boolean, boolean]): RoundState {
+    if (hand.replay.actions.length !== hand.version) throw new Error("Hand version mismatch");
+    const { mode, handNumber } = hand.match;
+    const state = engine.run({ ...hand.replay, match: { mode, handNumber, declarations } });
     if (state.status === "error" || !state.inventory_valid) throw new Error("Hand replay failed");
     return state;
+  }
+
+  function deal(
+    clock: Clock,
+    opening: Opening,
+    random: HandRandomness,
+    match: Match,
+    startedAt: number,
+  ): Unsettled {
+    if (clock.decision || clock.result || clock.handId === opening.handId)
+      throw new Error("Invalid hand start");
+    const { handId, dealer, points, deposits, honba } = opening;
+    return {
+      kind: "playing",
+      handId,
+      startedAt,
+      match,
+      version: 0,
+      clock,
+      accepted: [],
+      replay: {
+        order: random.order,
+        dealer: dealer === "A" ? 0 : 1,
+        points,
+        deposits,
+        honba,
+        actions: [],
+      },
+      tileIds: random.tileIds,
+    };
   }
 
   async function start(
@@ -50,27 +134,14 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
     opening: Opening,
     random: HandRandomness = createHandRandomness(),
   ) {
-    if (clock.decision || clock.result || clock.handId === opening.handId)
-      throw new Error("Invalid hand start");
-    const { handId, dealer, points, deposits, honba } = opening;
-    const input: Replay = {
-      order: random.order,
-      dealer: dealer === "A" ? 0 : 1,
-      points,
-      deposits,
-      honba,
-      actions: [],
+    const match: Match = {
+      mode: opening.mode ?? "deathmatch",
+      handNumber: opening.handNumber ?? 1,
+      wins: { A: 0, B: 0 },
+      chombos: { A: 0, B: 0 },
     };
-    return commit({
-      kind: "playing",
-      handId,
-      startedAt: now(),
-      version: 0,
-      clock,
-      accepted: [],
-      replay: input,
-      tileIds: random.tileIds,
-    });
+    const hand = deal(clock, opening, random, match, now());
+    return present(hand, replay(hand), clock);
   }
 
   function stop(hand: Hand, clock: Clock) {
@@ -80,6 +151,7 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
       kind: "cancelled",
       handId: hand.handId,
       startedAt: hand.startedAt,
+      match: hand.match,
       version: hand.version,
       clock,
       points,
@@ -94,75 +166,60 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
     if (end.kind === "invalid") return { kind: end.kind, reason: end.reason, at: end.at };
     const balance = hand.kind === "settled" ? hand.result : hand;
     const { points, bankrupt } = engine.finalize(balance.points, balance.deposits);
-    const wins = { A: 0, B: 0 };
-    const chombos = { A: 0, B: 0 };
-    if (hand.kind === "settled") {
-      const result = hand.result.phase.outcome;
-      if (result.kind === "win") wins[result.winner === 0 ? "A" : "B"]++;
-      else chombos[result.offender === 0 ? "A" : "B"]++;
+    let loser: Seat | null;
+    if (end.kind !== "settled") loser = end.loser;
+    else if (bankrupt !== null) loser = seats[bankrupt];
+    else {
+      if (hand.kind !== "settled") throw new Error("Missing settlement");
+      const progress = hand.result.progress;
+      if (progress?.kind === "finished")
+        loser = progress.winner === null ? null : seats[1 - progress.winner];
+      else if (
+        hand.match.mode === "deathmatch" &&
+        hand.accepted.some((r) => r.action.type === "acceptDraw")
+      )
+        loser = null;
+      else throw new Error("Missing match result");
     }
-    if (end.kind === "settled" && bankrupt === null) throw new Error("Missing match loser");
     return {
       kind: end.kind,
-      loser: end.kind === "settled" ? (bankrupt === 0 ? "A" : "B") : end.loser,
+      loser,
       at: end.at,
       points: { A: points[0], B: points[1] },
-      wins,
-      chombos,
+      wins: hand.match.wins,
+      chombos: hand.match.chombos,
       durationMs: end.at - (hand.startedAt ?? end.at),
     };
   }
 
-  async function commit(
-    hand: Unsettled,
-    pendingClock = hand.clock,
-    settlement?: { clock: Clock; at: number },
-  ) {
-    const state = replay(hand.replay);
-    const { handId, version, clock, accepted, tileIds } = hand;
-    if (state.status === "win_settled" || state.status === "chombo") {
-      const { dealer, honba } = context(hand);
-      if (!settlement) throw new Error("Missing settlement time");
-      // 時間切れの精算で飛んだ場合は、その後に到来した切断期限より先に終了する。
-      const { bankrupt } = engine.finalize(state.points, state.deposits);
-      await store.save({
-        kind: "settled",
-        handId,
-        startedAt: hand.startedAt,
-        version,
-        clock: bankrupt === null ? clock : markSettled(settlement.clock, settlement.at),
-        accepted,
-        settlementId: handId,
-        result: state,
-        dealer,
-        honba,
-      });
-      return;
-    }
-    if (clock.result) return stop(hand, clock);
-    if (state.status === "draw_pending") {
-      await store.save({ ...hand, kind: "draw_pending" });
-      return;
-    }
-    const decision = roundDecision(state, tileIds);
-    if (!decision) throw new Error("Missing hand decision");
-    // 復帰と時間切れが重なった場合、未提示の自動操作は残すが新接続は受付開始と同時に確定する。
-    await store.save({ ...hand, clock: pendingClock });
-    return open(hand, decision);
-  }
-
-  async function open(hand: Unsettled, decision: NonNullable<ReturnType<typeof roundDecision>>) {
+  function offer(hand: Hand, state: RoundState): Offer {
     const { clock, handId, version } = hand;
-    const publish = await store.prepareOpen();
-    const next = adjudicate(clock, now(), {
-      type: "offer",
+    const common = {
+      type: "offer" as const,
       matchId: clock.matchId,
       handId,
       version,
       receiptId: clock.lastReceiptId + 1,
-      phase: decision.phase,
-      seat: decision.seat,
-    });
+    };
+    if (hand.kind === "settled" && hand.result.progress?.kind === "next")
+      return { ...common, phase: "interval" };
+    if (hand.kind === "draw_pending" && state.status === "draw_pending") {
+      const [a, b] = state.players;
+      if (a.riichi && b.riichi) throw new Error("No declaration pending");
+      return {
+        ...common,
+        phase: "declaration",
+        pending: a.riichi ? ["B"] : b.riichi ? ["A"] : ["A", "B"],
+      };
+    }
+    const decision = hand.kind === "playing" && roundDecision(state, hand.tileIds);
+    if (!decision) throw new Error("Missing hand decision");
+    return { ...common, phase: decision.phase, seat: decision.seat };
+  }
+
+  async function open(hand: Hand, event: Offer) {
+    const publish = await store.prepareOpen();
+    const next = adjudicate(hand.clock, now(), event);
     // 保存中に切断期限を越えた場合、サービス障害による敗北の疑いを先に解消する。
     if (next.kind === "ended") return "held" as const;
     if (next.kind !== "accepted") throw new Error("Cannot open decision");
@@ -170,36 +227,74 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
     return "opened" as const;
   }
 
-  function unpresented(hand: Hand) {
-    return hand.kind === "playing" && !hand.clock.decision && !hand.clock.result;
+  async function present(hand: Hand, state: RoundState, pendingClock: Clock) {
+    if (hand.clock.result) return stop(hand, hand.clock);
+    const event = offer(hand, state);
+    // 再接続を伴う時間切れでも新世代は受付の提示と同時に有効にする。
+    await store.save({ ...hand, clock: pendingClock });
+    return open(hand, event);
   }
 
-  /** 保存済みの未提示局面だけを開く。開いた受付の再起算・期限済みの切断裁定はしない。 */
-  async function recover(hand: Hand) {
-    if (hand.kind !== "playing" || !unpresented(hand)) return "ignored" as const;
-    if (hand.replay.actions.length !== hand.version) throw new Error("Hand version mismatch");
-    const decision = roundDecision(replay(hand.replay), hand.tileIds);
-    if (!decision) throw new Error("Missing hand decision");
-    return open(hand, decision);
+  function settle(hand: Unsettled, result: Result, clock: Clock): Settled {
+    if (!result.progress) throw new Error("Missing match progression");
+    return {
+      kind: "settled",
+      handId: hand.handId,
+      settlementId: hand.handId,
+      startedAt: hand.startedAt,
+      version: hand.version,
+      match: countRound(hand.match, result),
+      result,
+      accepted: hand.accepted,
+      dealer: seats[hand.replay.dealer],
+      honba: hand.replay.honba,
+      clock,
+    };
+  }
+
+  async function recover(hand: Hand, pendingClock = hand.clock) {
+    if (!unpresented(hand) || hand.kind === "cancelled") return "ignored" as const;
+    const state = hand.kind === "settled" ? hand.result : replay(hand);
+    // 旧形式では両者リーチでも申告待ちが保存された。初局の強制開示に手動受付はない。
+    if (
+      hand.kind === "draw_pending" &&
+      state.status === "draw_pending" &&
+      state.players.every((p) => p.riichi)
+    ) {
+      const result = replay(hand, [true, true]);
+      if (result.status !== "draw_settled" || result.progress?.kind !== "next")
+        throw new Error("Invalid legacy draw");
+      return present(settle(hand, result, hand.clock), result, pendingClock);
+    }
+    return open(hand, offer(hand, state));
   }
 
   function restore(hand: Unsettled) {
-    if (hand.replay.actions.length !== hand.version) throw new Error("Hand version mismatch");
-    const state = replay(hand.replay);
-    if (hand.kind === "draw_pending") {
-      if (state.status !== "draw_pending" || hand.clock.decision)
-        throw new Error("Draw state mismatch");
-      return { state, decision: null };
-    }
+    const state = replay(hand);
     const decision = roundDecision(state, hand.tileIds);
     const open = hand.clock.decision;
     if (
-      !decision ||
       !open ||
       hand.clock.handId !== hand.handId ||
       open.handId !== hand.handId ||
       open.version !== hand.version ||
-      open.receiptId !== hand.clock.lastReceiptId ||
+      open.receiptId !== hand.clock.lastReceiptId
+    )
+      throw new Error("Hand decision mismatch");
+    if (hand.kind === "draw_pending") {
+      if (
+        state.status !== "draw_pending" ||
+        open.phase !== "declaration" ||
+        seats.some(
+          (seat, i) =>
+            open.pending.includes(seat) !==
+            (!state.players[i].riichi &&
+              !hand.accepted.some((r) => r.receiptId === open.receiptId && r.seat === seat)),
+        )
+      )
+        throw new Error("Draw state mismatch");
+    } else if (
+      !decision ||
       open.phase !== decision.phase ||
       open.pending.length !== 1 ||
       open.pending[0] !== decision.seat
@@ -208,33 +303,29 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
     return { state, decision };
   }
 
-  function context(hand: Unsettled) {
-    const dealer: Seat = hand.replay.dealer === 0 ? "A" : "B";
-    return { dealer, honba: hand.replay.honba, tileIds: hand.tileIds };
-  }
-
   function view(hand: Hand, seat: Seat) {
-    if ((hand.clock.result && hand.clock.result.kind !== "settled") || hand.kind === "cancelled")
+    if (
+      (hand.clock.result && hand.clock.result.kind !== "settled") ||
+      hand.kind === "cancelled" ||
+      unpresented(hand)
+    )
       throw new Error("Hand not available");
     const board =
       hand.kind === "settled"
         ? seatView(hand.result, seat, { dealer: hand.dealer, honba: hand.honba, tileIds: null })
-        : seatView(restore(hand).state, seat, context(hand));
-    const decision = hand.clock.decision;
+        : seatView(restore(hand).state, seat, {
+            dealer: seats[hand.replay.dealer],
+            honba: hand.replay.honba,
+            tileIds: hand.tileIds,
+          });
     return {
       matchId: hand.clock.matchId,
       handId: hand.handId,
       version: hand.version,
+      mode: hand.match.mode,
+      handNumber: hand.match.handNumber,
       board,
-      decision: decision
-        ? {
-            receiptId: decision.receiptId,
-            openedAt: decision.openedAt,
-            deadline: decision.deadline,
-            phase: decision.phase,
-            seat: decision.pending[0],
-          }
-        : null,
+      decision: decisionView(hand, seat),
       reserveMs: { A: hand.clock.reserveMs.A, B: hand.clock.reserveMs.B },
       lastOperationId: hand.accepted.findLast((r) => r.seat === seat)?.operationId ?? null,
     };
@@ -248,8 +339,16 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
   ) {
     if (hand.clock.result || hand.kind === "cancelled") return "ended";
     if (unpresented(hand)) return "held";
-    const active = hand.kind === "playing" ? restore(hand) : null;
+    const active = hand.kind === "settled" ? null : restore(hand);
     const decision = active?.decision;
+    let allowedActions: readonly AllowedAction[];
+    if (hand.kind === "settled") {
+      const { canOfferDraw, canAcceptDraw } = interval(hand, connection.seat);
+      const actions: AllowedAction[] = [{ type: "nextHand" }];
+      if (canOfferDraw) actions.push({ type: "offerDraw" });
+      if (canAcceptDraw) actions.push({ type: "acceptDraw" });
+      allowedActions = actions;
+    } else allowedActions = decision?.allowedActions ?? [{ type: "tenpai" }, { type: "noten" }];
     const step = acceptAction(
       {
         clock: hand.clock,
@@ -257,15 +356,14 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
         at,
         connection,
         accepted: hand.accepted,
-        allowedActions: decision?.allowedActions ?? [],
+        allowedActions,
         ownedTileIds: decision?.ownedTileIds ?? [],
       },
       input,
     );
     if (step.kind === "ended") await stop(hand, step.clock);
     if (step.kind !== "accepted" && step.kind !== "timeout") return step.kind;
-    if (hand.kind !== "playing" || !active) throw new Error("Missing hand decision");
-    return apply(hand, active.state, step, at);
+    return apply(hand, step, at, { type: "alarm" }, active?.state);
   }
 
   async function presence(
@@ -284,16 +382,14 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
       }
       if (step.kind !== "accepted") return "held";
       if (type === "reconnect") {
-        const result = await recover({ ...hand, clock: step.clock });
+        const result = await recover({ ...hand, clock: step.clock }, hand.clock);
         return result === "opened" ? "accepted" : "held";
       }
-      // 未提示中でも切断を取りこぼすと、双方不在が片側の敗北に変わる。
       await store.save({ ...hand, clock: step.clock });
       return "held";
     }
     if (step.kind === "timeout") {
-      if (hand.kind !== "playing") throw new Error("Missing hand decision");
-      const result = await apply(hand, restore(hand).state, step, at, event);
+      const result = await apply(hand, step, at, event);
       return result === "timeout" ? "ignored" : result;
     }
     if (step.kind === "ended") await stop(hand, step.clock);
@@ -306,36 +402,87 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
     if (unpresented(hand) && step.clock.result?.kind !== "invalid") return "held";
     if (step.kind === "ended") await stop(hand, step.clock);
     if (step.kind !== "timeout") return step.kind;
-    if (hand.kind !== "playing") throw new Error("Missing hand decision");
-    return apply(hand, restore(hand).state, step, at);
+    return apply(hand, step, at, { type: "alarm" });
   }
 
   async function apply(
-    hand: Unsettled,
-    state: RoundState,
-    step: Extract<ReceiptStep, { kind: "accepted" | "timeout" }>,
+    hand: Hand,
+    step: Change,
     at: number,
-    event: ClockEvent = { type: "alarm" },
+    event: ClockEvent,
+    current?: RoundState,
   ) {
-    const action =
-      step.kind === "accepted"
-        ? toReplayAction(step.receipt, hand.tileIds)
-        : timeoutAction(state, hand.tileIds, step.expired, chooseRandom);
-    // 期限切れの判断だけを閉じた状態で、残る切断期限と接続通知を入口時刻で再裁定する。
+    if (hand.kind === "cancelled") throw new Error("Cancelled hand");
+    const accepted = step.kind === "accepted" ? [...hand.accepted, step.receipt] : hand.accepted;
+    if (step.kind === "accepted" && step.receipt.action.type === "acceptDraw") {
+      await store.save({ ...hand, accepted, clock: markSettled(step.clock, at) });
+      return "accepted" as const;
+    }
+    if (step.clock.decision) {
+      await store.save({ ...hand, accepted, clock: step.clock });
+      return "accepted" as const;
+    }
+    // 期限分の精算が先なら、その時点の終了を後着の切断・復帰で覆さない。
     const next = step.kind === "timeout" ? adjudicate(step.clock, at, event) : step;
-    const result = await commit(
-      {
-        ...hand,
-        version: hand.version + 1,
-        clock: next.clock,
-        accepted: step.kind === "accepted" ? [...hand.accepted, step.receipt] : hand.accepted,
-        replay: { ...hand.replay, actions: [...hand.replay.actions, action] },
-      },
-      event.type === "reconnect" ? step.clock : next.clock,
-      { clock: step.clock, at: step.kind === "timeout" ? step.expired.deadline : at },
-    );
-    if (result === "held") return result;
-    return next.kind === "ignored" ? "timeout" : next.kind;
+    const clock = next.clock;
+    const pendingClock = event.type === "reconnect" ? step.clock : clock;
+    const applied = next.kind === "ignored" ? "timeout" : next.kind;
+    if (hand.kind === "settled") {
+      const { points, deposits, progress } = hand.result;
+      if (progress?.kind !== "next") throw new Error("Missing next hand");
+      if (clock.result) {
+        await stop(hand, clock);
+        return "ended" as const;
+      }
+      const dealt = deal(
+        clock,
+        {
+          handId: crypto.randomUUID(),
+          dealer: seats[progress.dealer],
+          honba: progress.honba,
+          points,
+          deposits,
+        },
+        createHandRandomness(),
+        { ...hand.match, handNumber: progress.handNumber },
+        hand.startedAt,
+      );
+      const result = await present(dealt, replay(dealt), pendingClock);
+      return result === "held" ? result : applied;
+    }
+    const active = current ?? restore(hand).state;
+    const updated: Unsettled = { ...hand, clock, accepted };
+    let state: RoundState;
+    if (hand.kind === "playing") {
+      const action =
+        step.kind === "accepted"
+          ? toReplayAction(step.receipt, hand.tileIds)
+          : timeoutAction(active, hand.tileIds, step.expired, chooseRandom);
+      updated.version++;
+      updated.replay = { ...hand.replay, actions: [...hand.replay.actions, action] };
+      state = replay(updated);
+      if (state.status === "draw_pending") {
+        updated.kind = "draw_pending";
+        if (state.players.every((p) => p.riichi)) state = replay(updated, [true, true]);
+      }
+    } else {
+      const declared = (seat: Seat) =>
+        accepted.some((r) => r.seat === seat && r.action.type === "tenpai");
+      state = replay(updated, [declared("A"), declared("B")]);
+      updated.version++;
+    }
+    let saved: Hand = updated;
+    if (state.status !== "ongoing" && state.status !== "draw_pending") {
+      const end = state.progress?.kind === "finished";
+      saved = settle(
+        updated,
+        state,
+        end ? markSettled(step.clock, step.kind === "timeout" ? step.expired.deadline : at) : clock,
+      );
+    }
+    const result = await present(saved, state, pendingClock);
+    if (saved.clock.result && step.kind === "timeout") return "ended" as const;
+    return result === "held" ? result : applied;
   }
   return { start, receive, presence, alarm, recover, view, outcome };
 }

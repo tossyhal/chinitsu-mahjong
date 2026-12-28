@@ -4,10 +4,16 @@ import type { RoomView } from "./lobby/protocol";
 import type { BoardSnapshot, ConfirmedInput } from "./board/protocol";
 
 const session = { nickname: "友人", sessionId: crypto.randomUUID() };
-const preview = { roomId: crypto.randomUUID(), nickname: "部屋主", expiresAt: 100_000 };
+const preview = {
+  roomId: crypto.randomUUID(),
+  nickname: "部屋主",
+  expiresAt: 100_000,
+  mode: "deathmatch" as const,
+};
 const token = "a".repeat(64);
 const room: RoomView = {
   roomId: preview.roomId,
+  mode: "deathmatch",
   status: "waiting",
   expiresAt: preview.expiresAt,
   revision: 1,
@@ -118,6 +124,88 @@ it("招待を履歴から除き、再開時には確認だけを行い、明示�
     `r.${room.roomId}`,
     "open",
   ]);
+});
+
+it.each(["deathmatch", "east", "half"] as const)(
+  "作成時に形式%sを送り、待機中も同じ形式を保持する",
+  async (mode) => {
+    const app = setup();
+    app.reply(session);
+    app.reply({ room: null });
+    await app.client.start();
+    const host = { ...room, seat: "A", mode };
+    app.reply({ room: host });
+    await app.client.run({ type: "create", mode });
+    expect(app.requests.at(-1)?.body).toEqual({
+      type: "create",
+      sessionId: session.sessionId,
+      mode,
+    });
+    expect(app.state.room?.mode).toBe(mode);
+    sockets[0].message({ type: "lobby", generation: 1, room: host });
+    expect(app.state.room?.mode).toBe(mode);
+    sockets[0].message({
+      type: "lobby",
+      generation: 1,
+      room: { ...host, mode: mode === "half" ? "east" : "half" },
+    });
+    expect(app.state.room?.mode).toBe(mode);
+  },
+);
+
+it.each(["deathmatch", "east", "half"] as const)(
+  "招待形式%sを確認してから同じ形式の席に参加する",
+  async (mode) => {
+    const app = setup();
+    app.reply(session);
+    app.reply({ room: null });
+    await app.client.start();
+    app.reply({ preview: { ...preview, mode } });
+    await app.client.run({ type: "preview", code: "001234" });
+    expect(app.state.preview?.mode).toBe(mode);
+    app.reply({ room: { ...room, mode } });
+    await app.client.run({ type: "join" });
+    expect(app.state.room?.mode).toBe(mode);
+    expect(app.requests.at(-1)?.body).toEqual({
+      type: "join",
+      sessionId: session.sessionId,
+      roomId: room.roomId,
+      invite: { code: "001234" },
+    });
+  },
+);
+
+it("旧形式の欠落はデスマッチにし、不明な形式や確認済みと違う形式への参加は拒否する", async () => {
+  const app = setup();
+  app.reply(session);
+  app.reply({ room: null });
+  await app.client.start();
+  const { mode: _mode, ...legacy } = preview;
+  app.reply({ preview: legacy });
+  await app.client.run({ type: "preview", code: "001234" });
+  expect(app.state.preview?.mode).toBe("deathmatch");
+  app.reply({ room: { ...room, mode: "half" } });
+  await app.client.run({ type: "join" });
+  expect(app.state.room).toBeNull();
+  expect(sockets).toHaveLength(0);
+  await app.client.run({ type: "cancelPreview" });
+  app.reply({ preview: { ...preview, mode: "unknown" } });
+  await app.client.run({ type: "preview", code: "001234" });
+  expect(app.state.preview).toBeNull();
+  expect(app.state.error).not.toBe("");
+});
+
+it("旧卓のHTTP応答と待機通知に形式がなければデスマッチとして再開する", async () => {
+  const app = setup();
+  const { mode: _mode, ...legacy } = room;
+  app.reply(session);
+  app.reply({ room: legacy });
+  await app.client.start();
+  expect(app.state.room?.mode).toBe("deathmatch");
+  sockets[0].message({ type: "lobby", generation: 1, room: legacy });
+  expect(app.state.room?.mode).toBe("deathmatch");
+  sockets[0].message({ type: "lobby", generation: 1, room: { ...legacy, mode: "invalid" } });
+  expect(app.state.room?.mode).toBe("deathmatch");
 });
 
 const player = { points: 100_000, handCount: 13, riichi: null, river: [], melds: [] };

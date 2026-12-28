@@ -3,6 +3,10 @@
 use std::fmt::Write;
 
 use chinitsu_engine::{
+    match_play::{
+        ChomboCause, Decision, EndReason, MatchProgress, MatchState, Mode, Offenders,
+        SettledOutcome, Settlement, advance, settle_exhaustive_draw, settlement_from_round,
+    },
     round::{
         Action, ChomboReason, Error, MeldKind, Outcome, Phase, RiichiKind, Round, Scoring, Seat,
         WinMethod, WinningGroup, WinningShape, Yaku, Yakuman, finalize,
@@ -11,11 +15,13 @@ use chinitsu_engine::{
 };
 
 const HEADER_BYTES: usize = 51;
+const MATCH_HEADER_BYTES: usize = 63;
+const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 const LEGACY_ACTION_BYTES: usize = 4;
 const ACTION_BYTES: usize = 6;
 const FINALIZATION_BYTES: usize = 10;
 pub const MAX_ACTIONS: usize = 64;
-pub const MAX_INPUT_BYTES: usize = HEADER_BYTES + ACTION_BYTES * MAX_ACTIONS;
+pub const MAX_INPUT_BYTES: usize = MATCH_HEADER_BYTES + ACTION_BYTES * MAX_ACTIONS;
 const UNUSED: u8 = u8::MAX;
 
 fn error(reason: &str, action_index: Option<usize>) -> Vec<u8> {
@@ -81,13 +87,17 @@ pub fn evaluate(input: &[u8]) -> Vec<u8> {
     if input.len() < HEADER_BYTES || input.len() > MAX_INPUT_BYTES {
         return error("invalid_length", None);
     }
-    let width = match input[0] {
-        1 => LEGACY_ACTION_BYTES,
-        2 => ACTION_BYTES,
+    let (header, width) = match input[0] {
+        1 => (HEADER_BYTES, LEGACY_ACTION_BYTES),
+        2 => (HEADER_BYTES, ACTION_BYTES),
+        3 => (MATCH_HEADER_BYTES, ACTION_BYTES),
         _ => return error("unsupported_version", None),
     };
-    let count = usize::from(input[50]);
-    if count > MAX_ACTIONS || input.len() != HEADER_BYTES + count * width {
+    if input.len() < header {
+        return error("invalid_length", None);
+    }
+    let count = usize::from(input[header - 1]);
+    if count > MAX_ACTIONS || input.len() != header + count * width {
         return error("invalid_length", None);
     }
     let mut order = [Tile::new(0).unwrap(); 36];
@@ -109,8 +119,38 @@ pub fn evaluate(input: &[u8]) -> Vec<u8> {
         i32::from_le_bytes(input[42..46].try_into().unwrap()),
     ];
     let deposits = u16::from_le_bytes(input[46..48].try_into().unwrap());
-    let honba = u16::from_le_bytes(input[48..50].try_into().unwrap());
-    let actions = match input[HEADER_BYTES..]
+    let (honba, context, answers) = if input[0] == 3 {
+        let honba = u32::from_le_bytes(input[48..52].try_into().unwrap());
+        let hand = u64::from_le_bytes(input[53..61].try_into().unwrap());
+        let mode = match input[52] {
+            0 => Mode::Deathmatch,
+            1 => Mode::East,
+            2 => Mode::Half,
+            _ => return error("invalid_mode", None),
+        };
+        let state = MatchState {
+            mode,
+            hand,
+            honba,
+            dealer,
+        };
+        if !state.is_valid() || hand > MAX_SAFE_INTEGER {
+            return error("invalid_hand", None);
+        }
+        let answers = match input[61] {
+            UNUSED => None,
+            mask @ 0..=3 => Some([mask & 1 != 0, mask & 2 != 0]),
+            _ => return error("invalid_declarations", None),
+        };
+        (honba, Some(state), answers)
+    } else {
+        (
+            u32::from(u16::from_le_bytes(input[48..50].try_into().unwrap())),
+            None,
+            None,
+        )
+    };
+    let actions = match input[header..]
         .chunks_exact(width)
         .enumerate()
         .map(|(index, bytes)| action(bytes).map_err(|reason| (index, reason)))
@@ -129,7 +169,32 @@ pub fn evaluate(input: &[u8]) -> Vec<u8> {
             Err(reason) => return error(engine_error(reason), Some(index)),
         };
     }
-    result_json(&round).into_bytes()
+    let resolved = if let Some(state) = context {
+        let settlement = match (answers, round.phase()) {
+            (Some(answers), Phase::Ended(Outcome::ExhaustiveDraw)) => {
+                settle_exhaustive_draw(&round, answers)
+            }
+            (Some(_), _) => return error("invalid_declarations", None),
+            (None, Phase::Ended(Outcome::Win { .. } | Outcome::Chombo { .. })) => {
+                settlement_from_round(&round)
+            }
+            (None, _) => return result_json(&round, None, points).into_bytes(),
+        };
+        let Ok(settlement) = settlement else {
+            return error("invalid_settlement", None);
+        };
+        let Ok(progress) = advance(state, &settlement, Decision::PlayOn) else {
+            return error("invalid_progress", None);
+        };
+        if matches!(progress, MatchProgress::NextRound { state, .. } if state.hand > MAX_SAFE_INTEGER)
+        {
+            return error("invalid_progress", None);
+        }
+        Some((settlement, progress))
+    } else {
+        None
+    };
+    result_json(&round, resolved, points).into_bytes()
 }
 
 /// Finalizes match balances from two little-endian i32 values and a u16 deposit count.
@@ -255,17 +320,73 @@ fn write_scoring(json: &mut String, scoring: &Scoring) {
     json.push_str("}}");
 }
 
-fn result_json(round: &Round) -> String {
+fn write_progress(json: &mut String, progress: MatchProgress) {
+    json.push_str(",\"progress\":");
+    match progress {
+        MatchProgress::NextRound { state, .. } => write!(
+            json,
+            r#"{{"kind":"next","dealer":{},"handNumber":{},"honba":{}}}"#,
+            seat_number(state.dealer),
+            state.hand,
+            state.honba
+        )
+        .unwrap(),
+        MatchProgress::Finished { winner, reason, .. } => {
+            let winner = winner.map_or_else(|| "null".to_owned(), |s| seat_number(s).to_string());
+            let reason = match reason {
+                EndReason::Bankruptcy { .. } => "bankruptcy",
+                EndReason::Scheduled => "scheduled",
+                EndReason::AgreedDraw => unreachable!("agreements happen after the round"),
+            };
+            write!(
+                json,
+                r#"{{"kind":"finished","winner":{winner},"reason":"{reason}"}}"#
+            )
+            .unwrap();
+        }
+    }
+}
+
+fn write_draw(json: &mut String, settlement: Settlement, opening: [i32; 2]) {
+    let (declared, offenders) = match settlement.outcome() {
+        SettledOutcome::Draw { declared_tenpai } => (declared_tenpai, vec![]),
+        SettledOutcome::Chombo {
+            cause: ChomboCause::FalseTenpai { declared_tenpai },
+            offenders,
+        } => {
+            let seats = match offenders {
+                Offenders::One(seat) => vec![seat_number(seat)],
+                Offenders::Both => vec![0, 1],
+            };
+            (declared_tenpai, seats)
+        }
+        _ => unreachable!("only exhaustive draws receive declarations"),
+    };
+    let points = settlement.points();
+    let delta = [points[0] - opening[0], points[1] - opening[1]];
+    write!(
+        json,
+        r#"{{"kind":"draw","declared":{declared:?},"offenders":{offenders:?},"delta":{delta:?}}}"#
+    )
+    .unwrap();
+}
+
+fn result_json(
+    round: &Round,
+    resolved: Option<(Settlement, MatchProgress)>,
+    opening: [i32; 2],
+) -> String {
     let status = match round.phase() {
         Phase::Ended(Outcome::Win { .. }) => "win_settled",
         Phase::Ended(Outcome::Chombo { .. }) => "chombo",
+        Phase::Ended(Outcome::ExhaustiveDraw) if resolved.is_some() => "draw_settled",
         Phase::Ended(Outcome::ExhaustiveDraw) => "draw_pending",
         _ => "ongoing",
     };
     let mut json = format!(
         "{{\"status\":\"{status}\",\"points\":{:?},\"deposits\":{},\"wall_remaining\":{},\"inventory_valid\":{},\"players\":[",
-        round.points(),
-        round.deposits(),
+        resolved.map_or(round.points(), |(settlement, _)| settlement.points()),
+        resolved.map_or(round.deposits(), |(settlement, _)| settlement.deposits()),
         round.wall_len(),
         round.inventory_is_valid()
     );
@@ -348,7 +469,10 @@ fn result_json(round: &Round) -> String {
         Phase::Ended(outcome) => {
             json.push_str("{\"kind\":\"ended\",\"outcome\":");
             match outcome {
-                Outcome::ExhaustiveDraw => json.push_str("{\"kind\":\"exhaustive_draw\"}"),
+                Outcome::ExhaustiveDraw => match resolved {
+                    Some((settlement, _)) => write_draw(&mut json, settlement, opening),
+                    None => json.push_str("{\"kind\":\"exhaustive_draw\"}"),
+                },
                 Outcome::Chombo {
                     offender,
                     reason,
@@ -380,6 +504,9 @@ fn result_json(round: &Round) -> String {
             }
             json.push('}');
         }
+    }
+    if let Some((_, progress)) = resolved {
+        write_progress(&mut json, progress);
     }
     json.push('}');
     json

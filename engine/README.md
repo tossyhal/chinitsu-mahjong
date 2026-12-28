@@ -25,7 +25,12 @@ must use separate opaque identifiers and construct an allowlisted view.
    `Scoring::Settled` gives actual yakuman and their combined multiplier. Both
    report the opponent's `payment` including honba and the winner's additional
    `deposits`, in points. Do not apply them again. Chombo refunds only the
-   current round's deposits. `ExhaustiveDraw` has no tenpai settlement yet.
+   current round's deposits.
+5. For `ExhaustiveDraw`, call `match_play::settle_exhaustive_draw(&round, declarations)`
+   once both seats have answered or timed out. The engine checks actual waits
+   and forces disclosure for riichi. For wins and action penalties, use
+   `settlement_from_round` instead. Call `advance` with the current mode,
+   one-based hand number, dealer and honba to get `NextRound` or `Finished`.
 
 `WinningShape` records the highest-paying interpretation, with ties resolved
 by §5.1. Ranks are 1–9. Standard hands list the pair and four sorted melds,
@@ -71,9 +76,8 @@ furiten, the wall, detailed engine errors or declaration validity to clients.
 - Scoring considers every decomposition and winning-tile assignment. Closed
   kans preserve menzen. All completed kans interrupt ippatsu. A last-tile
   rinshan excludes haitei but the subsequent discard can score houtei.
-- This round API does not handle exhaustive-draw declarations or settlement,
-  next-round/match progression, clocks, networking, random shuffling or
-  persistent serialization.
+- The table owns declaration timing, agreement between players, fresh hand IDs,
+  clocks, networking, random shuffling and persistent serialization.
 - The [server-only Wasm adapter](../engine-wasm/README.md) runs the same
   engine. Use `mise run test-wasm` to compare native and Wasm replay.
 - The crate does not decide which actions to display. The table and client must

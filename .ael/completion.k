@@ -39,20 +39,23 @@ impl.Bind(ref.component("client")) {
 }
 
 impl.Bind(ref.requirement("t07")) {
-    unverified = [impl.Gap { reason = "再局への過去供託・本場の引き継ぎは未検証。" }]
     verified_by = [
+        impl.file("engine/tests/match_play.rs", "当局の供託だけを返却し、過去の供託と本場を再局に引き継ぐ。")
         impl.file("engine-wasm/tests/wasm.test.mjs", "当局のリーチ棒を返却後に0点なら続行、負点なら飛びと判定する。")
         impl.file("worker/table/hand.wasm.test.mts", "チョンボ後の0点と飛びを区別し、飛びの後の降参は無効にする。")
     ]
 }
 impl.Bind(ref.requirement("t08")) {
-    verified_by = [impl.file("engine/tests/finalization.rs", "対戦終了時の残供託を同点なら折半する。")]
-    unverified = [impl.Gap { reason = "流局申告・合意引き分けとモード別の進行は未検証。" }]
+    verified_by = [
+        impl.file("engine/tests/finalization.rs", "対戦終了時の残供託を同点なら折半する。")
+        impl.file("engine/tests/match_play.rs", "両者虚偽の相殺、連荘とオーラス、同点と合意引き分けを確認する。")
+        impl.file("tests/table.test.mjs", "両席の流局申告と3モードの引き分け終了を実通信で確認する。")
+    ]
 }
 impl.Bind(ref.requirement("t20")) {
     verified_by = [
         impl.file("worker/accounts/finished.test.ts", "勝・敗・勝の再送と最高連勝、古い予約で新しい席を解放しないことを確認する。")
-        impl.file("worker/table/hand-storage.test.ts", "降参と戦績再送の予約を一括で保存し、直後の再起動で再裁定しない。")
+        impl.file("worker/table/hand-storage.test.ts", "旧形式の現局を移行し、降参と戦績再送の予約を一括で保存して再起動での再裁定を防ぐ。")
         impl.file("worker/table/hand.wasm.test.mts", "未精算局を取り消し、切断や飛びが確定した後は降参で覆さない。")
         impl.file("tests/table.test.mjs", "ローカルD1と卓で精算後の降参、席解放失敗時の次戦保留、再接続と再着席を検証する。")
         impl.file("src/client.test.tsx", "戦績反映の保留、手動更新、結果の再表示と遅着を確認する。")

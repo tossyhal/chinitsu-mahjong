@@ -56,6 +56,16 @@ export type BoardView = CommonBoard &
       }
     | { status: "draw_pending"; hand: Hand }
     | {
+        status: "draw_settled";
+        hands: Readonly<Record<Seat, readonly Rank[]>>;
+        outcome: {
+          kind: "draw";
+          declared: Readonly<Record<Seat, boolean>>;
+          offenders: readonly Seat[];
+          delta: Delta;
+        };
+      }
+    | {
         status: "win_settled";
         hands: Readonly<Record<Seat, readonly Rank[]>>;
         outcome: {
@@ -80,28 +90,36 @@ export type BoardView = CommonBoard &
       }
   );
 
+type Decision = {
+  receiptId: number;
+  openedAt: number;
+  deadline: number;
+  seat: Seat;
+} & (
+  | { phase: "response" | "discard" | "afterCall" | "lastDiscard" | "robKan" }
+  | { phase: "declaration"; submitted: boolean }
+  | {
+      phase: "interval";
+      submitted: boolean;
+      drawOfferedBy: Seat | null;
+      canOfferDraw: boolean;
+      canAcceptDraw: boolean;
+    }
+);
+
 export type BoardSnapshot = {
   matchId: string;
   handId: string;
   version: number;
   board: BoardView;
-  decision: {
-    receiptId: number;
-    openedAt: number;
-    deadline: number;
-    phase:
-      | "response"
-      | "discard"
-      | "afterCall"
-      | "lastDiscard"
-      | "robKan"
-      | "declaration"
-      | "interval";
-    seat: Seat;
-  } | null;
+  decision: Decision | null;
   reserveMs: Readonly<Record<Seat, number>>;
   lastOperationId: string | null;
-};
+} & (
+  | { mode: "deathmatch" | "east" | "half"; handNumber: number }
+  // 移行前の仮盤面には両方ない。流局申告と局間には必須。
+  | { mode?: undefined; handNumber?: undefined }
+);
 
 type ActionType =
   | "draw"
@@ -117,6 +135,7 @@ type ActionType =
   | "tenpai"
   | "noten"
   | "nextHand"
+  | "offerDraw"
   | "acceptDraw";
 
 export type SurrenderInput = Pick<BoardSnapshot, "matchId" | "handId" | "version">;

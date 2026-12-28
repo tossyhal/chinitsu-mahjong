@@ -392,6 +392,80 @@ test("valid chi and exhaustive draw expose the supported, non-settled states", (
   assert.equal(drawn.wall_remaining, 0);
 });
 
+test("T08/T15: only fixed declarations settle a draw and determine the next hand", () => {
+  for (const [first, wall] of [
+    [A, "2456777889"],
+    [B, "1567778899"],
+  ]) {
+    const request = fixture(first, D, wall);
+    request.match = { mode: "east", handNumber: 2 };
+    request.honba = 65536;
+    for (let i = 0; i < 10; i++) {
+      request.actions.push({ seat: i % 2, kind: "discard", tile: request.order[26 + i] });
+      request.actions.push({ seat: 1 - (i % 2), kind: "pass" });
+    }
+    assert.equal(compare(request).status, "draw_pending");
+    request.match.declarations = [true, true];
+    const result = compare(request);
+    assert.equal(result.status, "draw_settled");
+    assert.deepEqual(result.points, first === A ? [132000, 68000] : [84000, 116000]);
+    assert.deepEqual(result.phase.outcome.offenders, first === A ? [1] : [0, 1]);
+    assert.deepEqual(result.progress, { kind: "next", dealer: 0, handNumber: 2, honba: 65536 });
+    request.match.declarations = [true, false];
+    if (first === A) {
+      assert.deepEqual(compare(request).progress, {
+        kind: "finished",
+        winner: 0,
+        reason: "scheduled",
+      });
+      request.match.mode = "half";
+      assert.deepEqual(compare(request).progress, {
+        kind: "next",
+        dealer: 0,
+        handNumber: 2,
+        honba: 65537,
+      });
+    }
+    request.actions.pop();
+    assert.equal(compare(request).error, "invalid_declarations");
+  }
+});
+
+test("reject non-thousand opening balances before the first decision", () => {
+  assert.equal(
+    compare({ ...fixture(A, D, ""), points: [100001, 99999] }).error,
+    "invalid_balances",
+  );
+});
+
+for (const [handNumber, honba] of [
+  [1, 2146803],
+  [Number.MAX_SAFE_INTEGER, 0],
+]) {
+  test(`never promise an unrepresentable next hand after ${handNumber}/${honba}`, () => {
+    const request = fixture(A, D, "2456777889");
+    request.match = { mode: "deathmatch", handNumber, declarations: [false, false] };
+    request.honba = honba;
+    for (let i = 0; i < 10; i++) {
+      request.actions.push({ seat: i % 2, kind: "discard", tile: request.order[26 + i] });
+      request.actions.push({ seat: 1 - (i % 2), kind: "pass" });
+    }
+    assert.equal(compare(request).error, "invalid_progress");
+    if (honba) request.honba--;
+    else request.match.handNumber--;
+    const { progress } = compare(request);
+    assert.equal(progress.kind, "next");
+    const next = {
+      ...request,
+      actions: [],
+      dealer: progress.dealer,
+      honba: progress.honba,
+      match: { mode: "deathmatch", handNumber: progress.handNumber },
+    };
+    assert.equal(compare(next).status, "ongoing");
+  });
+}
+
 test("second-seat dealer and carried deposits retain their scoring semantics", () => {
   const request = fixture(C, A, "5");
   request.dealer = 1;
@@ -707,8 +781,10 @@ test("bad input is rejected without creating a chombo or partial result", () => 
   const invalid = [
     [new Uint8Array(), "invalid_length", undefined],
     [Uint8Array.from([1, ...new Uint8Array(307)]), "invalid_length", undefined],
-    [new Uint8Array(436), "invalid_length", undefined],
-    [Uint8Array.from([3, ...encodeRequest(request).slice(1)]), "unsupported_version", undefined],
+    [Uint8Array.from([2, ...new Uint8Array(435)]), "invalid_length", undefined],
+    [Uint8Array.from([3, ...new Uint8Array(447)]), "invalid_length", undefined],
+    [Uint8Array.from([4, ...encodeRequest(request).slice(1)]), "unsupported_version", undefined],
+    [Uint8Array.from([3, ...encodeRequest(request).slice(1)]), "invalid_length", undefined],
     [
       encodeRequest({ ...request, order: [36, ...request.order.slice(1)] }),
       "invalid_tile",
@@ -732,6 +808,15 @@ test("bad input is rejected without creating a chombo or partial result", () => 
       0,
     ],
   ];
+  for (const [offset, value, reason] of [
+    [52, 3, "invalid_mode"],
+    [53, 3, "invalid_hand"],
+    [61, 4, "invalid_declarations"],
+  ]) {
+    const bytes = encodeRequest({ ...request, match: { mode: "east", handNumber: 1 } });
+    bytes[offset] = value;
+    invalid.push([bytes, reason, undefined]);
+  }
   const chi = t04(A, C, "chi");
   chi.actions[1].tiles = [selected(chi, 3), selected(chi, 3)];
   invalid.push([encodeRequest(chi), "duplicate_tile", 1]);

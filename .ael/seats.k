@@ -2,12 +2,13 @@ import ael.ref
 import ael.impl
 
 impl.Bind(ref.component("accounts")) {
-    owns = [impl.glob("worker/accounts/seats.ts"), impl.glob("worker/accounts/seats.sql")]
+    owns = [impl.glob("worker/accounts/seats.ts"), impl.glob("worker/accounts/seats.sql"), impl.glob("worker/accounts/room-mode.sql")]
 }
 
 impl.Bind(ref.component("accounts").operation("authorize")) {
     code = [
         impl.symbol("createRoom", "worker/accounts/seats.ts")
+        impl.file("worker/accounts/room-mode.sql", "作成時に選んだ対局形式を両席の予約に保存し、旧予約はデスマッチとする。")
         impl.symbol("previewRoom", "worker/accounts/seats.ts")
         impl.symbol("reserveSeat", "worker/accounts/seats.ts")
         impl.symbol("currentSeat", "worker/accounts/seats.ts")
@@ -20,7 +21,7 @@ impl.Bind(ref.component("accounts").operation("authorize")) {
 }
 
 impl.Bind(ref.requirement("t10")) {
-    verified_by = [impl.file("worker/accounts/seats.test.ts", "プレビューで着席せず、空席の競合・二重着席・期限切れ・コード再割当後の旧招待を拒否する。")]
+    verified_by = [impl.file("worker/accounts/seats.test.ts", "対局形式を旧予約と新規の両席で照合し、プレビューで着席せず、空席の競合・二重着席・期限切れ・コード再割当後の旧招待を拒否する。")]
     unverified = [impl.Gap { reason = "2クライアントの準備・対戦・再戦、開始と削除の競合、待機卓の清掃はこの試験の対象外。" }]
 }
 impl.Bind(ref.requirement("t13")) {

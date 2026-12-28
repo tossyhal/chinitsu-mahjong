@@ -436,20 +436,83 @@ test("T20 対戦終了印のない旧形式の飛び精算を後続の降参で�
     accepted: [],
     version: 1,
     clock: { ...hand.clock, decision: null },
-    result: { status: "win_settled", points: [244000, -44000], deposits: 0 },
+    startedAt: hand.startedAt,
+    result: {
+      status: "win_settled",
+      points: [244000, -44000],
+      deposits: 0,
+      phase: { kind: "ended", outcome: { kind: "win", winner: 0 } },
+    },
   };
-  db.prepare("UPDATE current_hand SET snapshot = ?").run(JSON.stringify(legacy));
+  const update = db.prepare("UPDATE current_hand SET format = 1, snapshot = ?");
+  update.run(
+    JSON.stringify({ ...legacy, clock: { ...legacy.clock, result: { kind: "settled", at: 200 } } }),
+  );
+  assert.equal(restart().current().match.wins.A, 1);
+  update.run(JSON.stringify(legacy));
   assert.throws(restart().current, /Invalid hand snapshot/);
+});
+
+test("T20 通常終了の勝者や終了理由が保存した残高・形式と違えば反映を止める", async (t) => {
+  const { db, flow, clock, current, restart } = table(t);
+  await flow.start(clock, opening);
+  const first = current();
+  const settled = {
+    kind: "settled",
+    handId: first.handId,
+    settlementId: first.handId,
+    dealer: "A",
+    honba: 0,
+    accepted: [],
+    version: 21,
+    startedAt: first.startedAt,
+    match: { ...first.match, mode: "east", handNumber: 2 },
+    clock: { ...first.clock, decision: null, result: { kind: "settled", at: 200 } },
+    result: {
+      status: "draw_settled",
+      points: [103000, 97000],
+      deposits: 0,
+      phase: {
+        kind: "ended",
+        outcome: { kind: "draw", declared: [true, false], offenders: [], delta: [3000, -3000] },
+      },
+      progress: { kind: "finished", reason: "scheduled", winner: 0 },
+    },
+  };
+  const write = db.prepare("UPDATE current_hand SET snapshot = ?");
+  write.run(JSON.stringify(settled));
+  assert.equal(restart().current().kind, "settled");
+  for (const winner of [1, null]) {
+    const bad = { ...settled.result, progress: { ...settled.result.progress, winner } };
+    write.run(JSON.stringify({ ...settled, result: bad }));
+    assert.throws(restart().current, /Invalid hand snapshot/);
+  }
+  for (const mode of ["deathmatch", "half"]) {
+    write.run(JSON.stringify({ ...settled, match: { ...settled.match, mode } }));
+    assert.throws(restart().current, /Invalid hand snapshot/);
+  }
+});
+
+test("T20 旧形式の初局の期限と世代を維持し、次の操作で通算を含む形式に移行する", async (t) => {
+  const { db, flow, clock, current, restart, state } = table(t);
+  await flow.start(clock, opening);
+  const first = current();
+  db.exec("UPDATE current_hand SET format = 1, snapshot = json_remove(snapshot, '$.match')");
+  const resumed = restart();
+  assert.deepEqual(resumed.current(), first);
+  await resumed.flow.receive(resumed.current(), state.at, sender, discard(first));
+  assert.equal(db.prepare("SELECT format FROM current_hand").get()!.format, 2);
+  assert.equal(resumed.current().version, 1);
 });
 
 test("保存形式・ルール版の不一致、壊れた局面を新規卓と誤認せず履歴をエラーに含めない", async (t) => {
   const { db, flow, clock, store } = table(t);
   await flow.start(clock, opening);
   const original = store.load()!;
-  db.exec("UPDATE current_hand SET format = 2");
+  db.exec("UPDATE current_hand SET format = 3");
   assert.throws(store.load, /Unsupported hand snapshot/);
   await assert.rejects(store.save(original), /Hand snapshot not saved/);
-  db.exec("UPDATE current_hand SET format = 1, rules = 'other'");
+  db.exec("UPDATE current_hand SET format = 2, rules = 'other'");
   assert.throws(store.load, /Unsupported hand snapshot/);
   db.exec("UPDATE current_hand SET rules = '0.11'");
   for (const snapshot of [

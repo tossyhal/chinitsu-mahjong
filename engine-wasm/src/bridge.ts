@@ -1,5 +1,6 @@
 // This module handles secret state and must only be imported by the server.
 const HEADER_BYTES = 51;
+const MATCH_HEADER_BYTES = 63;
 const MAX_ACTIONS = 64;
 const MAX_OUTPUT_BYTES = 16 * 1024;
 const UNUSED = 255;
@@ -14,7 +15,12 @@ export type ReplayAction = { seat: Position } & (
   | { kind: "closed_kan"; tiles: readonly [number, number, number, number] }
   | { kind: "added_kan"; tile: number; pon: number }
 );
+export type Mode = "deathmatch" | "east" | "half";
+export type Progress =
+  | { kind: "next"; dealer: Position; handNumber: number; honba: number }
+  | { kind: "finished"; winner: Position | null; reason: "bankruptcy" | "scheduled" };
 export type Replay = {
+  match?: { mode: Mode; handNumber: number; declarations?: readonly [boolean, boolean] };
   order: readonly number[];
   dealer: Position;
   points: readonly [number, number];
@@ -54,6 +60,7 @@ export type Chombo = {
   payment: number;
 };
 export type RoundState = {
+  progress?: Progress;
   points: [number, number];
   deposits: number;
   wall_remaining: number;
@@ -68,6 +75,18 @@ export type RoundState = {
         | { kind: "rob_kan"; declarer: Position; tile: number; pon: number };
     }
   | { status: "draw_pending"; phase: { kind: "ended"; outcome: { kind: "exhaustive_draw" } } }
+  | {
+      status: "draw_settled";
+      phase: {
+        kind: "ended";
+        outcome: {
+          kind: "draw";
+          declared: [boolean, boolean];
+          offenders: Position[];
+          delta: [number, number];
+        };
+      };
+    }
   | { status: "win_settled"; phase: { kind: "ended"; outcome: Win } }
   | { status: "chombo"; phase: { kind: "ended"; outcome: Chombo } }
 );
@@ -98,18 +117,42 @@ export function encodeRequest(request: Replay) {
   const hasKan = actions.some(
     ({ kind }) => kind === "open_kan" || kind === "closed_kan" || kind === "added_kan",
   );
-  const width = hasKan ? 6 : 4;
-  const bytes = new Uint8Array(HEADER_BYTES + width * actions.length);
+  const match = request.match;
+  const header = match ? MATCH_HEADER_BYTES : HEADER_BYTES;
+  const width = match || hasKan ? 6 : 4;
+  const bytes = new Uint8Array(header + width * actions.length);
   const view = new DataView(bytes.buffer);
-  bytes[0] = hasKan ? 2 : 1;
+  bytes[0] = match ? 3 : hasKan ? 2 : 1;
   for (let i = 0; i < 36; i++) bytes[i + 1] = integer(request.order[i], 0, 255, "tile ID");
   bytes[37] = integer(request.dealer, 0, 1, "dealer");
   for (let i = 0; i < 2; i++) {
     view.setInt32(38 + 4 * i, integer(request.points[i], -2147483648, 2147483647, "points"), true);
   }
   view.setUint16(46, integer(request.deposits, 0, 65535, "deposits"), true);
-  view.setUint16(48, integer(request.honba, 0, 65535, "honba"), true);
-  bytes[50] = request.actions.length;
+  if (match) {
+    const mode = ["deathmatch", "east", "half"].indexOf(match.mode);
+    if (mode < 0) throw new TypeError("Invalid mode");
+    view.setUint32(48, integer(request.honba, 0, 0xffffffff, "honba"), true);
+    bytes[52] = mode;
+    view.setBigUint64(
+      53,
+      BigInt(integer(match.handNumber, 1, Number.MAX_SAFE_INTEGER, "hand number")),
+      true,
+    );
+    const answers = match.declarations;
+    if (
+      answers !== undefined &&
+      (!Array.isArray(answers) ||
+        answers.length !== 2 ||
+        typeof answers[0] !== "boolean" ||
+        typeof answers[1] !== "boolean")
+    )
+      throw new TypeError("Invalid declarations");
+    bytes[61] = answers ? Number(answers[0]) + 2 * Number(answers[1]) : UNUSED;
+  } else {
+    view.setUint16(48, integer(request.honba, 0, 65535, "honba"), true);
+  }
+  bytes[header - 1] = request.actions.length;
   const kinds = {
     discard: 0,
     riichi: 1,
@@ -122,11 +165,11 @@ export function encodeRequest(request: Replay) {
     closed_kan: 8,
     added_kan: 9,
   };
-  bytes.fill(UNUSED, HEADER_BYTES);
+  bytes.fill(UNUSED, header);
   for (const [i, action] of actions.entries()) {
     if (!action || typeof action.kind !== "string" || !Object.hasOwn(kinds, action.kind))
       throw new TypeError("Invalid action kind");
-    const offset = HEADER_BYTES + width * i;
+    const offset = header + width * i;
     bytes[offset] = integer(action.seat, 0, 1, "seat");
     bytes[offset + 1] = kinds[action.kind];
     if (action.kind === "discard" || action.kind === "riichi" || action.kind === "added_kan") {

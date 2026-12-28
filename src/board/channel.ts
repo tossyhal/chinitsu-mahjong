@@ -1,3 +1,4 @@
+import { permissions } from "./interaction";
 import type { BoardSnapshot, ConfirmedInput, Seat, SurrenderInput } from "./protocol";
 
 export type BoardSocket = {
@@ -26,8 +27,14 @@ type DecisionKey = {
   version: number;
   receiptId: number;
   seat: Seat;
+  phase: NonNullable<BoardSnapshot["decision"]>["phase"];
 };
-type Pending = DecisionKey & { operationId: string; payload: string; retried: boolean };
+type Pending = DecisionKey & {
+  operationId: string;
+  action: ConfirmedInput["action"]["type"];
+  payload: string;
+  retried: boolean;
+};
 type Session = {
   socket: BoardSocket;
   generation: number | null;
@@ -129,7 +136,7 @@ function board(value: unknown): boolean {
       !(value.hand.drawn === null || tile(value.hand.drawn))
     )
       return false;
-    if (value.status === "draw_pending") return true;
+    if (value.status === "draw_pending") return !("hands" in value || "outcome" in value);
     const phase = value.phase;
     return (
       object(phase) &&
@@ -141,10 +148,30 @@ function board(value: unknown): boolean {
         (phase.kind === "robKan" && seat(phase.declarer) && rank(phase.rank) && id(phase.ponId)))
     );
   }
-  if (value.status !== "win_settled" && value.status !== "chombo") return false;
+  if (
+    value.status !== "win_settled" &&
+    value.status !== "chombo" &&
+    value.status !== "draw_settled"
+  )
+    return false;
   if (!pair(value.hands, (hand) => list(hand, rank)) || !object(value.outcome)) return false;
   const outcome = value.outcome;
   if (!pair(outcome.delta, (points) => integer(points, Number.MIN_SAFE_INTEGER))) return false;
+  if (value.status === "draw_settled") {
+    const declared = outcome.declared;
+    return (
+      !("hand" in value) &&
+      outcome.kind === "draw" &&
+      pair(declared, (answer) => typeof answer === "boolean") &&
+      object(declared) &&
+      Array.isArray(outcome.offenders) &&
+      outcome.offenders.length <= 2 &&
+      outcome.offenders.every(
+        (offender: unknown) => seat(offender) && declared[offender] === true,
+      ) &&
+      new Set(outcome.offenders).size === outcome.offenders.length
+    );
+  }
   if (value.status === "win_settled") {
     return (
       outcome.kind === "win" &&
@@ -172,27 +199,70 @@ function snapshot(value: unknown): value is BoardSnapshot {
     !id(value.matchId) ||
     !id(value.handId) ||
     !integer(value.version) ||
+    !(
+      (value.mode === undefined && value.handNumber === undefined) ||
+      ((value.mode === "deathmatch" || value.mode === "east" || value.mode === "half") &&
+        integer(value.handNumber, 1))
+    ) ||
     !board(value.board) ||
+    (object(value.board) && value.board.status === "draw_settled" && value.mode === undefined) ||
     !pair(value.reserveMs, (ms) => integer(ms)) ||
     !(value.lastOperationId === null || id(value.lastOperationId))
   )
     return false;
   const decision = value.decision;
+  if (decision === null) return true;
+  if (
+    !object(decision) ||
+    !integer(decision.receiptId, 1) ||
+    !integer(decision.openedAt) ||
+    !integer(decision.deadline) ||
+    decision.deadline < decision.openedAt ||
+    !seat(decision.seat)
+  )
+    return false;
+  if (decision.phase === "declaration" || decision.phase === "interval") {
+    if (
+      value.mode === undefined ||
+      !object(value.board) ||
+      decision.seat !== value.board.seat ||
+      typeof decision.submitted !== "boolean"
+    )
+      return false;
+    const common = ["receiptId", "openedAt", "deadline", "phase", "seat", "submitted"];
+    if (decision.phase === "declaration") {
+      return (
+        value.board.status === "draw_pending" &&
+        Object.keys(decision).every((key) => common.includes(key))
+      );
+    }
+    return (
+      (value.board.status === "win_settled" ||
+        value.board.status === "chombo" ||
+        value.board.status === "draw_settled") &&
+      Object.keys(decision).every((key) =>
+        [...common, "drawOfferedBy", "canOfferDraw", "canAcceptDraw"].includes(key),
+      ) &&
+      (decision.drawOfferedBy === null || seat(decision.drawOfferedBy)) &&
+      typeof decision.canOfferDraw === "boolean" &&
+      typeof decision.canAcceptDraw === "boolean" &&
+      (!decision.submitted || (!decision.canOfferDraw && !decision.canAcceptDraw)) &&
+      (!decision.canOfferDraw ||
+        (value.mode === "deathmatch" && decision.drawOfferedBy === null)) &&
+      (!decision.canAcceptDraw ||
+        (value.mode === "deathmatch" &&
+          seat(decision.drawOfferedBy) &&
+          decision.drawOfferedBy !== decision.seat))
+    );
+  }
   return (
-    decision === null ||
-    (object(decision) &&
-      integer(decision.receiptId, 1) &&
-      integer(decision.openedAt) &&
-      integer(decision.deadline) &&
-      decision.deadline >= decision.openedAt &&
-      seat(decision.seat) &&
-      (decision.phase === "response" ||
-        decision.phase === "discard" ||
-        decision.phase === "afterCall" ||
-        decision.phase === "lastDiscard" ||
-        decision.phase === "robKan" ||
-        decision.phase === "declaration" ||
-        decision.phase === "interval"))
+    object(value.board) &&
+    value.board.status === "ongoing" &&
+    (decision.phase === "response" ||
+      decision.phase === "discard" ||
+      decision.phase === "afterCall" ||
+      decision.phase === "lastDiscard" ||
+      decision.phase === "robKan")
   );
 }
 
@@ -203,8 +273,39 @@ function matches(key: DecisionKey, view: BoardSnapshot): boolean {
     key.version === view.version &&
     key.seat === view.board.seat &&
     view.decision?.seat === key.seat &&
+    view.decision.phase === key.phase &&
     view.decision.receiptId === key.receiptId
   );
+}
+
+function allowedSharedAction(
+  view: BoardSnapshot,
+  action: ConfirmedInput["action"]["type"],
+): boolean {
+  const phase = view.decision?.phase;
+  if (phase !== "declaration" && phase !== "interval")
+    return !["tenpai", "noten", "nextHand", "offerDraw", "acceptDraw"].includes(action);
+  const allowed = permissions(view, true);
+  return (
+    (action === "tenpai" && allowed.tenpai) ||
+    (action === "noten" && allowed.noten) ||
+    (action === "nextHand" && allowed.nextHand) ||
+    (action === "offerDraw" && allowed.offerDraw) ||
+    (action === "acceptDraw" && allowed.acceptDraw)
+  );
+}
+
+function sharedReceipt(view: BoardSnapshot): string | null {
+  const decision = view.decision;
+  if (decision?.phase !== "declaration" && decision?.phase !== "interval") return null;
+  return JSON.stringify([
+    view.matchId,
+    view.handId,
+    view.version,
+    decision.receiptId,
+    decision.phase,
+    decision.seat,
+  ]);
 }
 
 export function createBoardChannel(onState: (state: BoardChannelState) => void) {
@@ -214,6 +315,13 @@ export function createBoardChannel(onState: (state: BoardChannelState) => void) 
   let attempted: DecisionKey | null = null;
   let surrendered: SurrenderInput | null = null;
   let refused = false;
+  // 受付IDは対戦内で増加する。無制限のデスマッチでも過去の局IDは保持しない。
+  let latestReceipt = 0;
+  let sharedKey: string | null = null;
+  let closedShared = new Set<string>();
+  let seenOperations = new Set<string>();
+  let offerCleared = false;
+  let acceptWithdrawn = false;
 
   function notify(next: BoardChannelState) {
     state = next;
@@ -299,6 +407,80 @@ export function createBoardChannel(onState: (state: BoardChannelState) => void) 
       next.version < previous.version
     )
       return;
+    if (
+      previous &&
+      previous.matchId === next.matchId &&
+      previous.handId !== next.handId &&
+      previous.mode !== undefined &&
+      next.decision &&
+      next.decision.receiptId <= latestReceipt
+    )
+      return;
+    if (pending && matches(pending, next) && next.lastOperationId === pending.operationId) {
+      const decision = next.decision;
+      if (
+        (decision?.phase === "declaration" && !decision.submitted) ||
+        (decision?.phase === "interval" &&
+          (pending.action === "offerDraw" ? decision.canOfferDraw : !decision.submitted))
+      )
+        return;
+    }
+    const nextSharedKey = sharedReceipt(next);
+    if (
+      previous &&
+      (previous.matchId !== next.matchId ||
+        previous.handId !== next.handId ||
+        previous.version !== next.version)
+    )
+      closedShared = new Set();
+    if (nextSharedKey !== sharedKey && nextSharedKey !== null && closedShared.has(nextSharedKey))
+      return;
+    if (sharedKey !== null && nextSharedKey !== sharedKey) closedShared.add(sharedKey);
+    if (previous && nextSharedKey !== null && nextSharedKey === sharedKey) {
+      const before = previous.decision;
+      const after = next.decision;
+      if (
+        before &&
+        after &&
+        (before.phase === "declaration" || before.phase === "interval") &&
+        (after.phase === "declaration" || after.phase === "interval")
+      ) {
+        if (
+          before.openedAt !== after.openedAt ||
+          before.deadline !== after.deadline ||
+          previous.mode !== next.mode ||
+          previous.handNumber !== next.handNumber ||
+          previous.reserveMs.A !== next.reserveMs.A ||
+          previous.reserveMs.B !== next.reserveMs.B ||
+          (before.submitted && !after.submitted) ||
+          (previous.lastOperationId !== next.lastOperationId &&
+            (next.lastOperationId === null || seenOperations.has(next.lastOperationId)))
+        )
+          return;
+        if (before.phase === "interval" && after.phase === "interval") {
+          if (
+            (!before.canOfferDraw && after.canOfferDraw) ||
+            (acceptWithdrawn && after.canAcceptDraw) ||
+            (offerCleared && after.drawOfferedBy !== null) ||
+            (before.drawOfferedBy !== null &&
+              after.drawOfferedBy !== null &&
+              before.drawOfferedBy !== after.drawOfferedBy)
+          )
+            return;
+          if (before.canAcceptDraw && !after.canAcceptDraw) acceptWithdrawn = true;
+          if (before.drawOfferedBy !== null && after.drawOfferedBy === null) offerCleared = true;
+        }
+      }
+    } else {
+      sharedKey = nextSharedKey;
+      seenOperations = new Set();
+      offerCleared = false;
+      acceptWithdrawn = false;
+    }
+    if (next.lastOperationId !== null && nextSharedKey !== null)
+      seenOperations.add(next.lastOperationId);
+    if (previous?.matchId !== next.matchId) latestReceipt = 0;
+    if (next.decision) latestReceipt = Math.max(latestReceipt, next.decision.receiptId);
     current.generation = message.generation;
     if (
       surrendered &&
@@ -308,8 +490,29 @@ export function createBoardChannel(onState: (state: BoardChannelState) => void) 
     )
       surrendered = null;
     if (attempted && !matches(attempted, next)) attempted = null;
-    if (pending && (next.lastOperationId === pending.operationId || !matches(pending, next)))
-      pending = null;
+    if (pending) {
+      const acknowledged = next.lastOperationId === pending.operationId;
+      const decision = next.decision;
+      const resolvedOffer =
+        pending.action === "offerDraw" &&
+        decision?.phase === "interval" &&
+        !decision.canOfferDraw &&
+        (acknowledged || decision.drawOfferedBy !== next.board.seat || decision.submitted);
+      const invalidatedAcceptance =
+        pending.action === "acceptDraw" &&
+        decision?.phase === "interval" &&
+        !decision.submitted &&
+        !decision.canAcceptDraw;
+      if (resolvedOffer || invalidatedAcceptance) attempted = null;
+      if (
+        acknowledged ||
+        !matches(pending, next) ||
+        resolvedOffer ||
+        invalidatedAcceptance ||
+        (pending.action !== "offerDraw" && !allowedSharedAction(next, pending.action))
+      )
+        pending = null;
+    }
     const retry = first ? pending : null;
     notify({ snapshot: next, connection: "connected", generation: message.generation });
     if (
@@ -366,7 +569,7 @@ export function createBoardChannel(onState: (state: BoardChannelState) => void) 
     confirm(input: ConfirmedInput): boolean {
       const current = session;
       const view = state.snapshot;
-      if (state.connection !== "connected" || !current || !view || pending || surrendered)
+      if (state.connection !== "connected" || !current || !view?.decision || pending || surrendered)
         return false;
       const key = {
         matchId: input.matchId,
@@ -374,10 +577,24 @@ export function createBoardChannel(onState: (state: BoardChannelState) => void) 
         version: input.version,
         receiptId: input.receiptId,
         seat: view.board.seat,
+        phase: view.decision.phase,
       };
-      if (!matches(key, view) || (attempted && matches(attempted, view))) return false;
+      if (
+        !matches(key, view) ||
+        (attempted && matches(attempted, view)) ||
+        !allowedSharedAction(view, input.action.type) ||
+        ((view.decision?.phase === "declaration" || view.decision?.phase === "interval") &&
+          input.tileIds.length !== 0)
+      )
+        return false;
       const payload = JSON.stringify(input);
-      pending = { ...key, operationId: input.operationId, payload, retried: false };
+      pending = {
+        ...key,
+        operationId: input.operationId,
+        action: input.action.type,
+        payload,
+        retried: false,
+      };
       attempted = key;
       send(current, payload);
       return true;
@@ -418,6 +635,8 @@ export function createBoardChannel(onState: (state: BoardChannelState) => void) 
       pending = null;
       attempted = null;
       surrendered = null;
+      closedShared.clear();
+      seenOperations.clear();
       notify({ snapshot: null, connection: "disposed", generation: null });
     },
   };

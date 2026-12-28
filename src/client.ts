@@ -1,13 +1,13 @@
 import { createBoardChannel, type BoardChannelState } from "./board/channel";
 import type { ConfirmedInput, SurrenderInput } from "./board/protocol";
-import type { LobbyCommand, RoomView } from "./lobby/protocol";
+import type { GameMode, LobbyCommand, RoomPreview, RoomView } from "./lobby/protocol";
 import { isMatchResult, sameMatchResult, type FinishedMatch } from "./result/protocol";
 
 export type State = {
   session: { nickname: string; sessionId: string } | null;
   room: RoomView | null;
   invitation: { token: string; code: string } | null;
-  preview: { roomId: string; nickname: string; expiresAt: number } | null;
+  preview: RoomPreview | null;
   busy: boolean;
   error: string;
   board: BoardChannelState;
@@ -24,10 +24,15 @@ function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function isRoom(value: unknown): value is RoomView {
+function isGameMode(value: unknown): value is GameMode {
+  return value === "deathmatch" || value === "east" || value === "half";
+}
+
+function isRoom(value: unknown): value is Omit<RoomView, "mode"> & { mode?: GameMode } {
   return (
     object(value) &&
     typeof value.roomId === "string" &&
+    (value.mode === undefined || isGameMode(value.mode)) &&
     (value.status === "waiting" ||
       value.status === "starting" ||
       value.status === "deleted" ||
@@ -44,9 +49,15 @@ function isRoom(value: unknown): value is RoomView {
   );
 }
 
+function roomFrom(value: unknown): RoomView | null {
+  if (!isRoom(value)) return null;
+  return { ...value, mode: value.mode ?? "deathmatch" };
+}
+
 // 準備だけでは版が進まない。同じ版で準備済みから未準備に戻る応答も古い。
 function stale(current: RoomView, next: RoomView) {
   return (
+    next.mode !== current.mode ||
     next.revision < current.revision ||
     (current.status === "starting" && next.status === "waiting") ||
     (next.revision === current.revision &&
@@ -207,7 +218,11 @@ export function createClient(onState: (state: State) => void) {
             status: message.type === "pending" ? "pending" : "recorded",
           };
           const snapshot = state.board.snapshot ?? state.finished?.settlement;
-          if (snapshot?.board.status === "win_settled" || snapshot?.board.status === "chombo")
+          if (
+            snapshot?.board.status === "win_settled" ||
+            snapshot?.board.status === "draw_settled" ||
+            snapshot?.board.status === "chombo"
+          )
             finished.settlement = snapshot;
           cancelRequest();
           if (message.type === "pending") {
@@ -242,9 +257,9 @@ export function createClient(onState: (state: State) => void) {
           event.stopImmediatePropagation();
         return;
       }
-      const next = message.room;
+      const next = roomFrom(message.room);
       if (
-        !isRoom(next) ||
+        !next ||
         next.roomId !== room.roomId ||
         next.seat !== room.seat ||
         stale(state.room, next) ||
@@ -294,6 +309,7 @@ export function createClient(onState: (state: State) => void) {
     if (!session && type !== "guest" && type !== "refresh") return;
     if (room && (type === "create" || type === "preview" || type === "join")) return;
     let target: object = type === "refresh" && room ? { roomId: room.roomId } : {};
+    if (type === "create" && command.mode !== undefined) target = { mode: command.mode };
     if (type === "ready" || type === "leave") {
       if (room?.status !== "waiting" || state.board.connection !== "connected") return;
       if (type === "ready" && room.ready[room.seat]) return;
@@ -333,18 +349,23 @@ export function createClient(onState: (state: State) => void) {
           !object(view) ||
           typeof view.nickname !== "string" ||
           typeof view.roomId !== "string" ||
-          typeof view.expiresAt !== "number"
+          typeof view.expiresAt !== "number" ||
+          (view.mode !== undefined && !isGameMode(view.mode))
         )
           throw new Error();
         update({
-          preview: { roomId: view.roomId, nickname: view.nickname, expiresAt: view.expiresAt },
+          preview: {
+            roomId: view.roomId,
+            nickname: view.nickname,
+            expiresAt: view.expiresAt,
+            mode: view.mode ?? "deathmatch",
+          },
         });
         return;
       }
       const data = await post("/api/room", { type, sessionId, ...target }, signal);
       signal.throwIfAborted();
-      const next = data.room;
-      if (next === null) {
+      if (data.room === null) {
         if (type === "refresh" && data.finished != null) {
           if (
             !object(data.finished) ||
@@ -382,7 +403,13 @@ export function createClient(onState: (state: State) => void) {
         });
         return;
       }
-      if (!isRoom(next) || (type === "join" && next.roomId !== preview?.roomId)) throw new Error();
+      const next = roomFrom(data.room);
+      if (
+        !next ||
+        (type === "join" && (next.roomId !== preview?.roomId || next.mode !== preview.mode)) ||
+        (type === "create" && next.mode !== (command.mode ?? "deathmatch"))
+      )
+        throw new Error();
       if (
         state.finished?.status === "pending" &&
         (!room ||

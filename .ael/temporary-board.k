@@ -9,19 +9,37 @@ impl.Bind(ref.component("client")) {
         impl.file("src/board/tiles.tsx", "索子の仮表示と読み上げ名。")
         impl.file("src/board/board.css", "検証用仮画面の配置。")
     ]
-    verified_by = [impl.file("src/board/Board.test.tsx", "公開条件による表示・選択・確定・取消と局末表示を確認する。")]
+    verified_by = [
+        impl.file("src/board/Board.test.tsx", "公開条件による表示・選択・確定・取消と局末表示を確認する。")
+        impl.file("src/board/Draw.test.tsx", "流局申告、局間と次局への画面・通信の遷移を確認する。")
+    ]
 }
 
 impl.Bind(ref.invariant("no_hints")) {
-    verified_by = [impl.file("src/board/Board.test.tsx", "異なる本人の牌でも操作ボタンの表示と公開条件による活性を比較し、正誤を問わず選択できる。")]
+    verified_by = [
+        impl.file("src/board/Board.test.tsx", "異なる本人の牌でも操作ボタンの表示と公開条件による活性を比較し、正誤を問わず選択できる。")
+        impl.file("src/board/Draw.test.tsx", "異なる手牌で申告の選択肢が同一であることを確認する。")
+    ]
 }
 
+impl.Bind(ref.requirement("t08")) {
+    verified_by = [impl.file("src/board/Draw.test.tsx", "流局申告、虚偽と両手牌の表示、局間の提案・承認と失効を検証する。")]
+}
+impl.Bind(ref.requirement("t12")) {
+    verified_by = [impl.file("src/board/Draw.test.tsx", "申告中の他席情報を含む不正な受付の拒否を確認する。")]
+}
+impl.Bind(ref.requirement("t17")) {
+    verified_by = [impl.file("src/board/Draw.test.tsx", "共通受付の提出済み通知、同一操作の再送、旧局の入力破棄を確認する。")]
+}
 impl.Bind(ref.requirement("t05")) {
     verified_by = [impl.file("src/board/Board.test.tsx", "チー・ポン・3種の槓は正誤を問わず同じ手順で選択し、加槓にはロンまたは見送りで応答する。")]
     unverified = [impl.Gap { reason = "全種の槓と搶槓応答の実通信を通した対照は未検証。" }]
 }
 
 impl.Bind(ref.requirement("t14")) {
-    verified_by = [impl.file("src/board/Board.test.tsx", "6ボタンの常設、選択の取消、局面更新・切断時の破棄と同一受付の連打を確認する。")]
+    verified_by = [
+        impl.file("src/board/Board.test.tsx", "6ボタンの常設、選択の取消、局面更新・切断時の破棄と同一受付の連打を確認する。")
+        impl.file("src/board/Draw.test.tsx", "申告の連打と局間の古い入力を次局に持ち越さない。")
+    ]
     unverified = [impl.Gap { reason = "PC・スマートフォンの実機、画面回転、既定以外の入力方式は未試験。" }]
 }

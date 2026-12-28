@@ -23,12 +23,22 @@ export function validNickname(name: string): boolean {
 
 export function roomKey(room: RoomView | null): string {
   return room
-    ? JSON.stringify([room.roomId, room.status, room.revision, room.seat, room.names, room.ready])
+    ? JSON.stringify([
+        room.roomId,
+        room.mode,
+        room.status,
+        room.revision,
+        room.seat,
+        room.names,
+        room.ready,
+      ])
     : "";
 }
 
 export function previewKey(preview: LobbyContext["preview"]): string {
-  return preview ? JSON.stringify([preview.roomId, preview.nickname, preview.expiresAt]) : "";
+  return preview
+    ? JSON.stringify([preview.roomId, preview.nickname, preview.expiresAt, preview.mode])
+    : "";
 }
 
 function snapshot(context: LobbyContext): string {

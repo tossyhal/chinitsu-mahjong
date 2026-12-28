@@ -136,7 +136,7 @@ impl Player {
         counts(self.concealed.iter().copied())
     }
 
-    fn waits(&self) -> Vec<u8> {
+    pub(crate) fn waits(&self) -> Vec<u8> {
         let fixed = counts(self.melds.iter().flat_map(|meld| &meld.tiles).copied());
         waits(self.counts(), fixed, self.melds.len() as u8)
             .expect("round maintains valid hand and meld lengths")
@@ -300,12 +300,15 @@ pub struct Round {
     points: [i32; 2],
     deposits: u16,
     round_deposits: [bool; 2],
-    honba: u16,
+    honba: u32,
     calls_made: bool,
     phase: Phase,
 }
 
 impl Round {
+    // Leave room for all 200,000 points and even the sum of all listed yakuman.
+    pub(crate) const MAX_HONBA: u32 = (i32::MAX as u32 - 200_000 - 10 * 48_000) / 1_000;
+
     /// Start from a validated deal. The dealer's first draw is automatic.
     /// Initial points plus carried deposits must total 200,000.
     pub fn start(
@@ -313,9 +316,10 @@ impl Round {
         dealer: Seat,
         points: [i32; 2],
         carried_deposits: u16,
-        honba: u16,
+        honba: u32,
     ) -> Result<Self, Error> {
-        if points.iter().any(|&n| n < 0)
+        if honba > Self::MAX_HONBA
+            || points.iter().any(|&n| n < 0 || n % 1_000 != 0)
             || i64::from(points[0]) + i64::from(points[1]) + i64::from(carried_deposits) * 1_000
                 != 200_000
         {
@@ -634,21 +638,36 @@ impl Round {
         }
     }
 
-    fn chombo(&mut self, offender: Seat, reason: ChomboReason) {
-        for seat in [Seat::First, Seat::Second] {
-            if self.round_deposits[seat.index()] {
-                self.points[seat.index()] += 1_000;
-                self.deposits -= 1;
-                self.round_deposits[seat.index()] = false;
-            }
-        }
-        let payment = if offender == self.dealer {
+    fn penalty(&self, offender: Seat) -> i32 {
+        if offender == self.dealer {
             48_000
         } else {
             32_000
-        };
-        self.points[offender.index()] -= payment;
-        self.points[offender.other().index()] += payment;
+        }
+    }
+
+    pub(crate) fn chombo_balances(&self, offenders: [bool; 2]) -> ([i32; 2], u16) {
+        let mut points = self.points;
+        let mut deposits = self.deposits;
+        for seat in [Seat::First, Seat::Second] {
+            if self.round_deposits[seat.index()] {
+                points[seat.index()] += 1_000;
+                deposits -= 1;
+            }
+            if offenders[seat.index()] {
+                let payment = self.penalty(seat);
+                points[seat.index()] -= payment;
+                points[seat.other().index()] += payment;
+            }
+        }
+        (points, deposits)
+    }
+
+    fn chombo(&mut self, offender: Seat, reason: ChomboReason) {
+        let payment = self.penalty(offender);
+        (self.points, self.deposits) =
+            self.chombo_balances([Seat::First, Seat::Second].map(|s| s == offender));
+        self.round_deposits = [false; 2];
         self.phase = Phase::Ended(Outcome::Chombo {
             offender,
             reason,

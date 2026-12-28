@@ -49,10 +49,21 @@ function table() {
   function current() {
     return structuredClone(writes.at(-1)!);
   }
-  async function start(first: string, second: string, wall: string) {
+  async function start(
+    first: string,
+    second: string,
+    wall: string,
+    opening: {
+      mode?: "deathmatch" | "east" | "half";
+      handNumber?: number;
+      points?: [number, number];
+      deposits?: number;
+      honba?: number;
+    } = {},
+  ) {
     await flow.start(
       createClock("match", { A: 1, B: 1 }),
-      { handId: "hand", dealer: "A", points: [100000, 100000], deposits: 0, honba: 0 },
+      { handId: "hand", dealer: "A", points: [100000, 100000], deposits: 0, honba: 0, ...opening },
       deal(first, second, wall),
     );
   }
@@ -61,23 +72,26 @@ function table() {
   }
   function input(seat: Seat, type: Action["type"], ranks: number[] = []) {
     const { matchId, handId, version, decision, board } = view(seat);
-    assert.equal(board.status, "ongoing");
     assert.ok(decision);
-    const available = [...board.hand.concealed, ...(board.hand.drawn ? [board.hand.drawn] : [])];
-    const tileIds =
-      ranks.length === 0 && (type === "discard" || type === "reach")
-        ? [board.hand.drawn!.id]
-        : ranks.map((rank) => {
-            const index = available.findIndex((t) => t.rank === rank);
-            assert.ok(index >= 0);
-            return available.splice(index, 1)[0].id;
-          });
+    let tileIds: string[] = [];
+    if (ranks.length || type === "discard" || type === "reach") {
+      assert.equal(board.status, "ongoing");
+      const available = [...board.hand.concealed, ...(board.hand.drawn ? [board.hand.drawn] : [])];
+      tileIds =
+        ranks.length === 0
+          ? [board.hand.drawn!.id]
+          : ranks.map((rank) => {
+              const index = available.findIndex((t) => t.rank === rank);
+              assert.ok(index >= 0);
+              return available.splice(index, 1)[0].id;
+            });
+    }
     return {
       matchId,
       handId,
       version,
       receiptId: decision.receiptId,
-      operationId: `op${version}`,
+      operationId: `op${version}-${type}`,
       action: type === "addedKan" ? { type, ponId: "0" } : { type },
       tileIds,
     };
@@ -108,6 +122,489 @@ function table() {
     },
   };
 }
+
+function sharedDecision(
+  t: ReturnType<typeof table>,
+  seat: Seat,
+  phase: "declaration" | "interval",
+) {
+  const decision = t.view(seat).decision;
+  assert.ok(decision);
+  assert.equal(decision.phase, phase);
+  assert.equal(decision.seat, seat);
+  assert.ok("submitted" in decision && typeof decision.submitted === "boolean");
+  return decision;
+}
+
+function intervalDecision(t: ReturnType<typeof table>, seat: Seat) {
+  const decision = sharedDecision(t, seat, "interval");
+  assert.ok(
+    "drawOfferedBy" in decision &&
+      (decision.drawOfferedBy === null ||
+        decision.drawOfferedBy === "A" ||
+        decision.drawOfferedBy === "B"),
+  );
+  assert.ok("canOfferDraw" in decision && typeof decision.canOfferDraw === "boolean");
+  assert.ok("canAcceptDraw" in decision && typeof decision.canAcceptDraw === "boolean");
+  return decision;
+}
+
+async function lastDiscard(t: ReturnType<typeof table>, reach: readonly Seat[] = []) {
+  for (let i = 0; i < 10; i++) {
+    const seat = i % 2 === 0 ? "A" : "B";
+    const other = seat === "A" ? "B" : "A";
+    await t.send(seat, i < 2 && reach.includes(seat) ? "reach" : "discard");
+    assert.equal(t.view(other).decision?.phase, i === 9 ? "lastDiscard" : "response");
+    if (i < 9) await t.send(other, "draw");
+  }
+}
+
+async function exhaust(t: ReturnType<typeof table>, reach: readonly Seat[] = []) {
+  await lastDiscard(t, reach);
+  await t.send("A", "pass");
+}
+
+test("T08 対局形式と局番号の既定値を両席へ表示", async () => {
+  const t = table();
+  await t.start(A, D, "2456777889");
+  for (const seat of ["A", "B"] as const) {
+    assert.equal(t.view(seat).mode, "deathmatch");
+    assert.equal(t.view(seat).handNumber, 1);
+  }
+});
+
+test("T08/T17 最終打牌後の同時申告は相手に影響せず、親聴牌で連荘", async () => {
+  const t = table();
+  await t.start(A, D, "2456777889");
+  await lastDiscard(t);
+  const beforeLast = t.current();
+  for (const type of ["draw", "chi"] as const) {
+    const request = t.input("A", type, type === "chi" ? [3, 4] : []);
+    assert.equal(
+      await t.flow.receive(t.current(), 100, { seat: "A", generation: 1 }, request),
+      "rejected",
+    );
+    assert.deepEqual(t.current(), beforeLast);
+  }
+  await t.send("A", "pass");
+  const otherBefore = t.view("B");
+  const first = t.input("A", "tenpai");
+  const second = t.input("B", "noten");
+  assert.equal(otherBefore.board.status, "draw_pending");
+  const otherDecision = sharedDecision(t, "B", "declaration");
+  assert.equal(otherDecision.submitted, false);
+  assert.equal(otherDecision.deadline - otherDecision.openedAt, 10000);
+  assert.equal(sharedDecision(t, "A", "declaration").receiptId, otherDecision.receiptId);
+  await t.send("A", "tenpai");
+  assert.deepEqual(t.view("B"), otherBefore);
+  assert.equal(sharedDecision(t, "A", "declaration").submitted, true);
+  assert.equal(
+    await t.flow.receive(t.current(), 101, { seat: "A", generation: 1 }, first),
+    "duplicate",
+  );
+  assert.equal(
+    await t.flow.receive(t.current(), 101, { seat: "A", generation: 1 }, t.input("A", "noten")),
+    "rejected",
+  );
+  assert.equal(await t.presence(102, "A", "reconnect"), "accepted");
+  assert.equal(sharedDecision(t, "A", "declaration").submitted, true);
+  assert.equal(
+    await t.flow.receive(t.current(), 102, { seat: "A", generation: 1 }, first),
+    "rejected",
+  );
+  assert.deepEqual(t.view("B"), otherBefore);
+  t.setTime(103);
+  assert.equal(
+    await t.flow.receive(t.current(), 103, { seat: "B", generation: 1 }, second),
+    "accepted",
+  );
+
+  const board = t.view("B").board;
+  assert.equal(board.status, "draw_settled");
+  assert.deepEqual(board.outcome, {
+    kind: "draw",
+    declared: { A: true, B: false },
+    offenders: [],
+    delta: { A: 3000, B: -3000 },
+  });
+  assert.deepEqual([board.players.A.points, board.players.B.points], [103000, 97000]);
+  assert.equal("replay" in t.current(), false);
+  assert.equal(JSON.stringify(t.current()).includes('"order"'), false);
+  assert.equal(t.view("A").decision?.phase, "interval");
+  const readyA = t.input("A", "nextHand");
+  t.setTime(104);
+  assert.equal(
+    await t.flow.receive(t.current(), 104, { seat: "A", generation: 2 }, readyA),
+    "accepted",
+  );
+  assert.equal(sharedDecision(t, "A", "interval").submitted, true);
+  assert.equal(sharedDecision(t, "B", "interval").submitted, false);
+  await t.send("B", "nextHand");
+  const next = t.view("A");
+  assert.notEqual(next.handId, "hand");
+  assert.equal(next.mode, "deathmatch");
+  assert.equal(next.handNumber, 1);
+  assert.equal(next.board.status, "ongoing");
+  assert.equal(next.board.dealer, "A");
+  assert.equal(next.board.honba, 1);
+  assert.equal(next.board.wallRemaining, 9);
+  assert.deepEqual(next.reserveMs, { A: 40000, B: 40000 });
+  assert.equal(
+    await t.flow.receive(
+      t.current(),
+      105,
+      { seat: "A", generation: 2 },
+      { ...readyA, operationId: "old-hand" },
+    ),
+    "rejected",
+  );
+});
+
+test("T11/T16/T20 申告・局間・再局の保存直後に停止しても、再配牌も再精算もしない", async () => {
+  const t = table();
+  await t.start(B, D, "1567778899");
+  await lastDiscard(t);
+  const interrupted = createHandFlow(
+    engine,
+    memoryStore(t.writes, {
+      prepareOpen: async () => {
+        throw new Error("open interrupted");
+      },
+    }),
+    () => 100,
+  );
+  async function resume(seat: Seat, type: "pass" | "tenpai" | "nextHand", at: number) {
+    const input = t.input(seat, type);
+    const old = t.current();
+    await assert.rejects(
+      interrupted.receive(old, at, { seat, generation: 1 }, input),
+      /open interrupted/,
+    );
+    const saved = t.current();
+    assert.equal(saved.clock.decision, null);
+    assert.throws(() => t.view(seat));
+    t.setTime(at + 500);
+    assert.equal(await t.flow.recover(saved), "opened");
+    const restored = t.current();
+    assert.deepEqual({ ...restored, clock: saved.clock }, saved);
+    assert.equal(restored.clock.decision?.openedAt, at + 500);
+    assert.equal(await t.flow.recover(restored), "ignored");
+    assert.equal(
+      await t.flow.receive(restored, at + 501, { seat, generation: 1 }, input),
+      type === "nextHand" ? "rejected" : "duplicate",
+    );
+    assert.deepEqual(t.current(), restored);
+  }
+  await resume("A", "pass", 100);
+  await t.send("B", "tenpai");
+  await resume("A", "tenpai", 605);
+  assert.equal(t.view("A").board.players.A.points, 84000);
+  assert.equal("replay" in t.current(), false);
+  await t.send("B", "nextHand");
+  await resume("A", "nextHand", 1110);
+  const next = t.current();
+  assert.equal(next.kind, "playing");
+  assert.deepEqual(next.match.chombos, { A: 1, B: 1 });
+  assert.notEqual(next.handId, "hand");
+  assert.equal(next.startedAt, 100);
+  assert.equal(next.clock.decision?.deadline, 61610);
+});
+
+test("T09/T16 申告・局間の遅延期限は未回答だけを処理し、新局を遡って失効させない", async () => {
+  const t = table();
+  await t.start(A, D, "2456777889");
+  await exhaust(t);
+  const old = t.input("A", "tenpai");
+  const reserve = t.view("A").reserveMs;
+  t.setTime(20000);
+  assert.equal(await t.flow.alarm(t.current(), 20000), "timeout");
+  const interval = t.view("B");
+  assert.equal(interval.board.status, "draw_settled");
+  assert.deepEqual(interval.board.outcome.declared, { A: false, B: false });
+  assert.deepEqual(interval.reserveMs, reserve);
+  assert.equal(interval.decision?.phase, "interval");
+  assert.equal(interval.decision.openedAt, 20000);
+  assert.equal(interval.decision.deadline, 40000);
+  assert.equal(
+    await t.flow.receive(t.current(), 20001, { seat: "A", generation: 1 }, old),
+    "rejected",
+  );
+  t.setTime(60000);
+  assert.equal(await t.flow.alarm(t.current(), 60000), "timeout");
+  const next = t.view("B");
+  assert.notEqual(next.handId, "hand");
+  assert.equal(next.board.status, "ongoing");
+  assert.equal(next.board.dealer, "B");
+  assert.equal(next.handNumber, 2);
+  assert.equal(next.board.honba, 1);
+  assert.equal(next.decision?.openedAt, 60000);
+  assert.equal(next.decision.deadline, 120000);
+  assert.equal(await t.flow.alarm(t.current(), 60000), "ignored");
+});
+
+test("T09/T16 流局申告は期限直前まで有効、期限以降は未回答をノーテンにする", async () => {
+  for (const at of [10099, 10100, 10101]) {
+    const t = table();
+    await t.start(A, D, "2456777889");
+    await exhaust(t);
+    await t.send("A", "tenpai");
+    const request = t.input("B", "tenpai");
+    t.setTime(at);
+    const status = await t.flow.receive(t.current(), at, { seat: "B", generation: 1 }, request);
+    assert.equal(status, at < 10100 ? "accepted" : "timeout");
+    const board = t.view("A").board;
+    assert.equal(board.status, "draw_settled");
+    assert.deepEqual(board.outcome.declared, { A: true, B: at < 10100 });
+    assert.deepEqual(board.outcome.offenders, at < 10100 ? ["B"] : []);
+    assert.equal(await t.flow.alarm(t.current(), at), "ignored");
+  }
+});
+
+test("T08 リーチ者は自動申告、両者リーチなら待たずに精算", async () => {
+  for (const both of [false, true]) {
+    const t = table();
+    await t.start(A, C, "");
+    await exhaust(t, both ? ["A", "B"] : ["A"]);
+    if (!both) {
+      assert.equal(sharedDecision(t, "A", "declaration").submitted, true);
+      assert.equal(sharedDecision(t, "B", "declaration").submitted, false);
+      await t.send("B", "noten");
+    }
+    const board = t.view("A").board;
+    assert.equal(board.status, "draw_settled");
+    assert.deepEqual(board.outcome.declared, { A: true, B: both });
+    assert.deepEqual(board.outcome.offenders, []);
+    assert.deepEqual(board.outcome.delta, both ? { A: -1000, B: -1000 } : { A: 2000, B: -3000 });
+    assert.equal(board.deposits, both ? 2 : 1);
+    assert.equal(t.view("A").decision?.phase, "interval");
+  }
+});
+
+test("T20 旧版の両者リーチ流局は未提示の申告を開かず精算してから局間を復旧", async () => {
+  const t = table();
+  await t.start(A, C, "");
+  await lastDiscard(t, ["A", "B"]);
+  const old = t.current();
+  assert.equal(old.kind, "playing");
+  old.kind = "draw_pending";
+  old.replay.actions = [...old.replay.actions, { seat: 0, kind: "pass" }];
+  old.version++;
+  old.clock.decision = null;
+  const start = t.writes.length;
+  assert.equal(await t.flow.recover(old), "opened");
+  assert.equal(t.writes[start].kind, "settled");
+  assert.equal(t.writes[start].clock.decision, null);
+  assert.equal("replay" in t.writes[start], false);
+  const view = t.view("A");
+  assert.equal(view.decision?.phase, "interval");
+  assert.equal(view.board.status, "draw_settled");
+  assert.equal(view.board.deposits, 2);
+  assert.deepEqual(view.board.outcome.declared, { A: true, B: true });
+});
+
+test("T08 両者虚偽は申告順によらず親から子へ差額16000点", async () => {
+  for (const order of [
+    ["A", "B"],
+    ["B", "A"],
+  ] as const) {
+    const t = table();
+    await t.start(B, D, "1567778899");
+    await exhaust(t);
+    await t.send(order[0], "tenpai");
+    await t.send(order[1], "tenpai");
+    const board = t.view("A").board;
+    assert.equal(board.status, "draw_settled");
+    assert.deepEqual(board.outcome, {
+      kind: "draw",
+      declared: { A: true, B: true },
+      offenders: ["A", "B"],
+      delta: { A: -16000, B: 16000 },
+    });
+    assert.deepEqual([board.players.A.points, board.players.B.points], [84000, 116000]);
+    assert.equal(t.view("A").decision?.phase, "interval");
+  }
+});
+
+test("T15 オーラスのチョンボ再局は聴牌止めより優先、0点は続行し負点は敗北", async () => {
+  for (const childPoints of [100000, 32000, 31000]) {
+    const t = table();
+    await t.start(A, D, "2456777889", {
+      mode: "east",
+      handNumber: 2,
+      points: [200000 - childPoints, childPoints],
+      honba: 2,
+    });
+    await exhaust(t);
+    await t.send("A", "tenpai");
+    await t.send("B", "tenpai");
+    const board = t.view("A").board;
+    assert.equal(board.status, "draw_settled");
+    assert.deepEqual(board.outcome.offenders, ["B"]);
+    assert.deepEqual(board.outcome.delta, { A: 32000, B: -32000 });
+    assert.deepEqual(
+      [board.players.A.points, board.players.B.points],
+      [232000 - childPoints, childPoints - 32000],
+    );
+    if (childPoints === 31000) {
+      const result = t.flow.outcome(t.current());
+      assert.equal(result.kind, "settled");
+      assert.equal(result.loser, "B");
+      assert.deepEqual(result.chombos, { A: 0, B: 1 });
+    } else {
+      assert.equal(t.current().clock.result, null);
+      assert.equal(t.view("A").decision?.phase, "interval");
+      await t.send("A", "nextHand");
+      await t.send("B", "nextHand");
+      const next = t.view("A");
+      assert.notEqual(next.handId, "hand");
+      assert.equal(next.handNumber, 2);
+      assert.equal(next.board.dealer, "A");
+      assert.equal(next.board.honba, 2);
+      assert.equal(next.board.status, "ongoing");
+    }
+  }
+});
+
+test("T08 オーラス通常流局の終了・同点継続と供託折半をモード別に裁定", async () => {
+  for (const [mode, number, points, deposits, declarations, ends] of [
+    ["east", 2, [100000, 100000], 0, ["tenpai", "noten"], true],
+    ["east", 2, [97000, 103000], 0, ["tenpai", "noten"], false],
+    ["half", 4, [100000, 100000], 0, ["tenpai", "noten"], true],
+    ["deathmatch", 2, [100000, 100000], 0, ["tenpai", "noten"], false],
+    ["east", 2, [99000, 99000], 2, ["noten", "noten"], true],
+  ] as const) {
+    const t = table();
+    await t.start(A, D, "2456777889", { mode, handNumber: number, points: [...points], deposits });
+    await exhaust(t);
+    await t.send("A", declarations[0]);
+    await t.send("B", declarations[1]);
+    assert.equal(t.view("A").board.status, "draw_settled");
+    assert.equal(t.current().clock.result?.kind, ends ? "settled" : undefined);
+    if (ends) {
+      const result = t.flow.outcome(t.current());
+      assert.equal(result.kind, "settled");
+      assert.equal(result.loser, deposits ? null : "B");
+      if (deposits) assert.deepEqual(result.points, { A: 100000, B: 100000 });
+    } else {
+      assert.equal(t.view("A").decision?.phase, "interval");
+    }
+  }
+});
+
+test("T08/T09 局間の合意提案は受付を消費せず、期限直前のみ承認できる", async () => {
+  for (const at of [20099, 20100, 20101]) {
+    const t = table();
+    await t.start(B, C, "5");
+    await t.send("A", "tsumo");
+    const initial = intervalDecision(t, "A");
+    assert.equal(initial.canOfferDraw, true);
+    assert.equal(initial.submitted, false);
+    await t.send("A", "offerDraw");
+    const offered = intervalDecision(t, "A");
+    assert.equal(offered.receiptId, initial.receiptId);
+    assert.equal(offered.deadline, initial.deadline);
+    assert.equal(offered.submitted, false);
+    assert.equal(offered.drawOfferedBy, "A");
+    assert.equal(offered.canOfferDraw, false);
+    assert.equal(offered.canAcceptDraw, false);
+    assert.equal(intervalDecision(t, "B").canAcceptDraw, true);
+    const repeat = { ...t.input("A", "offerDraw"), operationId: "second-offer" };
+    assert.equal(
+      await t.flow.receive(t.current(), 100, { seat: "A", generation: 1 }, repeat),
+      "rejected",
+    );
+    const accept = t.input("B", "acceptDraw");
+    t.setTime(at);
+    const status = await t.flow.receive(t.current(), at, { seat: "B", generation: 1 }, accept);
+    if (at === 20099) {
+      assert.equal(status, "accepted");
+      const result = t.flow.outcome(t.current());
+      assert.equal(result.kind, "settled");
+      assert.equal(result.loser, null);
+      assert.deepEqual(result.points, { A: 52000, B: 148000 });
+      assert.deepEqual(result.chombos, { A: 1, B: 0 });
+    } else {
+      assert.equal(status, "timeout");
+      assert.equal(t.current().clock.result, null);
+      assert.notEqual(t.view("A").handId, "hand");
+      assert.equal(t.view("A").board.status, "ongoing");
+    }
+  }
+});
+
+test("T16 オーラスの申告期限で先に対戦が終了したら後着の復帰は成立しない", async () => {
+  const t = table();
+  await t.start(A, D, "2456777889", { mode: "east", handNumber: 2 });
+  await exhaust(t);
+  await t.send("A", "tenpai");
+  assert.equal(await t.presence(101, "B", "disconnect"), "accepted");
+  assert.equal(await t.presence(10101, "B", "reconnect"), "ended");
+  assert.deepEqual(t.current().clock.result, { kind: "settled", at: 10100 });
+  assert.equal(t.current().clock.connections.B.generation, 1);
+});
+
+test("T08 合意提案後も次局へ進め、東風戦では提案できない", async () => {
+  for (const mode of ["deathmatch", "east"] as const) {
+    const t = table();
+    await t.start(B, C, "5", { mode });
+    await t.send("A", "tsumo");
+    const decision = intervalDecision(t, "A");
+    assert.equal(decision.canOfferDraw, mode === "deathmatch");
+    if (mode === "deathmatch") await t.send("A", "offerDraw");
+    else
+      assert.equal(
+        await t.flow.receive(
+          t.current(),
+          100,
+          { seat: "A", generation: 1 },
+          t.input("A", "offerDraw"),
+        ),
+        "rejected",
+      );
+    await t.send("A", "nextHand");
+    await t.send("B", "nextHand");
+    assert.notEqual(t.view("A").handId, "hand");
+    assert.equal(t.view("A").board.status, "ongoing");
+  }
+});
+
+test("T07 過去供託・本場はチョンボ再局へ繰り越し、当局リーチ棒は返却", async () => {
+  const t = table();
+  await t.start(A, C, "5", { points: [1000, 198000], deposits: 1, honba: 2 });
+  await t.send("A", "reach");
+  await t.send("B", "chi", [3, 6]);
+  const board = t.view("A").board;
+  assert.equal(board.status, "chombo");
+  assert.equal(board.outcome.offender, "B");
+  assert.deepEqual(
+    [board.players.A.points, board.players.B.points, board.deposits],
+    [33000, 166000, 1],
+  );
+  assert.equal("replay" in t.current(), false);
+  await t.send("A", "nextHand");
+  await t.send("B", "nextHand");
+  const next = t.view("A");
+  assert.notEqual(next.handId, "hand");
+  assert.equal(next.handNumber, 1);
+  assert.equal(next.board.dealer, "A");
+  assert.equal(next.board.honba, 2);
+  assert.equal(next.board.deposits, 1);
+  assert.deepEqual([next.board.players.A.points, next.board.players.B.points], [33000, 166000]);
+  const surrender = {
+    type: "surrender",
+    matchId: "match",
+    handId: next.handId,
+    version: next.version,
+  };
+  assert.equal(
+    await t.flow.receive(t.current(), 101, { seat: "A", generation: 1 }, surrender),
+    "ended",
+  );
+  const result = t.flow.outcome(t.current());
+  assert.equal(result.kind, "surrender");
+  assert.deepEqual(result.chombos, { A: 0, B: 1 });
+  assert.deepEqual(result.points, { A: 33000, B: 167000 });
+});
 
 test("T01/T02 配牌から同じ5操作を通し、宣言前の相手向け表示と期限は同一、確定後だけ精算", async () => {
   const frames: string[][] = [];
@@ -140,13 +637,36 @@ test("T01/T02 配牌から同じ5操作を通し、宣言前の相手向け表�
     }
     frames.push(before);
     for (const seat of ["A", "B"] as const) {
-      const { board, decision } = t.view(seat);
-      assert.equal(decision, null);
+      const { board } = t.view(seat);
+      assert.equal(sharedDecision(t, seat, "interval").submitted, false);
       assert.ok(board.status === "win_settled" || board.status === "chombo");
       assert.equal(board.outcome.delta.A, first === A ? 96000 : -48000);
       assert.equal(board.hands.A.length, 14);
     }
     assert(!JSON.stringify(t.current()).includes('"order"'));
+    if (first === A) {
+      await t.send("A", "nextHand");
+      await t.send("B", "nextHand");
+      const { matchId, handId, version } = t.view("B");
+      assert.equal(
+        await t.flow.receive(
+          t.current(),
+          101,
+          { seat: "B", generation: 1 },
+          {
+            type: "surrender",
+            matchId,
+            handId,
+            version,
+          },
+        ),
+        "ended",
+      );
+      const result = t.flow.outcome(t.current());
+      assert.equal(result.kind, "surrender");
+      assert.deepEqual(result.wins, { A: 1, B: 0 });
+      assert.deepEqual(result.chombos, { A: 0, B: 0 });
+    }
   }
   assert.ok(frames[0].every((frame, i) => frame === frames[1][i]));
 });
