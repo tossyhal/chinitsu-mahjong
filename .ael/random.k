@@ -21,5 +21,5 @@ impl.Bind(ref.requirement("t12")) {
 
 impl.Bind(ref.requirement("t18")) {
     verified_by = [impl.file("worker/table/random.test.ts", "与えられた重複のない候補からの抽選境界を確認する。")]
-    unverified = [impl.Gap { reason = "合法候補の算出、時間切れ処理、抽選結果の保存と再実行は未試験。" }]
+    unverified = [impl.Gap { reason = "実卓での合法打牌の抽選結果の永続化と再起動後の復元は未試験。" }]
 }

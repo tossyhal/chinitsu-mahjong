@@ -12,7 +12,7 @@ impl.Bind(ref.component("table").operation("expire")) {
         impl.symbol("markSettled", "worker/table/deadlines.ts")
     ]
     verified_by = [impl.file("worker/table/deadlines.test.ts", "T09・T11・T16・T23：判断と切断の論理期限、同時到来、遅延と終局の優先順。")]
-    unverified = [impl.Gap { reason = "時間切れ後のルール裁定、卓の保存・物理アラームとの統合は未試験。" }]
+    unverified = [impl.Gap { reason = "実卓での時間切れ後の永続化・物理アラームとの統合は未試験。" }]
 }
 
 impl.Bind(ref.component("table").operation("presence_changed")) {
