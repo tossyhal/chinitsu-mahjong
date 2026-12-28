@@ -7,6 +7,9 @@
         },
         "engine/tests/round.rs": {
           "content_hash": "f74470abf0b31c914025610b4b4d179e6ace90611fc2431ebd45216630f045c6"
+        },
+        "worker/table/random.test.ts": {
+          "content_hash": "119349811f562a6765ec91344988abe1e28bcea42b1c9be9b1d15c26ebc2433a"
         }
       }
     },
@@ -44,6 +47,20 @@
       "verifier_files": {
         "engine/tests/round/scoring.rs": {
           "content_hash": "9f2ad823bc316b558c5909acc0b31dc92982db3a1f4d88bff903ba8a23ed67db"
+        }
+      }
+    },
+    "requirement.t12": {
+      "verifier_files": {
+        "worker/table/random.test.ts": {
+          "content_hash": "119349811f562a6765ec91344988abe1e28bcea42b1c9be9b1d15c26ebc2433a"
+        }
+      }
+    },
+    "requirement.t18": {
+      "verifier_files": {
+        "worker/table/random.test.ts": {
+          "content_hash": "119349811f562a6765ec91344988abe1e28bcea42b1c9be9b1d15c26ebc2433a"
         }
       }
     },
@@ -128,6 +145,23 @@
         },
         "engine/tests/round/scoring.rs": {
           "content_hash": "9f2ad823bc316b558c5909acc0b31dc92982db3a1f4d88bff903ba8a23ed67db"
+        }
+      }
+    },
+    "component.table": {
+      "signatures": {
+        "worker::table::random::chooseRandom": {
+          "file": "worker/table/random.ts",
+          "signature_hash": "33f173d4f48c08c38adce8c7b9d817de43144201ddf753ccd92f468556339925"
+        },
+        "worker::table::random::createHandRandomness": {
+          "file": "worker/table/random.ts",
+          "signature_hash": "9a38f557b54d8e2f87683611b089e5eff8c0f284a9d89087258dc121d5a1a9e7"
+        }
+      },
+      "verifier_files": {
+        "worker/table/random.test.ts": {
+          "content_hash": "119349811f562a6765ec91344988abe1e28bcea42b1c9be9b1d15c26ebc2433a"
         }
       }
     },
