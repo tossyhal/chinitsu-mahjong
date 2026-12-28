@@ -4,6 +4,7 @@ import type { RoomView } from "./lobby/protocol";
 import type { BoardSnapshot, ConfirmedInput } from "./board/protocol";
 
 const session = { nickname: "友人", nicknameVersion: 0, sessionId: crypto.randomUUID() };
+const connectionId = crypto.randomUUID();
 const preview = {
   roomId: crypto.randomUUID(),
   nickname: "部屋主",
@@ -212,7 +213,7 @@ it("同じ部屋の同じ席に別タブで入り直しても本人名を更新�
   app.reply(session);
   app.reply({ room });
   await app.client.start();
-  sockets[0].message({ type: "lobby", room, generation: 1 });
+  sockets[0].message({ type: "lobby", connectionId, room, generation: 1 });
   app.reply({ room: { ...room, revision: 3, names: { ...room.names, B: rename.nickname } } });
   await app.client.run({ type: "refresh" });
   expect(app.state.session?.nickname).toBe(rename.nickname);
@@ -488,10 +489,11 @@ it.each(["deathmatch", "east", "half"] as const)(
       mode,
     });
     expect(app.state.room?.mode).toBe(mode);
-    sockets[0].message({ type: "lobby", generation: 1, room: host });
+    sockets[0].message({ type: "lobby", connectionId, generation: 1, room: host });
     expect(app.state.room?.mode).toBe(mode);
     sockets[0].message({
       type: "lobby",
+      connectionId,
       generation: 1,
       room: { ...host, mode: mode === "half" ? "east" : "half" },
     });
@@ -548,9 +550,14 @@ it("旧卓のHTTP応答と待機通知に形式がなければデスマッチと
   app.reply({ room: legacy });
   await app.client.start();
   expect(app.state.room?.mode).toBe("deathmatch");
-  sockets[0].message({ type: "lobby", generation: 1, room: legacy });
+  sockets[0].message({ type: "lobby", connectionId, generation: 1, room: legacy });
   expect(app.state.room?.mode).toBe("deathmatch");
-  sockets[0].message({ type: "lobby", generation: 1, room: { ...legacy, mode: "invalid" } });
+  sockets[0].message({
+    type: "lobby",
+    connectionId,
+    generation: 1,
+    room: { ...legacy, mode: "invalid" },
+  });
   expect(app.state.room?.mode).toBe("deathmatch");
 });
 
@@ -597,13 +604,18 @@ async function resume() {
 it("待機中に確定した世代で復帰し、同じ接続で対局へ移り、未達の入力だけを再送する", async () => {
   const app = await resume();
   const first = sockets[0];
-  first.message({ type: "lobby", room, generation: 4 });
+  first.message({ type: "lobby", connectionId, room, generation: 4 });
   first.close();
   vi.runAllTimers();
   const second = sockets[1];
   expect(second.protocols.at(-1)).toBe("g.4");
-  second.message({ type: "lobby", room, generation: 5 });
-  first.message({ type: "lobby", room: { ...room, status: "expired" }, generation: 4 });
+  second.message({ type: "lobby", connectionId: crypto.randomUUID(), room, generation: 5 });
+  first.message({
+    type: "lobby",
+    connectionId,
+    room: { ...room, status: "expired" },
+    generation: 4,
+  });
   first.close(4001);
   second.message({ type: "snapshot", generation: 4, snapshot });
   expect(app.client.confirm(input)).toBe(false);
@@ -632,7 +644,7 @@ it.each(["replaced", "4001", "rejected", "unconfirmed"])(
     const app = await resume();
     const first = sockets[0];
     if (reason === "4001" || reason === "replaced")
-      first.message({ type: "lobby", room, generation: 3 });
+      first.message({ type: "lobby", connectionId, room, generation: 3 });
     if (reason === "replaced" || reason === "rejected") first.message({ type: reason });
     first.close(reason === "4001" ? 4001 : 1006);
     vi.runAllTimers();
@@ -647,14 +659,37 @@ it.each(["replaced", "4001", "rejected", "unconfirmed"])(
   },
 );
 
+it("待機室の再接続後は新しい接続IDを受け取るまで準備できない", async () => {
+  const app = await resume();
+  const old = sockets[0];
+  old.message({ type: "lobby", connectionId, room, generation: 2 });
+  old.close();
+  vi.runAllTimers();
+  const count = app.requests.length;
+  const current = sockets[1];
+  current.message({ type: "lobby", room, generation: 3 });
+  await app.client.run({ type: "ready" });
+  expect(app.requests).toHaveLength(count);
+  expect(current.readyState).toBe(3);
+  app.reply({ room });
+  await app.client.run({ type: "refresh" });
+  const replacement = crypto.randomUUID();
+  sockets[2].message({ type: "lobby", connectionId: replacement, room, generation: 4 });
+  old.message({ type: "lobby", connectionId, room, generation: 2 });
+  app.reply({ room });
+  await app.client.run({ type: "ready" });
+  expect(app.requests.at(-1)?.body).toMatchObject({ type: "ready", connectionId: replacement });
+});
+
 it("準備の応答が遅れても局面を戻さず、双方切断の無効試合後は復帰しない", async () => {
   const app = await resume();
   const ws = sockets[0];
-  ws.message({ type: "lobby", room, generation: 1 });
+  ws.message({ type: "lobby", room, generation: 1, connectionId });
   const send = app.defer();
   const ready = app.client.run({ type: "ready" });
   expect(app.requests.at(-1)?.body).toEqual({
     type: "ready",
+    connectionId,
     roomId: room.roomId,
     revision: 1,
     sessionId: session.sessionId,
@@ -674,7 +709,7 @@ it("準備の応答が遅れても局面を戻さず、双方切断の無効試�
 
 it("対局が始まったら待機中の操作を打ち切り、失敗応答で局面や案内を戻さない", async () => {
   const app = await resume();
-  sockets[0].message({ type: "lobby", room, generation: 1 });
+  sockets[0].message({ type: "lobby", room, generation: 1, connectionId });
   const send = app.defer();
   const pending = app.client.run({ type: "leave" });
   sockets[0].message({ type: "snapshot", generation: 1, snapshot });
@@ -754,11 +789,16 @@ it("作成者の招待は待機中だけ保ち、削除の通知を遅いHTTP応
   app.reply({ room: host, invitation });
   await app.client.run({ type: "create" });
   const ws = sockets[0];
-  ws.message({ type: "lobby", room: host, generation: 1 });
+  ws.message({ type: "lobby", connectionId, room: host, generation: 1 });
   expect(app.state.invitation).toEqual(invitation);
   const send = app.defer();
   const pending = app.client.run({ type: "refresh" });
-  ws.message({ type: "lobby", generation: 1, room: { ...host, status: "deleted", revision: 2 } });
+  ws.message({
+    type: "lobby",
+    connectionId,
+    generation: 1,
+    room: { ...host, status: "deleted", revision: 2 },
+  });
   expect(app.state.invitation).toBeNull();
   expect(app.state.busy).toBe(false);
   app.reply({ room: { ...host, roomId: crypto.randomUUID() }, invitation });
@@ -774,10 +814,15 @@ it("作成者の招待は待機中だけ保ち、削除の通知を遅いHTTP応
 it("同じ版の古い準備情報を捨て、退出のHTTP応答より先に届いた失効を処理する", async () => {
   const app = await resume();
   const ws = sockets[0];
-  ws.message({ type: "lobby", generation: 1, room });
+  ws.message({ type: "lobby", generation: 1, connectionId, room });
   const send = app.defer();
   const pending = app.client.run({ type: "refresh" });
-  ws.message({ type: "lobby", generation: 1, room: { ...room, ready: { A: true, B: false } } });
+  ws.message({
+    type: "lobby",
+    generation: 1,
+    connectionId,
+    room: { ...room, ready: { A: true, B: false } },
+  });
   send(Response.json({ room }));
   await pending;
   expect(app.state.room?.ready.A).toBe(true);
@@ -787,6 +832,7 @@ it("同じ版の古い準備情報を捨て、退出のHTTP応答より先に届
   await leaving;
   expect(app.requests.at(-1)?.body).toEqual({
     type: "leave",
+    connectionId,
     revision: 1,
     roomId: room.roomId,
     sessionId: session.sessionId,
@@ -814,7 +860,7 @@ it("復帰時の拒否は古い世代を再利用せず明示更新でのみ再�
 
 it("通信失敗・回数制限では秘密を含む応答を画面に出さず、認証失効時には接続を破棄する", async () => {
   const app = await resume();
-  sockets[0].message({ type: "lobby", generation: 4, room });
+  sockets[0].message({ type: "lobby", connectionId, generation: 4, room });
   for (const status of [0, 429, 401]) {
     if (status) app.reply({ error: token }, status);
     await app.client.run({ type: "refresh" });
@@ -1219,7 +1265,7 @@ it("反映済みの再読込で結果を表示し、不正な結果は採用し�
 
 it("破棄後は遅れた応答・通知・復帰タイマーで再開しない", async () => {
   const app = await resume();
-  sockets[0].message({ type: "lobby", generation: 4, room });
+  sockets[0].message({ type: "lobby", connectionId, generation: 4, room });
   sockets[0].close();
   const send = app.defer();
   const pending = app.client.run({ type: "refresh" });

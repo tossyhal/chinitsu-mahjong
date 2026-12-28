@@ -16,6 +16,6 @@ impl.Bind(ref.requirement("t13")) {
 }
 
 impl.Bind(ref.requirement("t17")) {
-    verified_by = [impl.file("src/client.test.tsx", "待機・盤面で確認した世代を自動復帰に使い、失効・拒否後は明示更新を待つ。遅着と同一操作の再送も確認する。")]
+    verified_by = [impl.file("src/client.test.tsx", "待機・盤面で確認した世代を自動復帰に使い、失効・拒否後は明示更新を待つ。現接続に限る準備と退出、遅着と同一操作の再送も確認する。")]
     unverified = [impl.Gap { reason = "実端末間の引き継ぎと卓の世代更新・受付の競合は模擬通信では未検証。" }]
 }

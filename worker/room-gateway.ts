@@ -25,7 +25,7 @@ function inviteOf(value: unknown): Invite | null {
 export async function roomCommand(request: Request, db: D1Database, ctx: ExecutionContext) {
   const input = await command(request);
   if (input instanceof Response) return input;
-  const { type, sessionId, roomId, revision } = input;
+  const { type, sessionId, roomId, revision, connectionId } = input;
   const size = Object.keys(input).length;
   const invite = inviteOf(input.invite);
   const mode = input.mode === undefined ? "deathmatch" : input.mode;
@@ -39,7 +39,9 @@ export async function roomCommand(request: Request, db: D1Database, ctx: Executi
       ((type === "leave" || type === "ready") &&
         typeof roomId === "string" &&
         Number.isSafeInteger(revision) &&
-        size === 4))
+        typeof connectionId === "string" &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(connectionId) &&
+        size === 5))
   ))
     return reply(400);
   const guest = await authenticateGuest(db, request.headers.get("Cookie"), Date.now());
@@ -79,7 +81,7 @@ export async function roomCommand(request: Request, db: D1Database, ctx: Executi
         released: target === null ? undefined : true,
       });
     }
-    if (type !== "refresh" && seat.roomId !== roomId) return reply(409);
+    if (type !== "refresh" && (seat.roomId !== roomId || !seat.confirmed)) return reply(409);
     if (!seat.confirmed) {
       // 認証と予約の取得の間に、別タブで改名してから着席した可能性がある。
       const current = await authenticateGuest(db, request.headers.get("Cookie"), Date.now());
@@ -92,7 +94,11 @@ export async function roomCommand(request: Request, db: D1Database, ctx: Executi
   const response = await table.fetch(
     new Request("https://table.invalid/lobby", {
       method: "POST",
-      body: JSON.stringify({ type, seat, nickname, revision }),
+      body: JSON.stringify(
+        type === "ready" || type === "leave"
+          ? { type, seat, revision, connectionId, sessionId, sessionGeneration: guest.generation }
+          : { type, seat, nickname },
+      ),
     }),
   );
   if (!response.ok) return reply(response.status);

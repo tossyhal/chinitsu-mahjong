@@ -16,12 +16,16 @@ const engine = createRoundEngine(wasm);
 const seats = ["A", "B"] as const;
 type Room = { lobby: Lobby; generations: Record<Seat, number> };
 type Notice = { type: "pending" | "ended"; result: EndResult };
-type Command = {
-  type: "create" | "join" | "refresh" | "leave" | "ready";
+type WaitingAction = ({ type: "leave" } | { type: "ready" }) & {
   seat: Reservation;
-  nickname: string;
   revision: number;
+  connectionId: string;
+  sessionId: string;
+  sessionGeneration: number;
 };
+type Command =
+  | WaitingAction
+  | { type: "create" | "join" | "refresh"; seat: Reservation; nickname: string };
 
 type Access = Omit<Attachment, "generation" | "count" | "windowAt"> & { previous: number | null };
 
@@ -36,7 +40,7 @@ function send(ws: WebSocket, message: unknown) {
     ws.close(1011, "resync");
   }
 }
-function attachment(ws: WebSocket): Attachment & { lobbyRevision?: number } {
+function attachment(ws: WebSocket): Attachment & { lobbyRevision?: number; connectionId?: string } {
   return ws.deserializeAttachment();
 }
 function replace(ws: WebSocket) {
@@ -66,8 +70,14 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     const current = hand?.clock.connections[seat].generation ?? room.generations[seat];
     if (!isCurrent(link, room.lobby.members[seat], current, Date.now())) return replace(ws);
     if (!hand) {
-      send(ws, { type: "lobby", generation, room: lobbyView(room.lobby, playerId, reservationId) });
-      ws.serializeAttachment({ ...link, lobbyRevision: room.lobby.revision });
+      const connectionId = link.connectionId ?? crypto.randomUUID();
+      ws.serializeAttachment({ ...link, connectionId, lobbyRevision: room.lobby.revision });
+      send(ws, {
+        type: "lobby",
+        generation,
+        connectionId,
+        room: lobbyView(room.lobby, playerId, reservationId),
+      });
       return;
     }
     if (notice) {
@@ -254,16 +264,42 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     }
   }
 
+  private canAct(room: Room, action: WaitingAction, at: number) {
+    const { seat, playerId, reservationId } = action.seat;
+    // HTTPだけでは同じCookieを共有する新旧タブを区別できない。
+    return this.ctx.getWebSockets(seat).some((ws) => {
+      const link = attachment(ws);
+      return (
+        ws.readyState === WebSocket.OPEN &&
+        link.connectionId !== undefined &&
+        link.connectionId === action.connectionId &&
+        link.sessionId === action.sessionId &&
+        link.sessionGeneration === action.sessionGeneration &&
+        link.playerId === playerId &&
+        link.reservationId === reservationId &&
+        isCurrent(link, room.lobby.members[seat], room.generations[seat], at)
+      );
+    });
+  }
+
   private async lobby(command: Command, at: number) {
-    const { seat, type, nickname, revision } = command;
+    const { seat, type } = command;
     const { playerId, reservationId, roomId } = seat;
-    const member = { playerId, reservationId, nickname };
     let room = this.room();
     if (room && (await this.expire(room, at))) {
       await releaseSeat(this.env.DB, seat);
       return Response.json(null);
     }
-    if (!room || !seat.confirmed) {
+    if (type === "ready" || type === "leave") {
+      if (
+        !seat.confirmed ||
+        !room ||
+        room.lobby.status !== "waiting" ||
+        !this.canAct(room, command, at)
+      )
+        return blocked();
+    } else if (!room || !seat.confirmed) {
+      const member = { playerId, reservationId, nickname: command.nickname };
       // D1の予約から卓への到着までに、退室と新しい予約が先行していないか照合する。
       const active = await currentSeat(this.env.DB, playerId);
       if (active?.reservationId !== reservationId) return blocked();
@@ -287,8 +323,12 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     }
     if (!seat.confirmed && !(await confirmSeat(this.env.DB, seat))) return blocked();
     if (type === "ready" || type === "leave") {
-      if (room.lobby.status !== "waiting") return blocked();
-      const step = stepLobby(room.lobby, at, { type, playerId, reservationId, revision });
+      const step = stepLobby(room.lobby, at, {
+        type,
+        playerId,
+        reservationId,
+        revision: command.revision,
+      });
       if (step.kind === "rejected") return blocked();
       room.lobby = step.lobby;
       if (step.kind !== "ignored") await this.saveRoom(room);
