@@ -423,6 +423,25 @@ test("T16 考慮時間を消費済みなら短い期限をそのまま復元す�
   assert.equal(resumed.current().clock.decision!.deadline, state.at + 25_000);
 });
 
+test("T20 対戦終了印のない旧形式の飛び精算を後続の降参で上書きしない", async (t) => {
+  const { db, flow, clock, current, restart } = table(t);
+  await flow.start(clock, opening);
+  const hand = current();
+  const legacy = {
+    handId: hand.handId,
+    settlementId: hand.handId,
+    kind: "settled",
+    dealer: "A",
+    honba: 0,
+    accepted: [],
+    version: 1,
+    clock: { ...hand.clock, decision: null },
+    result: { status: "win_settled", points: [244000, -44000], deposits: 0 },
+  };
+  db.prepare("UPDATE current_hand SET snapshot = ?").run(JSON.stringify(legacy));
+  assert.throws(restart().current, /Invalid hand snapshot/);
+});
+
 test("保存形式・ルール版の不一致、壊れた局面を新規卓と誤認せず履歴をエラーに含めない", async (t) => {
   const { db, flow, clock, store } = table(t);
   await flow.start(clock, opening);

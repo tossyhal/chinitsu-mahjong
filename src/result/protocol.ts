@@ -1,4 +1,4 @@
-import type { Seat } from "../board/protocol";
+import type { BoardSnapshot, Seat } from "../board/protocol";
 
 type Totals = Readonly<Record<Seat, number>>;
 
@@ -16,6 +16,7 @@ export type FinishedMatch = {
   seat: Seat;
   result: MatchResult;
   status: "pending" | "recorded";
+  settlement?: BoardSnapshot;
 };
 
 function object(value: unknown): value is Record<string, unknown> {

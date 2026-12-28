@@ -526,6 +526,84 @@ it.each(["A", "B"] as const)(
   },
 );
 
+it("降参保存が保留になったら明示更新で再接続し、未保存なら再確認できる", async () => {
+  const app = await resume();
+  sockets[0].message({ type: "snapshot", generation: 1, snapshot });
+  expect(app.client.surrender(snapshot)).toBe(true);
+  sockets[0].message({ type: "held" });
+  app.reply({ room: { ...room, status: "starting" } });
+  await app.client.run({ type: "refresh" });
+  expect(sockets).toHaveLength(2);
+  sockets[1].message({ type: "snapshot", generation: 2, snapshot });
+  expect(sockets[1].send).not.toHaveBeenCalled();
+  expect(app.client.surrender(snapshot)).toBe(true);
+});
+
+it("待機室の消失時にはその部屋だけを照合する", async () => {
+  const app = await resume();
+  app.reply({ room: null, finished: null, released: true });
+  await app.client.run({ type: "refresh" });
+  expect(app.requests.at(-1)?.body).toEqual({
+    type: "refresh",
+    sessionId: session.sessionId,
+    roomId: room.roomId,
+  });
+  expect(app.state.finished).toBeNull();
+});
+
+it("反映後に結果の閲覧期限が切れても、席の解放を確認できればロビーへ戻る", async () => {
+  const app = await resume();
+  sockets[0].message({ type: "pending", result });
+  app.reply({ room: null, finished: null, released: true });
+  await app.client.run({ type: "refresh" });
+  expect(app.state.finished).toBeNull();
+  expect(app.state.room).toBeNull();
+  expect(app.state.ended).toContain("閲覧期限");
+});
+
+it("双方不在の後は席が解放されていてもHTTPで無効理由を表示する", async () => {
+  const app = setup();
+  app.reply(session);
+  app.reply({
+    room: null,
+    finished: null,
+    invalid: { kind: "invalid", reason: "bothMissing", at: 11000 },
+  });
+  await app.client.start();
+  expect(app.state.ended).toContain("双方の切断");
+  expect(sockets).toHaveLength(0);
+});
+
+it("飛びの終了通知で直前に開示された局精算を消さず、ロビーには持ち越さない", async () => {
+  const app = await resume();
+  const board = {
+    status: "chombo",
+    seat: "B",
+    dealer: "A",
+    honba: 0,
+    deposits: 0,
+    wallRemaining: 9,
+    players: { A: { ...player, points: -1000 }, B: { ...player, points: 201000 } },
+    hands: { A: [1], B: [2] },
+    outcome: {
+      kind: "chombo",
+      offender: "A",
+      reason: "invalid_tsumo",
+      payment: 48000,
+      delta: { A: -48000, B: 48000 },
+    },
+  };
+  const settled = { ...snapshot, board, decision: null };
+  sockets[0].message({ type: "snapshot", snapshot: settled, generation: 1 });
+  const ended = { ...result, kind: "settled", loser: "A", points: { A: -1000, B: 201000 } };
+  sockets[0].message({ type: "pending", result: ended });
+  sockets[0].message({ type: "ended", result: ended });
+  expect(app.state.finished?.settlement).toEqual(settled);
+  app.client.dismissResult();
+  expect(app.state.finished).toBeNull();
+  expect(app.state.board.snapshot).toBeNull();
+});
+
 it("再開時に戦績通知がなくてもロビーを表示する", async () => {
   const app = setup();
   app.reply(session);

@@ -206,6 +206,9 @@ export function createClient(onState: (state: State) => void) {
             result: message.result,
             status: message.type === "pending" ? "pending" : "recorded",
           };
+          const snapshot = state.board.snapshot ?? state.finished?.settlement;
+          if (snapshot?.board.status === "win_settled" || snapshot?.board.status === "chombo")
+            finished.settlement = snapshot;
           cancelRequest();
           if (message.type === "pending") {
             channel.clearPending();
@@ -290,7 +293,7 @@ export function createClient(onState: (state: State) => void) {
     if (type === "guest" && session) return;
     if (!session && type !== "guest" && type !== "refresh") return;
     if (room && (type === "create" || type === "preview" || type === "join")) return;
-    let target: object = {};
+    let target: object = type === "refresh" && room ? { roomId: room.roomId } : {};
     if (type === "ready" || type === "leave") {
       if (room?.status !== "waiting" || state.board.connection !== "connected") return;
       if (type === "ready" && room.ready[room.seat]) return;
@@ -346,6 +349,7 @@ export function createClient(onState: (state: State) => void) {
           if (
             !object(data.finished) ||
             (data.finished.seat !== "A" && data.finished.seat !== "B") ||
+            (room && data.finished.seat !== room.seat) ||
             !isMatchResult(data.finished.result)
           )
             throw new Error();
@@ -360,13 +364,22 @@ export function createClient(onState: (state: State) => void) {
               seat: data.finished.seat,
               result: data.finished.result,
               status: "recorded",
+              settlement:
+                state.finished?.status === "pending" ? state.finished.settlement : undefined,
             },
             error: "",
           });
           return;
         }
-        if (state.finished?.status === "pending") throw new Error();
-        reset({ error: type === "leave" || type === "refresh" ? "" : "部屋は終了しました。" });
+        if (state.finished?.status === "pending") {
+          if (data.released !== true || data.invalid) throw new Error();
+          reset({ ended: "結果の閲覧期限が過ぎました。新しい対戦を始められます。", error: "" });
+          return;
+        }
+        reset({
+          ended: type === "refresh" ? invalidEnding(data.invalid) : null,
+          error: type === "leave" || type === "refresh" ? "" : "部屋は終了しました。",
+        });
         return;
       }
       if (!isRoom(next) || (type === "join" && next.roomId !== preview?.roomId)) throw new Error();
@@ -401,6 +414,7 @@ export function createClient(onState: (state: State) => void) {
       if (
         !sameSeat ||
         channel.state.connection === "disposed" ||
+        channel.state.connection === "held" ||
         state.finished?.status === "pending"
       )
         reset({ room: next, invitation, finished: sameSeat ? state.finished : null });

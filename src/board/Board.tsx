@@ -119,7 +119,7 @@ function PublicPlayer(props: { snapshot: BoardSnapshot; seat: Seat; label: strin
   );
 }
 
-function Settlement(props: { snapshot: BoardSnapshot }) {
+export function Settlement(props: { snapshot: BoardSnapshot }) {
   const board = () => props.snapshot.board;
   const seatName = (seat: Seat) => (seat === board().seat ? "自分" : "相手");
   const settled = () => {

@@ -266,6 +266,9 @@ test("T11/T20 降参保存後のD1障害で次戦を止め、再接続で戦績�
     [visitor, "B"],
   ]) {
     assert.deepEqual(await client.call("refresh"), { room: null, finished: { seat, result } });
+    const unrelated = await client.call("refresh", { roomId: crypto.randomUUID() });
+    assert.equal(unrelated.finished, null);
+    assert.equal(unrelated.released, true);
     assert.deepEqual((await client.connect(roomId).next("ended")).result, result);
     assert.equal((await client.call("create")).room.seat, "A");
   }
@@ -299,7 +302,9 @@ test("T23 両者の接続を閉じて10秒経過後に卓の無効を確認す�
   assert.equal(result.kind, "invalid");
   assert.equal(result.reason, "bothMissing");
   for (const client of [host, visitor]) {
-    assert.ok((await client.call("refresh")).room === null, "invalid seat not released");
+    const refreshed = await client.call("refresh");
+    assert.equal(refreshed.room, null, "invalid seat not released");
+    assert.deepEqual(refreshed.invalid, result);
     assert.equal((await client.call("create")).room.seat, "A");
   }
 });

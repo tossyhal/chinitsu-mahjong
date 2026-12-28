@@ -1,6 +1,6 @@
 interface Database {
   prepare(sql: string): {
-    bind(...values: (string | number)[]): {
+    bind(...values: (string | number | null)[]): {
       run(): Promise<unknown>;
       first<T>(): Promise<T | null>;
     };
@@ -22,11 +22,16 @@ export async function releaseInvalid(
     .run();
 }
 
-export async function invalidNotice(db: Database, playerId: string, roomId: string, now: number) {
+export async function invalidNotice(
+  db: Database,
+  playerId: string,
+  roomId: string | null,
+  now: number,
+) {
   const notice = await db
     .prepare(`SELECT ended_at AS at FROM invalid_notices
-      WHERE player_id = ? AND room_id = ? AND ended_at > ?`)
-    .bind(playerId, roomId, now - 30 * 60_000)
+      WHERE player_id = ? AND (? IS NULL OR room_id = ?) AND ended_at > ? AND ended_at <= ?`)
+    .bind(playerId, roomId, roomId, now - 30 * 60_000, now)
     .first<{ at: number }>();
   return notice && ({ kind: "invalid", reason: "bothMissing", at: notice.at } as const);
 }

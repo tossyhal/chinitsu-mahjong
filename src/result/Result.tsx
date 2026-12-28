@@ -1,5 +1,6 @@
 import { For, Show } from "solid-js";
 import type { Seat } from "../board/protocol";
+import { Settlement } from "../board/Board";
 import type { FinishedMatch } from "./protocol";
 import "./result.css";
 
@@ -75,6 +76,9 @@ export function Result(props: {
           </For>
         </tbody>
       </table>
+      <Show when={props.finished.settlement}>
+        {(snapshot) => <Settlement snapshot={snapshot()} />}
+      </Show>
       <Show
         when={props.finished.status === "pending"}
         fallback={

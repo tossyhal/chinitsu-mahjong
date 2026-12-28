@@ -31,6 +31,7 @@ export async function roomCommand(request: Request, db: D1Database, ctx: Executi
   if (!(
     typeof sessionId === "string" &&
     (((type === "create" || type === "refresh") && size === 2) ||
+      (type === "refresh" && typeof roomId === "string" && size === 3) ||
       (type === "preview" && invite && size === 3) ||
       (type === "join" && invite && typeof roomId === "string" && size === 4) ||
       ((type === "leave" || type === "ready") &&
@@ -64,8 +65,15 @@ export async function roomCommand(request: Request, db: D1Database, ctx: Executi
     seat = await currentSeat(db, playerId);
     if (!seat) {
       if (type !== "refresh") return reply(409);
-      const finished = await finishedNotice(db, playerId, null, now);
-      return reply(200, { room: null, finished });
+      const target = typeof roomId === "string" ? roomId : null;
+      const finished = await finishedNotice(db, playerId, target, now);
+      const invalid = finished ? null : await invalidNotice(db, playerId, target, now);
+      return reply(200, {
+        room: null,
+        finished,
+        invalid: invalid ?? undefined,
+        released: target === null ? undefined : true,
+      });
     }
     if (type !== "refresh" && seat.roomId !== roomId) return reply(409);
   }

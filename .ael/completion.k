@@ -39,6 +39,7 @@ impl.Bind(ref.component("client")) {
 }
 
 impl.Bind(ref.requirement("t07")) {
+    unverified = [impl.Gap { reason = "再局への過去供託・本場の引き継ぎは未検証。" }]
     verified_by = [
         impl.file("engine-wasm/tests/wasm.test.mjs", "当局のリーチ棒を返却後に0点なら続行、負点なら飛びと判定する。")
         impl.file("worker/table/hand.wasm.test.mts", "チョンボ後の0点と飛びを区別し、飛びの後の降参は無効にする。")

@@ -100,7 +100,9 @@ function consistent(hand: Hand) {
     case "settled":
       return (
         hand.settlementId === handId &&
-        (hand.result.status === "win_settled" || hand.result.status === "chombo")
+        (hand.result.status === "win_settled" || hand.result.status === "chombo") &&
+        // 旧形式では飛びと終了時刻が未記録。復旧判定前に別の敗北を付けない。
+        hand.result.points.some((points) => points < 0) === (clock.result?.kind === "settled")
       );
     case "cancelled":
       return !!clock.result && Array.isArray(hand.points);
