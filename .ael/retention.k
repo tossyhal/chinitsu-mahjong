@@ -19,7 +19,7 @@ impl.Bind(ref.flow("recovery")) {
 }
 
 impl.Bind(ref.constraint("free_plan")) {
-    verified_by = [impl.file("worker/accounts/deletion.test.ts", "同じ500人が毎日遊ぶ場合と毎日全員が新規の場合で、30日分の照合記録とID・戦績のSQLite使用量を測る。")]
+    verified_by = [impl.file("worker/accounts/deletion.test.ts", "同じ500人が毎日遊ぶ場合と毎日全員が新規の場合で、30日分の照合記録とID・戦績のSQLite使用量を測る。無料枠の上限への適合は判定しない。")]
     unverified = [impl.Gap { reason = "実利用時のID増加率とD1使用量、最終利用からの未登録ゲストの削除期限、再送を打ち切れる条件は未確定。" }]
 }
 impl.Bind(ref.requirement("t13")) {
