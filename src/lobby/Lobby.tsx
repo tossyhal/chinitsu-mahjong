@@ -1,4 +1,5 @@
 import { createComputed, createSignal, For, Match, Show, Switch } from "solid-js";
+import { InputSettings } from "./InputSettings";
 import {
   initialInteraction,
   previewKey,
@@ -907,6 +908,7 @@ export function Lobby(props: LobbyProps) {
                   </button>
                 </Show>
               </div>
+              <InputSettings />
             </div>
           </section>
         </Match>

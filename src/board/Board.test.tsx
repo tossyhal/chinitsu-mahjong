@@ -59,6 +59,86 @@ it("同じ牌の2回目で打牌し、同じ受付では連打しても一度だ
   expect(step(second.state, board, { type: "tile", key, id: "drawn" }).effect).toBeUndefined();
 });
 
+it("1回打牌は打牌可能な実牌だけを即確定し、宣言の使用牌は選び直せる", () => {
+  const board = snapshot();
+  const key = decisionKey(board);
+  const settings = { discard: 1, draw: 2, declaration: "immediate" } as const;
+  const input = (state: Interaction, event: Event) =>
+    transition(state, event, board, true, settings);
+  const tile = { type: "tile", key, id: "tile-1" } as const;
+  expect(input(initialInteraction, { ...tile, id: "missing" }).effect).toBeUndefined();
+  const discard = input(initialInteraction, tile);
+  expect(discard.effect).toEqual({ action: { type: "discard" }, tileIds: [tile.id] });
+  expect(input(discard.state, tile).effect).toBeUndefined();
+  const reach = input(initialInteraction, { type: "action", key, action: "reach" });
+  expect(reach.effect).toBeUndefined();
+  expect(input(reach.state, { type: "confirm", key }).effect).toBeUndefined();
+  const first = input(reach.state, tile);
+  const changed = input(first.state, { ...tile, id: "drawn" });
+  expect(first.effect).toBeUndefined();
+  expect(changed.effect).toBeUndefined();
+  expect(input(changed.state, { type: "confirm", key }).effect).toEqual({
+    action: { type: "reach" },
+    tileIds: ["drawn"],
+  });
+});
+
+it("2回摸牌は取消・別の操作・切断・局面更新で1回目を破棄し、最終打の見送りには適用しない", () => {
+  const board = snapshot("response");
+  const key = decisionKey(board);
+  const settings = { discard: 2, draw: 2, declaration: "dialog" } as const;
+  const draw = (state: Interaction, view = board) =>
+    transition(
+      state,
+      { type: "action", key: decisionKey(view), action: "draw" },
+      view,
+      true,
+      settings,
+    );
+  const first = draw(initialInteraction);
+  expect(first.effect).toBeUndefined();
+  expect(first.state.draft?.action).toBe("draw");
+  const second = draw(first.state);
+  expect(second.effect).toEqual({ action: { type: "draw" }, tileIds: [] });
+  expect(draw(second.state).effect).toBeUndefined();
+  expect(step(first.state, board, { type: "confirm", key }).effect).toBeUndefined();
+  for (const state of [
+    step(first.state, board, { type: "cancel", key }).state,
+    step(first.state, board, { type: "action", action: "ron", key }).state,
+    step(first.state, board, { type: "sync" }, false).state,
+  ])
+    expect(draw(state).effect).toBeUndefined();
+  expect(draw(first.state, { ...board, version: 3 }).effect).toBeUndefined();
+  const last = snapshot("lastDiscard");
+  expect(
+    transition(
+      first.state,
+      { type: "action", action: "pass", key: decisionKey(last) },
+      last,
+      true,
+      settings,
+    ).effect?.action.type,
+  ).toBe("pass");
+});
+
+it("ツモ・ロンは確認方式だけがダイアログを開き、他は指定操作の完了時に一度だけ送る", () => {
+  for (const action of ["tsumo", "ron"] as const) {
+    const board = snapshot(action === "tsumo" ? "discard" : "response");
+    const event = { type: "action", key: decisionKey(board), action } as const;
+    for (const declaration of ["dialog", "double", "hold", "immediate"] as const) {
+      const settings = { declaration, draw: 1, discard: 2 } as const;
+      const result = transition(initialInteraction, event, board, true, settings);
+      if (declaration === "dialog") {
+        expect(result.effect).toBeUndefined();
+        expect(result.state.draft?.action).toBe(action);
+      } else {
+        expect(result.effect).toEqual({ action: { type: action }, tileIds: [] });
+        expect(transition(result.state, event, board, true, settings).effect).toBeUndefined();
+      }
+    }
+  }
+});
+
 it("宣言は選択・取消の間に送信せず、確定して初めて送る", () => {
   for (const action of ["tsumo", "reach"] as const) {
     const board = snapshot();

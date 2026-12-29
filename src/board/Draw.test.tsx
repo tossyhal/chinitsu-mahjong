@@ -137,6 +137,28 @@ it("流局申告は手牌の正誤で区別せず、本人の未提出に限っ�
   expect(controls(render(otherHand))).toEqual(controls(html));
 });
 
+it("流局申告は設定を適用し、局間の判断は即時設定でも確認を残す", () => {
+  const view = declaration();
+  for (const declaration of ["immediate", "hold", "double"] as const) {
+    const settings = { declaration, draw: 1, discard: 2 } as const;
+    for (const action of ["tenpai", "noten"] as const) {
+      const event = { type: "action", action, key: decisionKey(view) } as const;
+      expect(transition(initialInteraction, event, view, true, settings).effect).toEqual({
+        action: { type: action },
+        tileIds: [],
+      });
+      expect(transition(initialInteraction, event, view, false, settings).effect).toBeUndefined();
+    }
+    const between = interval();
+    for (const action of ["nextHand", "offerDraw"] as const) {
+      const event = { type: "action", action, key: decisionKey(between) } as const;
+      const result = transition(initialInteraction, event, between, true, settings);
+      expect(result.effect).toBeUndefined();
+      expect(result.state.draft?.action).toBe(action);
+    }
+  }
+});
+
 it("両席の本人専用受付は同じ版・受付で独立して申告できる", () => {
   const views = [declaration(), declaration()];
   views[1].board.seat = "B";
