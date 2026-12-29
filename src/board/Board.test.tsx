@@ -340,7 +340,7 @@ it("槓の受付は本人の牌に依存せず、リーチ後の正当・不正�
   }
 });
 
-it("搶槓ではロンまたは見送りを受け付け、宣言牌と成立した各槓を表示する", () => {
+it("加槓への応答ではロンまたは見送りを受け付け、宣言牌と成立した各槓を表示する", () => {
   const board = snapshot("response");
   if (board.board.status !== "ongoing" || !board.decision) throw new Error("fixture");
   board.board.phase = { kind: "robKan", declarer: "B", rank: 5, ponId: "0" };
@@ -561,23 +561,24 @@ it("槓に関係する役名と誤槓を精算画面に表示する", () => {
       outcome: {
         kind: "win",
         winner: "A",
-        method: "ron",
+        method: "tsumo",
         rank: 5,
         scoring: {
           kind: "normal",
-          yaku: ["rinshan", "chankan", "sankantsu"],
-          han: 4,
-          payment: 18_000,
+          yaku: ["rinshan", "sankantsu", "chinitsu"],
+          han: 8,
+          payment: 24_000,
           depositPoints: 0,
           shape: { kind: "standard", pair: 1, melds: [[2, 2, 2]], winning: "pair" },
         },
-        delta: { A: 18_000, B: -18_000 },
+        delta: { A: 24_000, B: -24_000 },
       },
     },
   };
   const render = (board: BoardSnapshot) =>
     renderToString(() => <Board snapshot={board} connected={true} onConfirm={() => {}} />);
-  for (const name of ["嶺上開花", "搶槓", "三槓子"]) expect(render(win)).toContain(name);
+  for (const name of ["嶺上開花", "三槓子", "清一色"]) expect(render(win)).toContain(name);
+  expect(render(win)).not.toContain("搶槓");
   if (win.board.status !== "win_settled") throw new Error("fixture");
   win.board.outcome.scoring = {
     kind: "yakuman",

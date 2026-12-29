@@ -1,6 +1,6 @@
 use std::cmp::Reverse;
 
-use super::{DrawSource, MeldKind, Phase, Player, RiichiKind, Round, Seat, WinMethod};
+use super::{DrawSource, MeldKind, Player, RiichiKind, Round, Seat, WinMethod};
 use crate::hand::{Decomposition, any_decomposition};
 
 /// Declaration order within each list is the tie-break order in §5.1.
@@ -13,7 +13,6 @@ pub enum Yaku {
     Iipeikou,
     Tanyao,
     Rinshan,
-    Chankan,
     Haitei,
     Houtei,
     DoubleRiichi,
@@ -37,7 +36,6 @@ impl Yaku {
             | Self::Iipeikou
             | Self::Tanyao
             | Self::Rinshan
-            | Self::Chankan
             | Self::Haitei
             | Self::Houtei => 1,
             Self::DoubleRiichi
@@ -271,8 +269,6 @@ impl Round {
         }
         if tsumo && matches!(player.drawn, Some((_, DrawSource::Rinshan))) {
             yaku.push(Yaku::Rinshan);
-        } else if matches!(self.phase, Phase::RobKan { .. }) {
-            yaku.push(Yaku::Chankan);
         } else if self.wall.is_empty() {
             yaku.push(if tsumo { Yaku::Haitei } else { Yaku::Houtei });
         }
