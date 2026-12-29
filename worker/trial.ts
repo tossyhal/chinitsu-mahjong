@@ -1,7 +1,8 @@
 import { limitApi, verifyGuest, type AbuseEnv } from "./abuse.ts";
-import { rollTrialBudget } from "./accounts/trial-budget.ts";
+import { recordUsage, rollTrialBudget } from "./accounts/trial-budget.ts";
 import gateway from "./index.ts";
 import { allowsTrial } from "./trial-access.ts";
+import { readUsage } from "./usage.ts";
 
 export { GameTable } from "./table/room.ts";
 
@@ -11,7 +12,17 @@ type Env = {
   TRIAL_HOST: string;
   TEAM_DOMAIN: string;
   POLICY_AUD: string;
-} & ({ CHINITSU_TRIAL: "closed" | "players" } | ({ CHINITSU_TRIAL: "guarded" } & AbuseEnv));
+} & (
+  | { CHINITSU_TRIAL: "closed" | "players" }
+  | ({ CHINITSU_TRIAL: "guarded"; USAGE_SQL: AnalyticsSQLBinding } & AbuseEnv)
+);
+
+async function monitorUsage(env: Env, now: number) {
+  if (env.CHINITSU_TRIAL !== "guarded") return;
+  const status = await readUsage(env.USAGE_SQL, now);
+  await recordUsage(env.DB, now, status);
+  if (status === "unknown") throw Error("Usage unavailable");
+}
 
 export default {
   async fetch(request: Request, env, ctx) {
@@ -47,9 +58,11 @@ export default {
   },
 
   async scheduled(controller, env, ctx) {
+    const now = Date.now();
     const results = await Promise.allSettled([
-      gateway.scheduled(controller, env, ctx),
-      rollTrialBudget(env.DB, Date.now()),
+      gateway.scheduled(controller, { DB: env.DB }, ctx),
+      rollTrialBudget(env.DB, now),
+      monitorUsage(env, now),
     ]);
     if (results.some((result) => result.status === "rejected"))
       throw Error("Trial maintenance incomplete");

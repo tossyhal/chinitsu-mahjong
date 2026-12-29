@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { limitApi, verifyGuest } from "./abuse.ts";
-import { rollTrialBudget } from "./accounts/trial-budget.ts";
+import { recordUsage, rollTrialBudget } from "./accounts/trial-budget.ts";
 import gateway from "./index.ts";
 import { allowsTrial } from "./trial-access.ts";
 import trial from "./trial.ts";
@@ -8,7 +8,7 @@ import trial from "./trial.ts";
 vi.mock("./table/room.ts", () => ({ GameTable: class {} }));
 vi.mock("./abuse.ts", () => ({ limitApi: vi.fn(), verifyGuest: vi.fn() }));
 vi.mock("./trial-access.ts", () => ({ allowsTrial: vi.fn() }));
-vi.mock("./accounts/trial-budget.ts", () => ({ rollTrialBudget: vi.fn() }));
+vi.mock("./accounts/trial-budget.ts", () => ({ rollTrialBudget: vi.fn(), recordUsage: vi.fn() }));
 vi.mock("./index.ts", () => ({ default: { scheduled: vi.fn(), fetch: vi.fn() } }));
 
 const settings = {
@@ -72,14 +72,16 @@ it("認証済みならAPIとWebSocketだけをゲームへ渡し、静的資産�
   expect(asset).toHaveBeenCalledTimes(2);
 });
 
+const guarded = {
+  ...env,
+  CHINITSU_TRIAL: "guarded" as const,
+  API_LIMIT: { limit: vi.fn() },
+  GUEST_LIMIT: { limit: vi.fn() },
+  TURNSTILE_SECRET: "synthetic",
+  USAGE_SQL: { query: vi.fn() },
+};
+
 it("保護機能の実地検査でもAccessが必須で、APIとWebSocketはDBより先に流量を検査する", async () => {
-  const guarded = {
-    ...env,
-    CHINITSU_TRIAL: "guarded" as const,
-    API_LIMIT: { limit: vi.fn() },
-    GUEST_LIMIT: { limit: vi.fn() },
-    TURNSTILE_SECRET: "synthetic",
-  };
   vi.mocked(allowsTrial).mockResolvedValue(false);
   for (const path of paths)
     expect((await trial.fetch(request(path), guarded, ctx)).status).toBe(403);
@@ -114,11 +116,34 @@ it("保護機能の実地検査でもAccessが必須で、APIとWebSocketはDB�
   vi.mocked(gateway.fetch).mockImplementation(async (_, bindings) => {
     expect(bindings?.DB).toBe(env.DB);
     expect(bindings).not.toHaveProperty("TURNSTILE_SECRET");
+    expect(bindings).not.toHaveProperty("USAGE_SQL");
     return (await bindings?.verifyRegistration?.()) ?? new Response();
   });
   vi.mocked(verifyGuest).mockResolvedValue(new Response(null, { status: 403 }));
   expect((await trial.fetch(req, guarded, ctx)).status).toBe(403);
   expect(verifyGuest).toHaveBeenCalledWith(req, guarded);
+  expect(guarded.USAGE_SQL.query).not.toHaveBeenCalled();
+});
+
+it.each(["ok", "limit"])("巡回で判定した %s を保存する", async (status) => {
+  guarded.USAGE_SQL.query.mockResolvedValue({
+    rows: 1,
+    data: [{ requests: status === "ok" ? 1 : 50_000, reads: 0, writes: 0, invocations: 0 }],
+    statistics: { elapsed_ms: 1, rows_read: 1, bytes_read: 1 },
+  });
+  await trial.scheduled({} as ScheduledController, guarded, ctx);
+  expect(recordUsage).toHaveBeenCalledWith(env.DB, expect.any(Number), status);
+});
+
+it("監視の照会と保存に失敗しても、予算更新と席の巡回は実行する", async () => {
+  guarded.USAGE_SQL.query.mockRejectedValue(Error("private"));
+  const run = () => trial.scheduled({} as ScheduledController, guarded, ctx);
+  await expect(run()).rejects.toThrow(/^Trial maintenance incomplete$/);
+  expect(recordUsage).toHaveBeenCalledWith(env.DB, expect.any(Number), "unknown");
+  vi.mocked(recordUsage).mockRejectedValueOnce(Error("private"));
+  await expect(run()).rejects.toThrow(/^Trial maintenance incomplete$/);
+  expect(gateway.scheduled).toHaveBeenCalledTimes(2);
+  expect(rollTrialBudget).toHaveBeenCalledTimes(2);
 });
 
 it("日次予算更新と席・期限の巡回は一方の失敗で他方を止めない", async () => {
@@ -129,11 +154,14 @@ it("日次予算更新と席・期限の巡回は一方の失敗で他方を止�
   await expect(run()).rejects.toThrow(/^Trial maintenance incomplete$/);
   expect(gateway.scheduled).toHaveBeenCalledTimes(2);
   expect(rollTrialBudget).toHaveBeenCalledTimes(2);
+  expect(recordUsage).not.toHaveBeenCalled();
 });
 
 it("試遊ではHTMLや静的資産も先にWorkerで認証し、プレビューには配信しない", async () => {
   for (const mode of ["closed", "players"]) {
-    expect(await config({ CHINITSU_TRIAL: mode })).toMatchObject({
+    const worker = await config({ CHINITSU_TRIAL: mode });
+    expect(worker.env).not.toHaveProperty("USAGE_SQL");
+    expect(worker).toMatchObject({
       name: "chinitsu-mahjong-trial",
       entrypoint: "./worker/trial.ts",
       workersDev: true,
@@ -160,6 +188,7 @@ it("保護機能の実地検査では秘密鍵をバインドし、APIと登録�
     previewUrls: false,
     env: {
       TURNSTILE_SECRET: { type: "secret" },
+      USAGE_SQL: { type: "analytics-sql" },
       API_LIMIT: { type: "rate-limit", simple: { limit: 180, period: 60 } },
       GUEST_LIMIT: { type: "rate-limit", simple: { limit: 5, period: 60 } },
       CHINITSU_TRIAL: { value: "guarded" },

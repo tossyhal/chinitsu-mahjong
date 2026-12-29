@@ -29,6 +29,7 @@ function trialBindings(mode: string) {
     POLICY_AUD: bindings.text(POLICY_AUD),
     ...(mode === "guarded" && {
       TURNSTILE_SECRET: bindings.secret(),
+      USAGE_SQL: bindings.analyticsSql(),
       API_LIMIT: bindings.rateLimit({ namespace: "381951", simple: { limit: 180, period: 60 } }),
       GUEST_LIMIT: bindings.rateLimit({ namespace: "381952", simple: { limit: 5, period: 60 } }),
     }),
