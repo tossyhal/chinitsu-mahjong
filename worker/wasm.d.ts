@@ -5,7 +5,9 @@ declare module "*.wasm" {
 
 declare namespace Cloudflare {
   interface GlobalProps {
-    mainModule: typeof import("./entry.ts");
-    durableNamespaces: "GameTable";
+    mainModule: typeof import("./entry.ts") & {
+      BetaTable: typeof import("./table/room.ts").GameTable;
+    };
+    durableNamespaces: "GameTable" | "BetaTable";
   }
 }

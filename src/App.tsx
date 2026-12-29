@@ -1,7 +1,7 @@
 import { createSignal, onCleanup, onMount, Show } from "solid-js";
 import "./app.css";
 import { SurrenderBoard } from "./board/SurrenderBoard";
-import { createClient, type State } from "./client";
+import { createClient, guestBeta, type State } from "./client";
 import { Lobby } from "./lobby/Lobby";
 import { passkeysAvailable } from "./passkeys";
 import { Result } from "./result/Result";
@@ -70,6 +70,7 @@ export default function App() {
                         <Lobby
                           session={current().session}
                           passkeysAvailable={passkeysAvailable()}
+                          guestBeta={guestBeta}
                           turnstileSiteKey={import.meta.env.VITE_TURNSTILE_SITE_KEY}
                           keySlots={current().keySlots}
                           room={current().room}

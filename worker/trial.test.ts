@@ -60,7 +60,7 @@ it("閉鎖時や認証失敗時にはどの経路でもゲーム・資産に届�
 
 it("認証済みならAPIとWebSocketだけをゲームへ渡し、静的資産は読み取り専用にする", async () => {
   vi.mocked(allowsTrial).mockResolvedValue(true);
-  vi.mocked(gateway.fetch).mockImplementation(() => new Response("game"));
+  vi.mocked(gateway.fetch).mockImplementation(async () => new Response("game"));
   for (const path of paths) {
     const req = request(path);
     const res = await trial.fetch(req, env, ctx);
@@ -220,7 +220,7 @@ it.each([env, guarded])(
     vi.mocked(limitApi).mockResolvedValue(null);
     for (const path of ["/api/health", "/api/socket"]) {
       const original = new Response("game", { headers: { "X-Test": "unchanged" } });
-      vi.mocked(gateway.fetch).mockReturnValueOnce(original);
+      vi.mocked(gateway.fetch).mockResolvedValueOnce(original);
       const res = await trial.fetch(request(path), bindings, ctx);
       expect(res).toBe(original);
       expect(res.headers.get("X-Test")).toBe("unchanged");
@@ -256,7 +256,7 @@ it("保護機能の実地検査でもAccessが必須で、APIとWebSocketはDB�
   expect(limitApi).toHaveBeenCalledTimes(3);
   expect(gateway.fetch).not.toHaveBeenCalled();
   const blocked = new Response(null, { status: 429 });
-  vi.mocked(gateway.fetch).mockReturnValue(new Response());
+  vi.mocked(gateway.fetch).mockResolvedValue(new Response());
   vi.mocked(limitApi).mockImplementation(async (_, __, recovery) => (recovery ? null : blocked));
   for (const path of ["/api/session", "/api/room", "/api/socket", "/api/statistics"]) {
     const req = request(path);

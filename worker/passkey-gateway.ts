@@ -33,7 +33,7 @@ import {
 } from "./accounts/passkeys.ts";
 import { currentSeat } from "./accounts/seats.ts";
 import type { DeletionCommand } from "./table/room.ts";
-import { command, passkeyOrigin, reply, sessionView } from "./gateway.ts";
+import { command, passkeyOrigin, reply, sessionView, type TableContext } from "./gateway.ts";
 
 const rpID = new URL(passkeyOrigin).hostname;
 const temporaryCookie = "__Host-passkey";
@@ -228,7 +228,7 @@ async function manageKeys(
 export async function pendingDeletion(
   request: Request,
   db: D1Database | undefined,
-  ctx?: ExecutionContext,
+  ctx?: TableContext,
 ): Promise<Response> {
   const input = await command(request, 32_768);
   if (input instanceof Response) return input;
@@ -280,7 +280,7 @@ export async function pendingDeletion(
 export async function passkey(
   request: Request,
   db: D1Database | undefined,
-  ctx?: ExecutionContext,
+  ctx?: TableContext,
 ): Promise<Response> {
   if (new URL(request.url).origin !== passkeyOrigin) return reply(403);
   const input = await command(request, 32_768);

@@ -37,12 +37,18 @@ type Invite = { token: string } | { code: string };
 const tokenPattern = /^[0-9a-f]{64}$/;
 const codePattern = /^\d{6}$/;
 const offline = "通信できませんでした。接続を確認して更新してください。";
+declare const __CHINITSU_BETA__: boolean;
+export const guestBeta = typeof __CHINITSU_BETA__ !== "undefined" && __CHINITSU_BETA__;
+
+function apiPath(path: `/api/${string}`) {
+  return guestBeta ? path.replace("/api/", "/api/beta/") : path;
+}
 
 function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-const connectionKey = "chinitsu:connection";
+const connectionKey = guestBeta ? "chinitsu:beta:connection" : "chinitsu:connection";
 
 function rememberConnection(room?: RoomView, generation?: number | null) {
   try {
@@ -146,13 +152,13 @@ function invalidEnding(result: unknown, releaseUnconfirmed = false) {
 }
 
 async function post(
-  path: string,
+  path: `/api/${string}`,
   body: object,
   signal: AbortSignal,
   cache?: RequestCache,
   turnstileToken?: string,
 ) {
-  const response = await fetch(path, {
+  const response = await fetch(apiPath(path), {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -358,7 +364,7 @@ export function createClient(onState: (state: State) => void) {
     if (disposed || !session || !room || socket || state.ended) return;
     clearTimeout(retry);
     generation = null;
-    const url = new URL("/api/socket", location.origin);
+    const url = new URL(apiPath("/api/socket"), location.origin);
     url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
     let ws: WebSocket;
     try {

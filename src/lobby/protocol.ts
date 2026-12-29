@@ -31,6 +31,7 @@ export type LobbyCommand =
 export type LobbyProps = {
   session: { nickname: string; registered?: boolean; sessionId?: string } | null;
   passkeysAvailable?: boolean;
+  guestBeta?: boolean;
   turnstileSiteKey?: string;
   keySlots?: readonly number[] | null;
   room: RoomView | null;
