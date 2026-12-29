@@ -1077,6 +1077,35 @@ test("T16 判断期限以降の切断は自動打牌と同時に保存し、次�
   }
 });
 
+test("T17/T22 権限の再照合で保留中に期限を失った場合は敗北を付けず、確定済み結果を覆さない", async () => {
+  for (const missing of [false, true]) {
+    const t = table();
+    await t.start(A, C, "5");
+    if (missing) await t.presence(100, "A", "disconnect");
+    const { decision } = t.current().clock;
+    assert.equal(await t.flow.resolveLoginHold(t.current(), 60099), false);
+    assert.deepEqual(t.current().clock.decision, decision);
+    assert.equal(await t.flow.resolveLoginHold(t.current(), 60100), true);
+    assert.deepEqual(t.flow.outcome(t.current()), {
+      kind: "invalid",
+      reason: "serviceFailure",
+      at: 60100,
+    });
+  }
+  const t = table();
+  await t.start(A, C, "5");
+  await t.presence(100, "A", "disconnect");
+  await t.presence(200, "B", "disconnect");
+  assert.equal(await t.flow.resolveLoginHold(t.current(), 10200), true);
+  assert.deepEqual(t.flow.outcome(t.current()), {
+    kind: "invalid",
+    reason: "bothMissing",
+    at: 10200,
+  });
+  assert.equal(await t.flow.resolveLoginHold(t.current(), 60100), false);
+  assert.equal(t.flow.outcome(t.current()).at, 10200);
+});
+
 test("T16/T17 旧世代の切断でも到来済みの判断だけを進め、現世代の切断時計は始めない", async () => {
   const t = table();
   await t.start(A, C, "5");

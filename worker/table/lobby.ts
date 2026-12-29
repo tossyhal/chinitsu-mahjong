@@ -1,6 +1,11 @@
 import type { GameMode } from "../accounts/seats.ts";
 
-export type Member = { playerId: string; nickname: string; reservationId: string };
+export type Member = {
+  playerId: string;
+  nickname: string;
+  reservationId: string;
+  sessionGeneration?: number;
+};
 export type Lobby = {
   roomId: string;
   mode?: GameMode;

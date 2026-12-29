@@ -1,6 +1,13 @@
 import type { createRoundEngine, Mode, Replay, RoundState } from "../../engine-wasm/src/bridge.ts";
 import type { FinishedResult } from "../accounts/finished.ts";
-import { adjudicate, markSettled, type Clock, type ClockEvent, type Seat } from "./deadlines.ts";
+import {
+  adjudicate,
+  markSettled,
+  nextDeadline,
+  type Clock,
+  type ClockEvent,
+  type Seat,
+} from "./deadlines.ts";
 import { chooseRandom, createHandRandomness, type HandRandomness } from "./random.ts";
 import {
   acceptAction,
@@ -380,6 +387,19 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
     return apply(hand, step, at, { type: "alarm" }, active?.state);
   }
 
+  // 権限交代の前に到来済みの期限は処理済み。再照合で操作を保留した間の期限だけが対象。
+  async function resolveLoginHold(hand: Hand, at: number) {
+    const due = nextDeadline(hand.clock);
+    if (!due || at < due.at) return false;
+    await stop(hand, {
+      ...hand.clock,
+      decision: null,
+      result:
+        due.kind === "invalid" ? due : { kind: "invalid", reason: "serviceFailure", at: due.at },
+    });
+    return true;
+  }
+
   async function resolveHeld(hand: Hand, at: number) {
     if (!unpresented(hand)) return "ignored" as const;
     const step = adjudicate(hand.clock, at, { type: "alarm" });
@@ -525,5 +545,5 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
     if (saved.clock.result && step.kind === "timeout") return "ended" as const;
     return result === "ended" ? result : applied;
   }
-  return { start, receive, presence, alarm, recover, resolveHeld, view, outcome };
+  return { start, receive, presence, alarm, recover, resolveHeld, resolveLoginHold, view, outcome };
 }

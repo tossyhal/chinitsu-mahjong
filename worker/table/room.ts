@@ -3,6 +3,12 @@ import wasm from "../../engine-wasm/target/wasm32-unknown-unknown/release/chinit
 import { createRoundEngine } from "../../engine-wasm/src/bridge.ts";
 import { confirmSeat, currentSeat, releaseSeat, type Reservation } from "../accounts/seats.ts";
 import type { RecoveryReservation } from "../accounts/recovery.ts";
+import {
+  activeSeatSession,
+  commitSeatLogin,
+  reconcileSeatLogin,
+  type SeatLogin,
+} from "../accounts/passkeys.ts";
 import { releaseInvalid } from "../accounts/invalid.ts";
 import { finishMatch } from "../accounts/finished.ts";
 import { createClock, type Seat } from "./deadlines.ts";
@@ -14,7 +20,7 @@ import { acceptsMessage, endedSocket, isCurrent, type Attachment } from "./trans
 
 const engine = createRoundEngine(wasm);
 const seats = ["A", "B"] as const;
-type Room = { lobby: Lobby; generations: Record<Seat, number> };
+type Room = { lobby: Lobby; generations: Record<Seat, number>; login?: SeatLogin };
 type Notice = { type: "pending" | "ended"; result: EndResult };
 type WaitingAction = ({ type: "leave" } | { type: "ready" }) & {
   seat: Reservation;
@@ -197,18 +203,22 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     return true;
   }
 
+  private online(room: Room, seat: Seat, generation: number, at: number) {
+    return this.ctx
+      .getWebSockets(seat)
+      .some(
+        (ws) =>
+          ws.readyState === WebSocket.OPEN &&
+          isCurrent(attachment(ws), room.lobby.members[seat], generation, at),
+      );
+  }
+
   private async start(room: Room, at: number) {
     if (this.store.load()) return;
     const clock = createClock(crypto.randomUUID(), room.generations);
     for (const seat of seats) {
-      const online = this.ctx
-        .getWebSockets(seat)
-        .some(
-          (ws) =>
-            ws.readyState === WebSocket.OPEN &&
-            isCurrent(attachment(ws), room.lobby.members[seat], room.generations[seat], at),
-        );
-      if (!online) clock.connections[seat].disconnectedAt = at;
+      if (!this.online(room, seat, room.generations[seat], at))
+        clock.connections[seat].disconnectedAt = at;
     }
     await this.flow.start(clock, {
       dealer: chooseRandom(seats),
@@ -346,9 +356,89 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     return Response.json(lobbyView(room.lobby, playerId, reservationId));
   }
 
+  private async login(login: SeatLogin, at: number) {
+    const room = this.room();
+    if (!room || room.lobby.roomId !== login.roomId || (await this.expire(room, at)))
+      return blocked();
+    const member = room.lobby.members[login.seat];
+    if (
+      member?.playerId !== login.playerId ||
+      member.reservationId !== login.reservationId ||
+      (member.sessionGeneration !== undefined && member.sessionGeneration !== login.generation)
+    )
+      return blocked();
+    const hand = this.store.load();
+    if (hand && !hand.clock.result) {
+      if (unpresented(hand)) return blocked(503);
+      const step = await this.flow.alarm(hand, at);
+      if (step !== "ignored") {
+        await this.finish(hand);
+        if (this.store.load()?.clock.result) return blocked();
+      }
+    }
+    // D1の応答消失・卓の再起動をまたいで、交代の成否が判明するまで両端末を保留する。
+    room.login = login;
+    await this.saveRoom(room);
+    let committed = false;
+    let interrupted = false;
+    try {
+      committed = !!(await commitSeatLogin(this.env.DB, login, Date.now()));
+    } catch {
+      interrupted = true;
+    }
+    if (!committed) committed = (await reconcileSeatLogin(this.env.DB, login)) === "committed";
+    await this.completeLogin(room, login, committed, interrupted ? Date.now() : at, interrupted);
+    return committed ? new Response(null, { status: 204 }) : blocked(interrupted ? 503 : 409);
+  }
+
+  private async completeLogin(
+    room: Room,
+    login: SeatLogin,
+    committed: boolean,
+    at: number,
+    recovering: boolean,
+  ) {
+    const member = room.lobby.members[login.seat];
+    if (member?.reservationId !== login.reservationId || member.playerId !== login.playerId)
+      throw Error("Seat changed during login");
+    if (committed) member.sessionGeneration = login.generation + 1;
+    const hand = this.store.load();
+    const interrupted = recovering && hand && (await this.flow.resolveLoginHold(hand, at));
+    if (hand && !hand.clock.result && !interrupted) {
+      // ログインはまだ接続ではない。切断済みなら元の時刻を維持し、復帰は新WSで判定する。
+      for (const seat of seats) {
+        const current = hand.clock.connections[seat];
+        if (current.disconnectedAt !== null) continue;
+        const revoked = committed && seat === login.seat;
+        if (!revoked && (!recovering || this.online(room, seat, current.generation, at))) continue;
+        await this.flow.presence(
+          this.store.load()!,
+          at,
+          { seat, generation: current.generation },
+          "disconnect",
+        );
+      }
+    }
+    delete room.login;
+    await this.saveRoom(room);
+    if (committed) for (const ws of this.ctx.getWebSockets(login.seat)) replace(ws);
+    if (interrupted) await this.finish(hand);
+  }
+
+  private async reconcileLogin(at: number) {
+    const room = this.room();
+    if (room?.login) {
+      const result = await reconcileSeatLogin(this.env.DB, room.login);
+      await this.completeLogin(room, room.login, result === "committed", at, true);
+    }
+    return room;
+  }
+
   private async openSocket(access: Access, at: number) {
     const room = this.room();
     if (!room || (await this.expire(room, at))) return blocked();
+    // Gatewayの認証後、卓の受付までに別のログインが先行し得る。
+    if (!(await activeSeatSession(this.env.DB, access, at))) return blocked(403);
     const { seat, previous, ...identity } = access;
     const hand = this.store.load();
     const current = hand?.clock.connections[seat].generation ?? room.generations[seat];
@@ -397,6 +487,9 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     const at = Date.now();
     return this.ctx.blockConcurrencyWhile(async () => {
       try {
+        await this.reconcileLogin(at);
+        if (new URL(request.url).pathname === "/login")
+          return await this.login(await request.json<SeatLogin>(), at);
         if (request.headers.get("Upgrade") === "websocket")
           return await this.openSocket(JSON.parse(request.headers.get("X-Table-Access")!), at);
         if (new URL(request.url).pathname === "/recover") {
@@ -414,13 +507,13 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     const at = Date.now();
     return this.ctx.blockConcurrencyWhile(async () => {
       try {
+        const room = await this.reconcileLogin(at);
         const link = attachment(ws);
         if (!acceptsMessage(link, data, at) || typeof data !== "string") {
           ws.close(1008, "limit");
           return;
         }
         ws.serializeAttachment(link);
-        const room = this.room();
         const hand = this.store.load();
         if (!room || !hand) {
           send(ws, { type: "rejected" });
@@ -462,10 +555,17 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
   webSocketClose(ws: WebSocket) {
     const at = Date.now();
     return this.ctx.blockConcurrencyWhile(async () => {
+      const room = await this.reconcileLogin(at);
       const hand = this.store.load();
-      if (!hand) return;
-      if (hand.clock.result) return;
-      await this.flow.presence(hand, at, attachment(ws), "disconnect");
+      if (!hand || hand.clock.result || !room) return;
+      const link = attachment(ws);
+      const member = room.lobby.members[link.seat];
+      if (
+        member?.sessionGeneration !== undefined &&
+        member.sessionGeneration !== link.sessionGeneration
+      )
+        return;
+      await this.flow.presence(hand, at, link, "disconnect");
       await this.finish(hand);
     });
   }
@@ -476,7 +576,7 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
   alarm() {
     const at = Date.now();
     return this.ctx.blockConcurrencyWhile(async () => {
-      const room = this.room();
+      const room = await this.reconcileLogin(at);
       if (!room || (await this.expire(room, at))) return;
       if (room.lobby.status === "waiting") {
         await this.ctx.storage.setAlarm(room.lobby.expiresAt);

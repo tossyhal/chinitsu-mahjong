@@ -79,6 +79,11 @@ before(async () => {
     WHEN OLD.player_id IN (SELECT player_id FROM players WHERE nickname = '退出保留')
       AND NOT EXISTS (SELECT 1 FROM players WHERE nickname = '退出再開')
     BEGIN SELECT RAISE(ABORT, 'leave unavailable'); END;
+    CREATE TRIGGER interrupt_login AFTER INSERT ON sessions
+    WHEN NEW.player_id IN (SELECT player_id FROM players WHERE nickname = '交代待ち')
+      AND EXISTS (SELECT 1 FROM seat_reservations WHERE player_id = NEW.player_id)
+      AND NOT EXISTS (SELECT 1 FROM players WHERE nickname = '交代再開')
+    BEGIN SELECT RAISE(ABORT, 'login unavailable'); END;
     CREATE TRIGGER stale_waiting_time AFTER INSERT ON players WHEN NEW.nickname = '期限経過'
     BEGIN
       UPDATE seat_reservations SET expires_at = 0
@@ -133,11 +138,12 @@ async function post(path, body, cookie = "", status = 200, base = origin) {
   return response;
 }
 
+const local = "http://localhost:8787";
+const session = (body, cookie = "", status = 200) => post("session", body, cookie, status, local);
+const pass = (body, cookie = "", status = 200) => post("passkey", body, cookie, status, local);
+const pair = (response) => response.headers.get("Set-Cookie").split(";", 1)[0];
+
 test("T13/T21 パスキーの登録・復帰・切替と中断、本人確認失敗、再送、失効を実通信で検査する", async () => {
-  const local = "http://localhost:8787";
-  const session = (body, cookie = "", status = 200) => post("session", body, cookie, status, local);
-  const pass = (body, cookie = "", status = 200) => post("passkey", body, cookie, status, local);
-  const pair = (response) => response.headers.get("Set-Cookie").split(";", 1)[0];
   const resume = { type: "resume" };
   const issued = await session({ type: "guest", nickname: "登録" }, "", 201);
   const original = await issued.json();
@@ -216,6 +222,98 @@ test("T13/T21 パスキーの登録・復帰・切替と中断、本人確認失
   }
 });
 
+async function passkeyPlayer(nickname) {
+  const issued = await session({ type: "guest", nickname }, "", 201);
+  const register = { type: "register", sessionId: (await issued.json()).sessionId };
+  const { challenge, user } = await (await pass(register, pair(issued))).json();
+  const key = device(user.id);
+  const result = await pass(
+    { ...register, challenge, response: key.create(challenge) },
+    pair(issued),
+  );
+  async function player(response) {
+    return client(pair(response), (await response.json()).sessionId, local);
+  }
+  async function login(status = 200, source) {
+    const start = { type: "login", sessionId: source ? (await source.json()).sessionId : null };
+    const request = await pass(start, source && pair(source));
+    const { challenge } = await request.json();
+    const proof = { ...start, challenge, response: key.get(challenge) };
+    const response = await pass(proof, pair(source ?? request), status);
+    if (status === 200) return player(response);
+    assert.equal(response.headers.has("Set-Cookie"), false);
+  }
+  return { original: await player(result), login };
+}
+
+test("T13/T21 パスキー交代の保存失敗時は旧端末の席を保ち、再認証でのみ交代する", async () => {
+  const { original, login } = await passkeyPlayer("交代待ち");
+  const { room } = await original.call("create");
+  const { roomId, revision } = room;
+  const old = original.connect(roomId);
+  const { connectionId } = await old.next("lobby");
+  await login(503);
+  await scheduled();
+  await original.call("ready", { roomId, revision, connectionId });
+  assert.equal((await old.next("lobby")).room.ready.A, true);
+  await guest("交代再開");
+  const next = await login();
+  await old.next("replaced");
+  const ws = next.connect(roomId);
+  const resumed = await ws.next("lobby");
+  assert.equal(resumed.room.ready.A, true);
+  await next.call("leave", { roomId, revision, connectionId: resumed.connectionId });
+  ws.close();
+});
+
+test("T13/T17/T21 パスキーで待機・対戦中の同じ席へ戻り、旧権限を失効して受付と期限を保つ", async () => {
+  const { original, login } = await passkeyPlayer("復帰");
+  const { room, invitation } = await original.call("create");
+  const { roomId } = room;
+  const old = original.connect(roomId);
+  const first = await old.next("lobby");
+  const source = await session({ type: "guest", nickname: "切替前" }, "", 201);
+  const host = await login(200, source);
+  await old.next("replaced");
+  await session({ type: "resume" }, pair(source), 401);
+  await original.call(
+    "leave",
+    { roomId, revision: room.revision, connectionId: first.connectionId },
+    401,
+  );
+  assert.deepEqual((await host.call("refresh")).room, room);
+  const visitor = await guest("相手");
+  const joined = await visitor.call("join", { roomId, invite: { code: invitation.code } });
+  const revision = joined.room.revision;
+  const a = host.connect(roomId);
+  const b = visitor.connect(roomId);
+  const left = await a.next("lobby");
+  const right = await b.next("lobby");
+  assert.equal(left.generation, first.generation + 1);
+  await host.call("ready", { roomId, revision, connectionId: left.connectionId });
+  await Promise.all([a.next("lobby"), b.next("lobby")]);
+  await visitor.call("ready", { roomId, revision, connectionId: right.connectionId });
+  const before = await a.next("snapshot");
+  await b.next("snapshot");
+  const current = await login();
+  await a.next("replaced");
+  await host.session("resume", {}, 401);
+  await host.call("refresh", {}, 401);
+  await host.connect(roomId, before.generation).refused();
+  await host.connect(roomId).refused();
+  assert.equal((await current.call("refresh")).room.roomId, roomId);
+  const resumed = current.connect(roomId);
+  const after = await resumed.next("snapshot");
+  assert.equal(after.generation, before.generation + 1);
+  assert.ok(JSON.stringify(after.snapshot) === JSON.stringify(before.snapshot));
+  const { matchId, handId, version } = after.snapshot;
+  resumed.send({ type: "surrender", matchId, handId, version });
+  const { result } = await resumed.next("ended");
+  assert.equal(result.kind, "surrender");
+  assert.equal(result.loser, "A");
+  assert.deepEqual((await b.next("ended")).result, result);
+});
+
 async function guest(nickname) {
   const registered = await post("session", { type: "guest", nickname }, "", 201);
   const cookie = registered.headers.get("Set-Cookie").split(";", 1)[0];
@@ -262,7 +360,25 @@ function client(cookie, sessionId, base) {
       assert.equal(msg.type, type);
       return msg;
     }
-    return { next, close: () => ws.close(), send: (input) => ws.send(JSON.stringify(input)) };
+    function refused() {
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(Error("socket not refused")), 4000);
+        ws.onopen = () => {
+          clearTimeout(timer);
+          reject(Error("unexpected socket"));
+        };
+        ws.onerror = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+    }
+    return {
+      next,
+      refused,
+      close: () => ws.close(),
+      send: (input) => ws.send(JSON.stringify(input)),
+    };
   }
   async function statistics(fields = {}, status = 200) {
     const response = await post("statistics", { sessionId, ...fields }, cookie, status, base);
