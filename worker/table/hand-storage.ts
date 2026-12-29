@@ -1,7 +1,7 @@
 import { BASIC_MS, MAX_RESERVE_MS, nextDeadline } from "./deadlines.ts";
 import { countRound, unpresented, type createHandFlow, type Hand, type HandStore } from "./hand.ts";
 
-type Storage = Pick<DurableObjectStorage, "sync" | "transactionSync"> & {
+type Storage = Pick<DurableObjectStorage, "sync" | "transactionSync" | "deleteAll"> & {
   sql: {
     exec(
       query: string,
@@ -215,12 +215,23 @@ export function createHandStorage(
   prepareNotify?: HandStore["prepareOpen"],
 ) {
   const { sql } = storage;
-  sql.exec(`CREATE TABLE IF NOT EXISTS current_hand (
-    id INTEGER PRIMARY KEY CHECK (id = 1), format INTEGER NOT NULL,
-    rules TEXT NOT NULL, snapshot TEXT NOT NULL CHECK (length(CAST(snapshot AS BLOB)) <= 524288)
-  )`);
+  // 清掃後に遅着した切断通知や古い予約の照合だけで、空の卓を作り直さない。
+  let initialized = false;
+  function hasTable() {
+    return (initialized ||=
+      sql.exec("SELECT 1 FROM sqlite_schema WHERE name = 'current_hand'").toArray().length > 0);
+  }
+
+  async function deleteTableData() {
+    try {
+      await storage.deleteAll();
+    } finally {
+      initialized = false;
+    }
+  }
 
   function load(): Hand | null {
+    if (!hasTable()) return null;
     const [row] = sql
       .exec("SELECT format, rules, snapshot FROM current_hand WHERE id = 1")
       .toArray();
@@ -273,9 +284,15 @@ export function createHandStorage(
   async function save(hand: Hand) {
     // SQLite-backed DO では storage 直下の SQL と非同期の Alarm が同じトランザクションに入る。
     await storage.transaction(async () => {
+      if (!hasTable())
+        sql.exec(`CREATE TABLE current_hand (
+          id INTEGER PRIMARY KEY CHECK (id = 1), format INTEGER NOT NULL,
+          rules TEXT NOT NULL, snapshot TEXT NOT NULL CHECK (length(CAST(snapshot AS BLOB)) <= 524288)
+        )`);
       write(hand);
       await schedule(hand, false);
     });
+    initialized = true;
     await storage.sync();
   }
 
@@ -307,5 +324,5 @@ export function createHandStorage(
     };
   };
 
-  return { load, save, prepareOpen, resume };
+  return { load, save, prepareOpen, resume, deleteTableData };
 }

@@ -22,6 +22,18 @@ function inviteOf(value: unknown): Invite | null {
   return null;
 }
 
+async function releasedRoom(db: D1Database, playerId: string, target: string | null) {
+  const now = Date.now();
+  const finished = await finishedNotice(db, playerId, target, now);
+  const invalid = finished ? null : await invalidNotice(db, playerId, target, now);
+  return reply(200, {
+    room: null,
+    finished,
+    invalid: invalid ?? undefined,
+    released: target === null ? undefined : true,
+  });
+}
+
 export async function roomCommand(request: Request, db: D1Database, ctx: ExecutionContext) {
   const input = await command(request);
   if (input instanceof Response) return input;
@@ -71,15 +83,7 @@ export async function roomCommand(request: Request, db: D1Database, ctx: Executi
     seat = await currentSeat(db, playerId);
     if (!seat) {
       if (type !== "refresh") return reply(409);
-      const target = typeof roomId === "string" ? roomId : null;
-      const finished = await finishedNotice(db, playerId, target, now);
-      const invalid = finished ? null : await invalidNotice(db, playerId, target, now);
-      return reply(200, {
-        room: null,
-        finished,
-        invalid: invalid ?? undefined,
-        released: target === null ? undefined : true,
-      });
+      return releasedRoom(db, playerId, typeof roomId === "string" ? roomId : null);
     }
     if (type !== "refresh" && (seat.roomId !== roomId || !seat.confirmed)) return reply(409);
     if (!seat.confirmed) {
@@ -101,6 +105,13 @@ export async function roomCommand(request: Request, db: D1Database, ctx: Executi
       ),
     }),
   );
+  if (type === "refresh" && response.status === 409 && !(await currentSeat(db, playerId))) {
+    // 席の取得から卓への到着までに終局・清掃や別端末への交代が完了し得る。
+    const current = await authenticateGuest(db, request.headers.get("Cookie"), Date.now());
+    if (!current || current.sessionId !== sessionId || current.playerId !== playerId)
+      return reply(401);
+    return releasedRoom(db, playerId, typeof roomId === "string" ? roomId : seat.roomId);
+  }
   if (!response.ok) return reply(response.status);
   return reply(200, { room: await response.json(), invitation });
 }

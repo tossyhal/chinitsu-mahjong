@@ -1,8 +1,17 @@
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
-import { appendFileSync, cpSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  cpSync,
+  globSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { device } from "./passkey.mjs";
@@ -117,6 +126,10 @@ before(async () => {
     WHEN OLD.player_id IN (SELECT player_id FROM players WHERE nickname = '退出保留')
       AND NOT EXISTS (SELECT 1 FROM players WHERE nickname = '退出再開')
     BEGIN SELECT RAISE(ABORT, 'leave unavailable'); END;
+    CREATE TRIGGER delay_departure BEFORE DELETE ON seat_reservations
+    WHEN OLD.player_id IN (SELECT player_id FROM players WHERE nickname = '解放前に削除')
+      AND NOT EXISTS (SELECT 1 FROM players WHERE nickname = '退出許可')
+    BEGIN SELECT RAISE(ABORT, 'departure unavailable'); END;
     CREATE TRIGGER interrupt_login AFTER INSERT ON sessions
     WHEN NEW.player_id IN (SELECT player_id FROM players WHERE nickname = '交代待ち')
       AND EXISTS (SELECT 1 FROM seat_reservations WHERE player_id = NEW.player_id)
@@ -688,6 +701,24 @@ async function frames(a, b) {
   return { A: left.snapshot, B: right.snapshot };
 }
 
+// cf dev の一時領域だけを読み、公開APIに卓の内部状態を返す経路を設けない。
+async function trackTable(create) {
+  const files = () => globSync(".cloudflare/state/v3/do/*GameTable/*.sqlite", { cwd: directory });
+  const previous = new Set(files());
+  const result = await create();
+  const added = files().filter((file) => !previous.has(file));
+  assert.equal(added.length, 1);
+  function stored() {
+    using db = new DatabaseSync(join(directory, added[0]), { readOnly: true });
+    function count(table) {
+      if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = ?").get(table)) return 0;
+      return db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n;
+    }
+    return { room: count("_cf_KV"), hand: count("current_hand") };
+  }
+  return { ...result, stored };
+}
+
 async function scheduled(expected = "ok") {
   const response = await fetch(`${origin}/cdn-cgi/local/scheduled?format=json`, {
     redirect: "error",
@@ -1145,7 +1176,7 @@ test("T05/T12 重複指定を拒否した同じ受付で、異なる実牌4枚�
 });
 
 test("T11/T20 降参保存後のD1障害で次戦を止め、再接続で戦績を二重に加算せず両席を解放する", async () => {
-  const { roomId, host, visitor, a, b, initial } = await start("保留");
+  const { roomId, host, visitor, a, b, initial, stored } = await trackTable(() => start("保留"));
   const { matchId, handId, version } = initial.snapshot;
   const input = { type: "surrender", matchId, handId, version };
   a.send({ ...input, loser: "B" });
@@ -1173,11 +1204,13 @@ test("T11/T20 降参保存後のD1障害で次戦を止め、再接続で戦績�
     await client.call("create", {}, 409);
     assert.equal((await client.call("refresh")).room.roomId, roomId);
   }
+  assert.deepEqual(stored(), { room: 1, hand: 1 });
   const stranger = await guest("復旧");
   const resumed = host.connect(roomId);
   for (const socket of [resumed, a, b])
     assert.deepEqual((await socket.next("ended")).result, result);
   assert.equal((await stranger.call("refresh")).finished, null);
+  assert.deepEqual(stored(), { room: 0, hand: 0 });
   for (const [client, seat] of [
     [host, "A"],
     [visitor, "B"],
@@ -1231,10 +1264,35 @@ test("T10/T17 待機室の引き継ぎ後は旧接続や他席からの準備・
   assert.equal((await visitor.call("refresh")).room, null);
 });
 
+test("T10/T22 退出した相手の席が未解放なら、部屋主の削除後も照合まで待機室を残す", async () => {
+  const host = await guest("部屋主");
+  const visitor = await guest("解放前に削除");
+  const { room, invitation, stored } = await trackTable(() => host.call("create"));
+  const { roomId } = room;
+  const joined = await visitor.call("join", { roomId, invite: { code: invitation.code } });
+  const a = await host.connect(roomId).next("lobby");
+  const b = await visitor.connect(roomId).next("lobby");
+  await visitor.call(
+    "leave",
+    { roomId, revision: joined.room.revision, connectionId: b.connectionId },
+    503,
+  );
+  const { room: left } = await host.call("refresh");
+  assert.equal(left.names.B, null);
+  await host.call("leave", { roomId, revision: left.revision, connectionId: a.connectionId });
+  assert.deepEqual(stored(), { room: 1, hand: 0 });
+  await visitor.call("create", {}, 409);
+  await guest("退出許可");
+  assert.equal((await visitor.call("refresh")).room, null);
+  assert.deepEqual(stored(), { room: 0, hand: 0 });
+  assert.equal((await visitor.call("create")).room.seat, "A");
+});
+
 test("T10 退出で準備を解除し、削除後に両者の席と招待を残さない", async () => {
   const A = await guest("北");
   const B = await guest("南");
-  const { room, invitation } = await A.call("create");
+  const { room, invitation, stored } = await trackTable(() => A.call("create"));
+  assert.deepEqual(stored(), { room: 1, hand: 0 });
   await A.session("rename", { nickname: "待機中" }, 409);
   const { roomId } = room;
   const invite = { token: invitation.token };
@@ -1250,12 +1308,13 @@ test("T10 退出で準備を解除し、削除後に両者の席と招待を残�
   await A.call("leave", { roomId, revision: reopened.room.revision, connectionId });
   for (const client of [A, B]) assert.equal((await client.call("refresh")).room, null);
   await B.call("preview", { invite }, 404);
+  assert.deepEqual(stored(), { room: 0, hand: 0 });
 });
 
 test("T23 両者の接続を閉じて10秒経過後に卓の無効を確認する", async () => {
   const { roomId, host, visitor, a, b } = await start();
   const pendingAt = Date.now();
-  const pending = await start("無効保留");
+  const pending = await trackTable(() => start("無効保留"));
   a.close();
   b.close();
   pending.a.close();
@@ -1273,9 +1332,11 @@ test("T23 両者の接続を閉じて10秒経過後に卓の無効を確認す�
     assert.equal((await client.call("create")).room.seat, "A");
   }
   await pending.visitor.call("create", {}, 409);
+  assert.deepEqual(pending.stored(), { room: 1, hand: 1 });
   await guest("無効再開");
   // ほかの試験の待機席も含め、8席ずつの巡回で末尾と先頭を通る。
   for (let i = 0; i < 4; i++) await scheduled();
+  assert.deepEqual(pending.stored(), { room: 0, hand: 0 });
   for (const client of [pending.host, pending.visitor]) {
     const { invalid, room } = await client.call("refresh");
     assert.equal(room, null);

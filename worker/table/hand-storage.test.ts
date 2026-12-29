@@ -57,6 +57,12 @@ function table(t: test.TestContext) {
         return { rowsWritten: Number(changes), toArray: () => [] };
       },
     },
+    async deleteAll() {
+      if (state.failure === "cleanup") throw Error("cleanup");
+      db.exec("DROP TABLE IF EXISTS current_hand");
+      state.alarm = null;
+      if (state.failure === "response") throw Error("response");
+    },
     async getAlarm() {
       return state.alarm;
     },
@@ -132,6 +138,26 @@ function discard(hand: Hand) {
 }
 
 const sender = { seat: "A", generation: 1 } as const;
+
+test("T20/T22 卓の清掃が失敗すれば再試行でき、成功後は再起動や遅着で現局を作らない", async (t) => {
+  const { db, clock, flow, state, store, restart, current } = table(t);
+  await flow.start(clock, opening);
+  const input = { type: "surrender", matchId: clock.matchId, handId: opening.handId, version: 0 };
+  assert.equal(await flow.receive(current(), 200, sender, input), "ended");
+  state.failure = "cleanup";
+  await assert.rejects(store.deleteTableData(), /cleanup/);
+  assert.equal(current().clock.result?.kind, "surrender");
+  assert.ok(state.alarm);
+  state.failure = "response";
+  await assert.rejects(store.deleteTableData(), /response/);
+  assert.equal(state.alarm, null);
+  assert.equal(store.load(), null);
+  assert.equal(restart().store.load(), null);
+  assert.equal(
+    db.prepare("SELECT 1 FROM sqlite_schema WHERE name='current_hand'").get(),
+    undefined,
+  );
+});
 
 test("T16 未提示と受付開始をそれぞれ1行に保存し、早い予約を再利用する", async (t) => {
   const { clock, flow, current, store, state, db, rowsWritten } = table(t);

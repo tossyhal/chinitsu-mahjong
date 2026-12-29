@@ -1,9 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { authenticateGuest } from "./accounts/guests.ts";
+import { finishedNotice } from "./accounts/finished.ts";
+import { invalidNotice } from "./accounts/invalid.ts";
 import { createRoom, currentSeat, previewRoom, reserveSeat } from "./accounts/seats.ts";
 import gateway from "./index";
 
 vi.mock("./accounts/guests.ts", () => ({ authenticateGuest: vi.fn() }));
+vi.mock("./accounts/finished.ts", () => ({ finishedNotice: vi.fn() }));
+vi.mock("./accounts/invalid.ts", () => ({ invalidNotice: vi.fn() }));
 vi.mock("./accounts/seats.ts", () => ({
   createRoom: vi.fn(),
   currentSeat: vi.fn(),
@@ -124,6 +128,34 @@ describe("卓への接続", () => {
       });
     }
     expect(send).toHaveBeenCalledTimes(2);
+  });
+  it("T20/T23 更新中に卓が清掃されたら解放と本人を照合し直して終了通知を返す", async () => {
+    const invalid = { kind: "invalid", reason: "bothMissing", at: Date.now() } as const;
+    vi.mocked(currentSeat).mockResolvedValueOnce(seat).mockResolvedValueOnce(null);
+    vi.mocked(finishedNotice).mockResolvedValueOnce(null);
+    vi.mocked(invalidNotice).mockResolvedValueOnce(invalid);
+    send.mockResolvedValueOnce(new Response(null, { status: 409 }));
+    const response = await post({ type: "refresh", roomId });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ room: null, finished: null, invalid, released: true });
+    expect(authenticateGuest).toHaveBeenCalledTimes(2);
+    expect(invalidNotice).toHaveBeenCalledWith(env.DB, guest.playerId, roomId, expect.any(Number));
+    expect(send).toHaveBeenCalledOnce();
+  });
+  it("T20/T21 更新中の失効や再着席、卓の障害を席解放とみなさない", async () => {
+    vi.mocked(currentSeat).mockResolvedValueOnce(seat).mockResolvedValueOnce(null);
+    vi.mocked(authenticateGuest).mockResolvedValueOnce(guest).mockResolvedValueOnce(null);
+    send.mockResolvedValueOnce(new Response(null, { status: 409 }));
+    expect((await post({ type: "refresh" })).status).toBe(401);
+    vi.mocked(currentSeat)
+      .mockResolvedValueOnce(seat)
+      .mockResolvedValueOnce({ ...seat, reservationId: "next" });
+    send.mockResolvedValueOnce(new Response(null, { status: 409 }));
+    expect((await post({ type: "refresh" })).status).toBe(409);
+    send.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    expect((await post({ type: "refresh" })).status).toBe(503);
+    expect(finishedNotice).not.toHaveBeenCalled();
+    expect(invalidNotice).not.toHaveBeenCalled();
   });
   it("T10/T13 認証後に改名・予約された未確定席を古い名前で復元しない", async () => {
     vi.mocked(currentSeat).mockResolvedValue({ ...seat, confirmed: false });
