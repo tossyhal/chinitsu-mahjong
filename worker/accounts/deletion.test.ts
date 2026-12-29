@@ -1415,6 +1415,89 @@ function restoreSource() {
   return db;
 }
 
+const dayMs = 86_400_000;
+
+test("T13/T20/T21 保持期間：セッション失効・通知回収・退会と90日後の再送を区別する", async () => {
+  for (const deleted of [false, true]) {
+    using db = restoreSource();
+    const store = sqlite(db);
+    const alice = await guest(store);
+    const bob = await enrolled(store);
+    const { room, members, result } = await finishEastMatch(store, alice.guest, bob.guest);
+    const stats = await playerStatistics(store, bob.guest, now);
+    assert.equal(stats?.overall.losses, 1);
+    if (deleted) assert.ok(await deleteAccount(store, alice.guest, null, now));
+    else {
+      const cookie = alice.cookie.split(";")[0];
+      const expiry = now + 30 * dayMs;
+      assert.ok(await authenticateGuest(store, cookie, expiry - 1));
+      assert.equal(await authenticateGuest(store, cookie, expiry), null);
+    }
+    const later = now + 90 * dayMs;
+    await purgeExpired(store, later);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM finished_notices").get()?.n, 0);
+    assert.equal(count(db, "result_receipts", "match_id", "match"), 1);
+    await finishMatch(store, room.reservation.roomId, "match", members, result, "east");
+    assert.equal(count(db, "result_receipts", "match_id", "match"), 1);
+    assert.equal(count(db, "players", "player_id", alice.guest.playerId), deleted ? 0 : 1);
+    const wins = db.prepare("SELECT wins FROM player_stats WHERE player_id = ?");
+    assert.equal(wins.get(alice.guest.playerId)?.wins, deleted ? undefined : 1);
+    assert.equal(count(db, "mode_stats", "player_id", alice.guest.playerId), deleted ? 0 : 1);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM finished_notices").get()?.n, 0);
+    assert.equal(await playerStatistics(store, bob.guest, later), null);
+    const login = await loginWithPasskey(store, null, bob.key, 1, later);
+    assert.ok(login);
+    assert.deepEqual(await playerStatistics(store, login.guest, later), stats);
+  }
+});
+
+test("T13 保持期間：別IDへの切替後は元のセッション期限から最終利用を判定できない", async () => {
+  using db = restoreSource();
+  const store = sqlite(db);
+  const source = await guest(store);
+  const target = await enrolled(store);
+  assert.ok(await loginWithPasskey(store, source.guest, target.key, 1, now + dayMs));
+  assert.equal(count(db, "sessions", "player_id", source.guest.playerId), 0);
+  assert.equal(count(db, "players", "player_id", source.guest.playerId), 1);
+  assert.equal(count(db, "player_stats", "player_id", source.guest.playerId), 1);
+});
+
+test("保持期間：500人・250戦ずつ30日間の継続利用と全員新規の保存量を比較する", (t) => {
+  for (const churn of [false, true]) {
+    using db = restoreSource();
+    const used = db.prepare(`SELECT (page_count - freelist_count) * page_size AS bytes
+      FROM pragma_page_count, pragma_freelist_count, pragma_page_size`);
+    const initial = Number(used.get()?.bytes);
+    const create = db.prepare(`INSERT INTO new_guests
+      VALUES (?, '合成ゲスト', ?, 1, ?, randomblob(32))`);
+    const record = db.prepare(`INSERT INTO match_results_scored
+      VALUES (?, randomblob(32), ?, ?, ?, 'deathmatch', 48000, NULL)`);
+    let players: string[] = [];
+    db.exec("BEGIN");
+    for (let day = 0; day < 30; day++) {
+      if (churn || day === 0) {
+        players = Array.from({ length: 500 }, () => {
+          const id = crypto.randomUUID();
+          create.run(id, crypto.randomUUID(), now + (day + 30) * dayMs);
+          return id;
+        });
+      }
+      for (let i = 0; i < players.length; i += 2)
+        record.run(crypto.randomUUID(), players[i], players[i + 1], players[i]);
+    }
+    db.exec("COMMIT");
+    const people = churn ? 15000 : 500;
+    for (const table of ["players", "sessions", "player_stats", "mode_stats"])
+      assert.equal(db.prepare(`SELECT count(*) AS n FROM ${table}`).get()?.n, people, table);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM result_receipts").get()?.n, 7500);
+    assert.equal(db.prepare("SELECT sum(wins) AS n FROM player_stats").get()?.n, 7500);
+    assert.equal(db.prepare("SELECT sum(losses) AS n FROM mode_stats").get()?.n, 7500);
+    const bytes = Number(used.get()?.bytes) - initial;
+    assert.ok(bytes > 0);
+    t.diagnostic(`${people} ID / 7500戦: SQLite使用量の増分 ${bytes} bytes`);
+  }
+});
+
 // 演習の正本は書き込みを止めたテスト内のDB。候補自身から鮮度は判定できない。
 function matchesRestore(current: DatabaseSync, path: string): boolean {
   current.prepare("ATTACH DATABASE ? AS candidate").run(`${pathToFileURL(path).href}?mode=ro`);
