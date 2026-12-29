@@ -117,7 +117,7 @@ export async function respondToRematch(
     const capacity = await createCapacity(db, receivedAt);
     if (capacity) {
       const day = Math.floor(receivedAt / 86_400_000);
-      await db
+      const request = db
         .prepare(
           `INSERT INTO rematch_requests
            SELECT r.room_id, me.session_id, vote.player_id IS NOT NULL AND vote.player_id <> me.player_id,
@@ -139,8 +139,17 @@ export async function respondToRematch(
           receivedAt,
           until,
           ...capacityBindings(capacity, receivedAt, false),
+        );
+      try {
+        await request.run();
+      } catch (error) {
+        if (
+          !(error instanceof Error) ||
+          (error.message !== "rematch capacity reached" &&
+            !error.message.startsWith("D1_ERROR: rematch capacity reached: SQLITE_CONSTRAINT"))
         )
-        .run();
+          throw error;
+      }
     }
   }
   // 競合・応答消失後も新しい卓を作り直さず、本人の現在の予約を返す。
