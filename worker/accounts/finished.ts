@@ -113,13 +113,19 @@ export async function finishedNotice(
   playerId: string,
   roomId: string | null,
   now: number,
-): Promise<{ seat: "A" | "B"; result: FinishedResult } | null> {
+): Promise<{ roomId: string; seat: "A" | "B"; result: FinishedResult } | null> {
   const row = await db
     .prepare(
-      `SELECT seat, result FROM finished_notices
+      `SELECT room_id AS roomId, seat, result FROM finished_notices
        WHERE player_id = ? AND (? IS NULL OR room_id = ?) AND ended_at > ? AND ended_at <= ?`,
     )
     .bind(playerId, roomId, roomId, now - noticeLifetimeMs, now)
-    .first<{ seat: "A" | "B"; result: string }>();
-  return row && { seat: row.seat, result: JSON.parse(row.result) as FinishedResult };
+    .first<{ roomId: string; seat: "A" | "B"; result: string }>();
+  return (
+    row && {
+      roomId: row.roomId,
+      seat: row.seat,
+      result: JSON.parse(row.result) as FinishedResult,
+    }
+  );
 }

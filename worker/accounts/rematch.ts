@@ -1,5 +1,6 @@
 import { admissibleCapacity, capacityBindings, createCapacity } from "./admission.ts";
 import type { Guest } from "./guests.ts";
+import type { RecoveryReservation } from "./recovery.ts";
 import type { GameMode } from "./seats.ts";
 
 interface RematchDatabase {
@@ -8,6 +9,43 @@ interface RematchDatabase {
       run(): Promise<unknown>;
       first<T>(): Promise<T | null>;
     };
+  };
+}
+
+type Member = { playerId: string; reservationId: string; nickname: string };
+
+export async function rematchPair(
+  db: RematchDatabase,
+  { roomId, playerId, reservationId }: RecoveryReservation,
+): Promise<{ mode: GameMode; members: { A: Member; B: Member } } | null> {
+  const pair = await db
+    .prepare(
+      `SELECT a.mode, a.player_id AS host, a.reservation_id AS hostId, pa.nickname AS hostName,
+              b.player_id AS visitor, b.reservation_id AS visitorId, pb.nickname AS visitorName
+       FROM seat_reservations a JOIN seat_reservations b ON a.room_id = b.room_id
+       JOIN players pa ON pa.player_id = a.player_id JOIN players pb ON pb.player_id = b.player_id
+       WHERE a.room_id = ? AND a.seat = 'A' AND b.seat = 'B'
+         AND a.confirmed = 1 AND b.confirmed = 1 AND a.mode = b.mode
+         AND a.rematch_of = b.rematch_of AND b.start_host = a.reservation_id AND b.start_day IS NOT NULL
+         AND ((a.player_id = ? AND a.reservation_id = ?) OR (b.player_id = ? AND b.reservation_id = ?))`,
+    )
+    .bind(roomId, playerId, reservationId, playerId, reservationId)
+    .first<{
+      mode: GameMode;
+      host: string;
+      hostId: string;
+      hostName: string;
+      visitor: string;
+      visitorId: string;
+      visitorName: string;
+    }>();
+  if (!pair) return null;
+  return {
+    mode: pair.mode,
+    members: {
+      A: { playerId: pair.host, reservationId: pair.hostId, nickname: pair.hostName },
+      B: { playerId: pair.visitor, reservationId: pair.visitorId, nickname: pair.visitorName },
+    },
   };
 }
 
@@ -39,9 +77,10 @@ export async function rematchState(
                    WHEN vote.session_id = me.session_id THEN 'waiting'
                    WHEN vote.player_id <> me.player_id THEN 'offered' ELSE 'open' END AS status
        ${offer}
-       LEFT JOIN seat_reservations seat ON seat.player_id = me.player_id AND seat.rematch_of = ?`,
+       LEFT JOIN seat_reservations seat ON seat.player_id = me.player_id
+         AND seat.rematch_of IS NOT NULL AND (? IS NULL OR seat.rematch_of = ?)`,
     )
-    .bind(playerId, sessionId, generation, previousRoom)
+    .bind(playerId, sessionId, generation, previousRoom, previousRoom)
     .first<{
       started: string | null;
       roomId: string | null;

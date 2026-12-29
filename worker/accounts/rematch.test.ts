@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { finishMatch, type FinishedResult } from "./finished.ts";
 import { createGuest } from "./guests.ts";
 import { releaseInvalid } from "./invalid.ts";
-import { rematchState, respondToRematch } from "./rematch.ts";
+import { rematchPair, rematchState, respondToRematch } from "./rematch.ts";
 import { purgeExpired } from "./retention.ts";
 import {
   confirmSeat,
@@ -149,6 +149,7 @@ for (const mode of ["deathmatch", "east", "half"] as const) {
     const next = await accept(A);
     assert.ok(next?.status === "started" && next.roomId !== roomId);
     assert.deepEqual(counts(db), started);
+    assert.deepEqual(await rematchState(store, A, null), next);
     clock.now += 86_400_000;
     await finish();
     assert.deepEqual(await accept(B), next);
@@ -188,6 +189,37 @@ test("T10 別接続で同時に同意しても同じ卓を返し、再戦の終�
     assert.equal((await respondToRematch(store, A, roomId, choice, released))?.status, "closed");
   assert.equal((await rematchState(store, B, first.roomId))?.status, "open");
   assert.deepEqual(counts(db), { ...pending, starts: 1 });
+});
+
+test("T10/T22 計上済みの再戦に限り、両席の現在の予約と名前を復元できる", async () => {
+  using db = new DatabaseSync(":memory:");
+  const { finish, store, A, B, roomId, members } = await fixture(db);
+  assert.equal(await rematchPair(store, members.A), null);
+  await finish();
+  await respondToRematch(store, B, roomId, "accept", released);
+  db.prepare("UPDATE players SET nickname = '北' WHERE player_id = ?").run(B.playerId);
+  const next = await respondToRematch(store, A, roomId, "accept", released);
+  assert.ok(next?.status === "started");
+  const a = await currentSeat(store, A.playerId);
+  const b = await currentSeat(store, B.playerId);
+  assert.ok(a && b);
+  const expected = {
+    mode: "east",
+    members: {
+      A: { playerId: A.playerId, reservationId: a.reservationId, nickname: "東" },
+      B: { playerId: B.playerId, reservationId: b.reservationId, nickname: "北" },
+    },
+  };
+  assert.deepEqual(await rematchPair(store, a), expected);
+  assert.deepEqual(await rematchPair(store, b), expected);
+  assert.equal(await rematchPair(store, { ...a, roomId }), null);
+  assert.equal(await rematchPair(store, { ...a, reservationId: b.reservationId }), null);
+  assert.equal(await rematchPair(store, { ...a, playerId: B.playerId }), null);
+  db.exec("UPDATE seat_reservations SET start_host = 'other' WHERE seat = 'B'");
+  assert.equal(await rematchPair(store, b), null);
+  db.prepare("UPDATE seat_reservations SET start_host = ? WHERE seat = 'B'").run(a.reservationId);
+  await releaseSeat(store, b);
+  assert.equal(await rematchPair(store, a), null);
 });
 
 test("T10 反映前・期限ちょうどの要求、古い受付や本人以外の同意・辞退は無効", async () => {
