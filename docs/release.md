@@ -121,10 +121,11 @@ PRのCI（[`.github/workflows/spec.yml`](../.github/workflows/spec.yml)、[`.git
 
 - **認証と公開範囲**：hostname-based AccessのメールOTPで個別明示許可し、アプリ側でもAccess JWTを検証します（Worker単位のAccessはWebSocket非対応のため不可）。`previewUrls: false` とします。
 - **環境変数（非公開で設定）**：`CHINITSU_TRIAL`（`closed`＝全拒否 / `players`＝許可者のみ / `guarded`＝Accessを維持した公開前検証）、`TRIAL_DB_ID`、`TRIAL_HOST`（ホスト名のみ）、`TEAM_DOMAIN`（`https://` から末尾スラッシュなし）、`POLICY_AUD`。`CHINITSU_TRIAL` が未指定ならローカル設定になります。試遊を指定して必要な値が欠けるとビルドに失敗します。`guarded` ではビルド時に公開用の `VITE_TURNSTILE_SITE_KEY` を指定し、`TURNSTILE_SECRET` はWorker secretのみに設定します。
-- **D1移行と予算・Cron**：専用の空D1へ `.mise/tasks/db-local` と同順同名の `0001`〜`0021` に加え、`worker/accounts/trial-budget.sql` を `0022_trial-budget.sql` として追加し `cf d1 migrations apply` で適用します。`guarded` を使う場合は、`0022_trial-budget.sql` の後に `worker/accounts/beta-capacity.sql` を `0023_beta-capacity.sql` として追加します。従来の受付上限（同時2卓・UTC日最大10対戦）は維持し、`0023` 適用後はUTC日ごとに新規ゲスト50人・待機室作成100回を上限とします。`players` に戻してもこの制限は残ります。上限に達しても進行卓を停止しません。書き込み予算は実残量ではなく、他用途や進行卓の予備を含む試算です。5分ごとのCronで席の照合・清掃を行い、日が変わったら予算の日付だけを更新します（`matches=0` の停止値は維持）。
+- **D1移行と予算・Cron**：専用の空D1へ `.mise/tasks/db-local` と同順同名の `0001`〜`0021` に加え、`worker/accounts/trial-budget.sql` を `0022_trial-budget.sql` として追加し `cf d1 migrations apply` で適用します。`guarded` を使う場合は、`0022_trial-budget.sql` の後に `worker/accounts/beta-capacity.sql` を `0023_beta-capacity.sql` として追加し、さらに `worker/accounts/usage-guard.sql` を `0024_usage-guard.sql` として適用します。従来の受付上限（同時2卓・UTC日最大10対戦）は維持し、`0023` 適用後はUTC日ごとに新規ゲスト50人・待機室作成100回を上限とします。`0024` 適用後は初期停止状態となり、新設トリガーでゲスト発行・部屋作成・通常開始・再戦同意を一括制限します（既存の進行卓や再戦の辞退は妨げません）。`players` や旧WorkerでもD1の制限は残ります。上限に達しても進行卓を停止しません。書き込み予算は実残量ではなく、他用途や進行卓の予備を含む試算です。5分ごとのCronで席の照合・清掃と日替わり時の予算日付更新を行い（`matches=0` の停止値は維持）、`guarded` ではあわせて使用量ガードの照会結果を記録します。
 - **公開前検証モード（`CHINITSU_TRIAL=guarded`）**：Accessを外さずメールOTP＋Access JWT検証を維持したまま公開前の保護を検証します。承認後に無料のTurnstile managedウィジェットを試遊ホスト限定で用意し、`TURNSTILE_SECRET` はリポジトリ外に権限 `600` の一時ファイルで置いて `cf deploy --no-provision --secrets-file` で反映します（秘密はログ・履歴・クライアントに含めません）。Turnstileは新規ゲスト発行のみ対象で `action`（`guest`）と `hostname` を検証し、トークンの再使用は不可とします（復帰にはTurnstileを要求しません）。あわせて接続元IP別に拠点ごとの概算制限（API・WebSocket開始 180回/分、ゲスト発行試行 5回/分）を適用します（共有IPでの影響に注意し、IP情報はDBへ保存しません）。通常枠の超過時は、ゲストCookieがある本人再照会・席照会・WebSocket接続に同じ大きさの予備枠を使います。制限機能の障害時もこの3経路では本人確認に進みます。セッションや席、本人別の接続制限は省略しません。
-- **使用量の手動確認（`mise run usage`）**：`cf` ログインが必要な読み取り専用タスクで、Cloudflare Analytics SQL APIからアカウント全体のUTC当日のWorkers呼び出し・D1読み書き・DO呼出の参考値を手動確認します。WorkersまたはD1の日次枠が80%以上で終了コード `2`、取得障害は終了コード `1` を返します。標本誤差や遅延があり、`0` でも未使用は保証されません。DOの保存行数・時間・容量は対象外のため別途確認が必要であり、実残量に基づく自動制御ではありません。
-- **配信前後の確認**：未コミットの変更がなく `main` がリモートの先端と一致することを確認し、`mise run build-wasm` で裁定エンジンを作り直します。試遊用の環境変数を設定し、`cf deploy --dry-run --no-provision` で成果物を確認します。初回は `closed` で配信し、未認証のページ・API・WebSocketがAccessで遮断され、プレビューURLが無効なことを確認してから `players` または `guarded`（`--secrets-file` 指定）へ切り替えます。切替後も同じ検査をします。運用中の受付停止には `matches=0` を使い、進行卓が残る間は `closed` にしません。
+- **自動監視（`guarded` 専用・実環境では未検証）**：公式 `cf` の `bindings.analyticsSql()` で [Analytics SQL](https://developers.cloudflare.com/analytics/sql-api/workers-binding/) を `USAGE_SQL` として追加します。APIトークンやPCの常時起動は不要ですが、アカウント全体のAnalyticsを読み取る権限の追加には別途承認が必要です。Cronだけが5分ごとに固定SQLでUTC当日分を集計し、受付の可否を更新します（§6）。
+- **使用量の手動確認（`mise run usage`）**：既存の `cf` ログインが必要な読み取り専用タスクのまま運用します。Cloudflare Analytics SQL APIからアカウント全体のUTC当日のWorkers呼び出し・D1読み書き・DO呼出の参考値を手動確認し、WorkersまたはD1の日次枠が80%以上で終了コード `2`、取得障害は終了コード `1` を返します。標本誤差や遅延があり、`0` でも未使用は保証されません。DOの保存行数・時間・容量は対象外のため別途確認が必要であり、実残量に基づく自動制御ではありません。
+- **配信前後の確認**：未コミットの変更がなく `main` がリモートの先端と一致することを確認し、`mise run build-wasm` で裁定エンジンを作り直します。試遊用の環境変数を設定し、`cf deploy --dry-run --no-provision` で成果物を確認します。初回は `closed` で配信し、未認証のページ・API・WebSocketがAccessで遮断され、プレビューURLが無効なことを確認してから `players` または `guarded`（`--secrets-file` 指定）へ切り替えます。切替後も同じ検査をします。運用中の受付停止には§6の移行段階に合った手順を使い、進行卓が残る間は `closed` にしません。
 - **参加者への案内**：利用前にAccess許可が必要です。別端末は別ゲスト扱いとなり、招待URLが開けないときは6桁コードを使います。Accessの有効期間は試遊時間より長く設定し、期限が近い場合は対戦前に再認証します。期限切れで再接続できない場合は、ページ自体を再読み込みしてメールで再認証してください。切断の猶予は延長されません。実機でも期限切れからの復帰を確認します。
 
 #### 既存の試遊用D1を `guarded` に移行するとき
@@ -140,6 +141,21 @@ SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name GLOB 'beta_*' ORD
 ```
 
 移行名は `0023_beta-capacity.sql`、初期上限は `50` と `100` です。トリガーは `beta_capacity_monotonic`、`beta_capacity_no_delete`、`beta_capacity_no_replace`、`beta_count_guest`、`beta_count_room` の5件を確認します。
+
+#### 移行 `0024`（`usage-guard`）を適用するとき
+
+1. AccessとTurnstileを維持し、専用D1に席予約（`seat_reservations`）がないこと、および移行履歴が `0023_beta-capacity.sql` まで適用済みであることを確認します。
+2. 同じ移行ディレクトリに `worker/accounts/usage-guard.sql` を `0024_usage-guard.sql` として追加し、`cf d1 migrations apply` で未適用分だけを反映します。適用直後は初期停止（`stopped = 1`）です。
+3. `cf d1 query` で移行履歴と初期停止状態を確認します。確認できない場合は配信・再開を中止します。
+
+```sql
+SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1;
+SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name GLOB 'usage_guard_*' ORDER BY name;
+SELECT id, checked_at, status, stopped FROM usage_guard WHERE id = 1;
+SELECT COUNT(*) AS open FROM usage_open;
+```
+
+移行名は `0024_usage-guard.sql`、トリガーは `usage_guard_guest`、`usage_guard_rematch`、`usage_guard_room`、`usage_guard_start` の4件です。`usage_guard` は `id = 1`・`stopped = 1`、`usage_open` は `0` 件であることを確認します。再開は `guarded` のCronで最新照会が `status = 'ok'` となった後、§6の再開手順と承認を経て行います。
 
 ### 現状のローカル専用設定と本番用に確認が必要な項目
 
@@ -171,7 +187,7 @@ SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name GLOB 'beta_*' ORD
 - **容量による受付制限（ローカル模擬のみ検証済）**：UTC 0時（日本時間9時）を日次区切りとし、部屋作成時・準備確定による開始保存前・再戦同意時に、待機中・未確定を含む同時卓数、日次総開始数、資源別余裕（日初 `remaining` − 当日開始分 − 当日次局分 − 固定 `reserved`）を検査します。進行中の卓の復帰・操作・配牌・精算・終了処理は新規上限とは別扱いです。
 - **現時点の制限**：実サービスの残量自動取得と本番の停止点は未対応です。無料枠が枯渇するとDOの起動やD1クエリが失敗し得るため、枯渇後の最終書き込みを前提にせず、下記の復旧手順に従います。枠切れや障害で続行不能な対戦をプレイヤーの切断負けとして扱わず、確定済みの結果の有無を先に照合します。
 
-- **公開前検証**：`guarded` は拠点・IP別にAPIと接続開始を毎分180回、新規ゲストの安全確認を毎分5回に制限します（概算、復帰予備は§5）。`0023` 適用後の新規ゲストはUTC日50人、待機室の新設は同100回までです。
+- **公開前検証**：`guarded` は拠点・IP別にAPIと接続開始を毎分180回、新規ゲストの安全確認を毎分5回に制限します（概算、復帰予備は§5）。`0023` 適用後の新規ゲストはUTC日50人、待機室の新設は同100回までです。`0024` 適用後は次の警戒値を併用します。
 
 ### 予算の更新と新規受付の停止
 
@@ -181,9 +197,42 @@ SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name GLOB 'beta_*' ORD
 - 各資源には `remaining`（日初の値）、`reserved`、`perMatch`（正の整数）、`perResume` が必須です。`perNextHand` は省略時0。数値はすべて非負の安全な整数とします。復帰用の予備費は `reserved` にも見込みます。
 - 当日の正しい予算で `matches` を0にする方法は新規受付を止める候補です。既存卓の全書き込みを止める操作ではなく、本番では未検証です。D1の枠が尽きると予算自体を書き換えられないため、枯渇前に止める手段と、D1に依存しない緊急停止手順を用意します。
 
-#### 検証用の新規受付を止める・再開する（移行 `0023` 以降）
+#### 検証用の新規受付を止める・再開する（移行 `0024`：`usage_guard`）
 
-`mise run usage` が警告したら他用途を含めた残量と進行卓を確認します。余裕を確認できない場合、承認を得て専用D1で次を実行し、両行の値を照合します。`matches` だけでは新規ゲストを止められません。いずれの停止値も日付をまたいで残ります。
+| アカウント全体のUTC当日分 | 限定検証の警戒値 |
+| --- | ---: |
+| Workers呼び出し | 50,000回 |
+| D1読み取り | 2,500,000行 |
+| D1書き込み | 50,000行 |
+| DO呼び出し（課金単位とは異なる参考値） | 50,000回 |
+
+いずれかが警戒値以上なら `limit`、超過を検出せずに取得不能や不正応答があれば `unknown`、全項目が警戒値未満なら `ok` です。無料枠の50%を目安にした仮の値で、本番の停止点ではありません。標本誤差や反映遅延があり、DOの保存行数・実行時間・容量等も対象外です。無料枠の枯渇を防ぎ切れる保証はありません。
+
+`usage_guard` の `checked_at` は最新の照会時刻（Unix秒）、`status` はその結果です。`usage_open` が1行になるのは `stopped=0` かつ `status='ok'` で照会から900秒未満の間だけです（未来時刻は不可）。`limit`・`unknown`・15分以上の更新断・手動停止はいずれも正常化や日替わりで自動再開しません。更新が途絶えた場合は `stopped=0` のままでも受付が止まるので、`open` を定期的に確認します。Cronが成功しても `limit` で停止していることがあります。UTC日替わり直後も、集計対象がない場合の応答と受付状態を確認します。
+
+確認SQL：
+
+```sql
+SELECT id, checked_at, status, stopped FROM usage_guard WHERE id = 1;
+SELECT COUNT(*) AS open FROM usage_open;
+```
+
+停止SQL（承認を得て実行し、確認SQLで `stopped = 1`・`open = 0` を確認）：
+
+```sql
+UPDATE usage_guard SET stopped = 1 WHERE id = 1;
+```
+
+再開SQL（人の承認を得て、原因解消・残量枠・最新の計測結果・当日予算・進行卓を確認したうえで実行し、更新件数1件と確認SQLで `stopped = 0`・`open = 1` を確認）：
+
+```sql
+UPDATE usage_guard SET stopped = 0
+WHERE id = 1 AND status = 'ok' AND checked_at BETWEEN unixepoch() - 899 AND unixepoch();
+```
+
+#### 検証用の新規受付を止める・再開する（移行 `0023` の手順・`0024` とは別管理）
+
+`0023` 側の件数上限や `matches` を個別に止める場合（または `0024` 未適用時）の手順です。`mise run usage` が警告したら他用途を含めた残量と進行卓を確認します。余裕を確認できない場合、承認を得て専用D1で次を実行し、両行の値を照合します。`matches` だけでは新規ゲストを止められません。いずれの停止値も日付をまたいで残ります。
 
 ```sql
 UPDATE beta_capacity SET guest_limit = 0, room_limit = 0 WHERE id = 1;
@@ -201,7 +250,7 @@ UPDATE beta_capacity SET guest_limit = 50, room_limit = 100 WHERE id = 1;
 
 区分ごとの期限と回収条件は[データ保持の現状と候補](retention.md)を参照してください。運用上の必須制約は次のとおりです。
 
-- 独立巡回（`scheduled`）は1回あたり最大8席の復旧照合と、期限切れ行の各表最大32件の回収を独立して行います（ローカル既定では外部Cron未設定、限定試遊では5分毎に巡回と予算日付のみ更新）。
+- 独立巡回（`scheduled`）は1回あたり最大8席の復旧照合と、期限切れ行の各表最大32件の回収を独立して行います（ローカル既定では外部Cron未設定、限定試遊では5分毎に巡回と予算日付を更新し、`guarded` ではあわせて使用量ガードを更新）。
 - 席予約中（`seat_reservations` に存在するID）は清掃対象にしません。
 - 確定済み結果の再送を受け付ける間は、重複防止の照合記録（`result_receipts`）を削除しません。
 - セッションの失効はゲストIDや戦績の削除ではありません。また、アプリ上のアカウント削除は事業者側バックアップからの消去とは別扱いです。
@@ -209,7 +258,7 @@ UPDATE beta_capacity SET guest_limit = 50, room_limit = 100 WHERE id = 1;
 ### 障害時の復旧と再開条件
 
 - **初動**：新規受付を止め、影響範囲、最後に確認できた正常版、移行状況を記録します。利用者には「新しい対戦の受付を停止しています。対戦中は降参せず、接続が戻ったら状況を更新してください。戦績の反映待ちが続く場合は、招待URLや認証情報を送らずにご連絡ください」など、状況に合わせて案内します。
-- **配信の切り戻し**：旧版で現在のD1スキーマ、卓の保存形式、接続中のクライアントを扱えるかを先に確認します。互換性が不明なら旧版を配信せず、受付を止めたまま復旧方法を決めます。コードの切り戻しとDBの復元は別操作です。本番の切り戻し手順は未整備・未検証で、実施には別途承認が必要です。
+- **配信の切り戻し**：旧版で現在のD1スキーマ、卓の保存形式、接続中のクライアントを扱えるかを先に確認します。互換性が不明なら旧版を配信せず、受付を止めたまま復旧方法を決めます。`0024` 適用後は、切り戻し前に `stopped=1` と `open=0` を確認します。監視に対応しない旧Workerへ戻してもD1の停止は解除せず、監視が復旧するまで再開しません。コードの切り戻しとDBの復元は別操作です。本番の切り戻し手順は未整備・未検証で、実施には別途承認が必要です。
 
 - **卓・D1間の不整合からの自動復旧（ローカル検証済）**：戦績登録前後の停止、席解放失敗、卓未達の予約、再戦開始の未達、戦績反映待ち退会申請の途中停止は、独立巡回（`scheduled`）が卓と照合して復旧します。確定済みの対戦結果があれば同じ対戦IDで二重加算せず照合し、続行できない未終了卓はサービス障害による無効試合として両席を解放します。対戦中にAlarm予約が失われた場合は元の期限で再設定します。ただし、保存後に受付を開始できないまま片側の切断期限を過ぎていた場合、独立照合では切断負けにせずサービス障害による無効試合とします。読み込みや同期の失敗だけで勝敗や無効を確定してはいけません。
 - **バックアップ復元時の照合（ローカル合成データのみ演習済）**：詳細は[復元演習](restore.md)を参照してください。古いバックアップをそのまま戻すと、退会者のセッション復活や相手の戦績巻き戻りが起きるため、書き込み停止時点の最新と確認できた完全なDBを基準に隔離した復元候補と全表全行を比較します。

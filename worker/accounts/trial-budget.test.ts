@@ -8,7 +8,7 @@ import { URL } from "node:url";
 import { admitStart, CapacityUnavailable, createCapacity, reserveNextHand } from "./admission.ts";
 import { createGuest } from "./guests.ts";
 import { confirmSeat, createRoom, releaseSeat, reserveSeat } from "./seats.ts";
-import { rollTrialBudget } from "./trial-budget.ts";
+import { recordUsage, rollTrialBudget } from "./trial-budget.ts";
 
 const dayMs = 86_400_000;
 const migrations = [
@@ -99,6 +99,56 @@ async function pair(db: DatabaseSync, now: number) {
   ] as const;
   return { room, seat, args };
 }
+
+test("監視の正常値は有効な受付だけを延長し、警告・取得不能・手動停止・失効は解除しない", async () => {
+  using db = setup();
+  db.exec(trialSql);
+  db.exec(readFileSync(new URL("./beta-capacity.sql", import.meta.url), "utf8"));
+  db.exec(readFileSync(new URL("./usage-guard.sql", import.meta.url), "utf8"));
+  const store = sqlite(db);
+  let now = Math.floor(Date.now() / dayMs) * 86400 + 86100;
+  db.function("unixepoch", () => now);
+  const open = () => !!db.prepare("SELECT 1 FROM usage_open").get();
+  const resume = () => db.exec("UPDATE usage_guard SET stopped = 0 WHERE id = 1");
+  const check = (status: "ok" | "limit" | "unknown", at = now) =>
+    recordUsage(store, at * 1000, status);
+  await check("ok");
+  assert.equal(open(), false);
+  resume();
+  assert.equal(open(), true);
+  now += 899;
+  await check("ok");
+  await rollTrialBudget(store, now * 1000);
+  now += 1;
+  assert.equal(open(), true);
+  for (const status of ["limit", "unknown"] as const) {
+    await check(status);
+    assert.equal(open(), false);
+    now += 300;
+    await check("ok");
+    assert.equal(open(), false);
+    resume();
+    assert.equal(open(), true);
+  }
+  await check("limit", now - 1);
+  assert.equal(open(), false);
+  await check("ok");
+  assert.equal(open(), false);
+  resume();
+  db.exec("UPDATE usage_guard SET stopped = 1 WHERE id = 1");
+  now += 1;
+  await check("ok");
+  assert.equal(open(), false);
+  resume();
+  await check("ok", now - 300);
+  now += 899;
+  assert.equal(open(), true);
+  now += 1;
+  assert.equal(open(), false);
+  await check("ok");
+  assert.equal(open(), false);
+  await assert.rejects(check("ok", NaN), RangeError);
+});
 
 test("試遊DBの移行は未設定の予算に日次・同時卓・2資源の上限を設定する", () => {
   using db = setup();

@@ -16,9 +16,10 @@ impl.Bind(ref.component("client")) {
 }
 
 impl.Bind(ref.component("gateway")) {
-    owns = [impl.glob("worker/abuse.ts"), impl.glob(".mise/tasks/usage")]
+    owns = [impl.glob("worker/abuse.ts"), impl.glob("worker/usage.ts"), impl.glob(".mise/tasks/usage")]
     code = [
         impl.file(".mise/tasks/usage", "アカウント全体の当日の呼び出し・D1読み書き概算を読み取り専用で照会する。")
+        impl.symbol("readUsage", "worker/usage.ts")
         impl.symbol("limitApi", "worker/abuse.ts")
         impl.symbol("verifyGuest", "worker/abuse.ts")
         impl.file("worker/trial.ts", "公開前検証の入口ではAccessの確認後、API・WebSocketの頻度を制限し、新規登録の検証を指定する。")
@@ -37,19 +38,28 @@ impl.Bind(ref.component("gateway").operation("admit")) {
 }
 
 impl.Bind(ref.component("accounts")) {
-    owns = [impl.glob("worker/accounts/beta-capacity.sql")]
-    code = [impl.file("worker/accounts/beta-capacity.sql", "ゲストと待機室の新設件数を、各作成と同じSQL文でUTC日ごとに計上する。")]
+    owns = [impl.glob("worker/accounts/beta-capacity.sql"), impl.glob("worker/accounts/usage-guard.sql")]
+    code = [
+        impl.file("worker/accounts/beta-capacity.sql", "ゲストと待機室の新設件数を、各作成と同じSQL文でUTC日ごとに計上する。")
+        impl.file("worker/accounts/usage-guard.sql", "停止中と監視失効時は新規ゲスト・部屋作成・開始・再戦同意を書き込み時に拒否する。")
+        impl.symbol("recordUsage", "worker/accounts/trial-budget.ts")
+    ]
 }
 
 impl.Bind(ref.requirement("t22")) {
     verified_by = [
         impl.file("worker/accounts/beta-capacity.test.ts", "新規発行と待機室の上限に達しても、参加・開始・次局・精算・再戦を妨げない。")
-        impl.file("worker/trial.test.ts", "通常枠の超過時は復帰用の予備枠を先に確認する。")
+        impl.file("worker/trial.test.ts", "通常枠の超過時は復帰用の予備枠を先に確認し、監視の障害時も席を巡回する。")
+        impl.file("worker/accounts/usage-guard.test.ts", "監視の停止が新規受付と再戦同意を拒否し、既存卓の復帰・次局・精算・解放を妨げないことを確認する。")
         impl.file("worker/abuse.test.ts", "復帰用の頻度制限が故障したときは本人確認に進む。")
     ]
 }
 
 impl.Bind(ref.constraint("free_plan")) {
-    verified_by = [impl.file("worker/accounts/beta-capacity.test.ts", "ゲストと待機室の新設枠を別接続の競合・日替わり・停止・再試行・再戦を含めて検査する。")]
-    unverified = [impl.Gap { reason = "使用量の手動確認には標本誤差と遅延があり、実残量に基づく自動停止やDOの全資源の集計は行わない。" }]
+    verified_by = [
+        impl.file("worker/accounts/beta-capacity.test.ts", "ゲストと待機室の新設枠を別接続の競合・日替わり・停止・再試行・再戦を含めて検査する。")
+        impl.file("worker/usage.test.ts", "UTC当日の概算の警戒値、欠損・取得障害・遅延時の判定を検査する。")
+        impl.file("worker/accounts/trial-budget.test.ts", "警告、取得不能、手動停止や監視の失効後に正常な集計が届いても自動再開しない。")
+    ]
+    unverified = [impl.Gap { reason = "使用量の照会には標本誤差と遅延があり、DOの保存行数・実行時間・容量や本番停止点の妥当性は確認できない。" }]
 }
