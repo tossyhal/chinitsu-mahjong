@@ -2,8 +2,12 @@ import ael.ref
 import ael.impl
 
 impl.Bind(ref.component("accounts")) {
-    owns = [impl.glob("worker/accounts/admission.ts"), impl.glob("worker/accounts/admission.sql")]
-    code = [impl.symbol("hasCapacity", "worker/accounts/admission.ts")]
+    owns = [impl.glob("worker/accounts/admission.ts"), impl.glob("worker/accounts/admission.sql"), impl.glob("worker/accounts/capacity.sql")]
+    code = [
+        impl.symbol("hasCapacity", "worker/accounts/admission.ts")
+        impl.symbol("admitStart", "worker/accounts/admission.ts")
+        impl.file("worker/accounts/capacity.sql", "日次の開始受付数と予約ごとの計上を一括で更新する。")
+    ]
 }
 
 impl.Bind(ref.component("accounts").operation("authorize")) {
@@ -15,12 +19,28 @@ impl.Bind(ref.component("accounts").operation("authorize")) {
     unverified = [impl.Gap { reason = "本番D1の計上行数、Gatewayでの照合順、頻度上限の実運用での妥当性はこの試験の対象外。" }]
 }
 
+impl.Bind(ref.component("gateway").operation("admit")) {
+    verified_by = [impl.file("worker/room-gateway.test.ts", "部屋の作成と準備で枠不足と他の障害を区別し、内部の残量やエラーを返さない。")]
+}
+
+impl.Bind(ref.component("table")) {
+    code = [impl.file("worker/table/room.ts", "両席の準備が揃った時に開始枠を確保し、保存済みの開始を復旧する際には再計上しない。")]
+}
+
 impl.Bind(ref.constraint("free_plan")) {
-    verified_by = [impl.file("worker/accounts/admission.test.ts", "日次対戦数・同時卓数と資源別の模擬残量から新規受付の可否を判定し、500 DAUの計画値と局ごとの保存行数の試算を比較する。")]
-    unverified = [impl.Gap { reason = "実際の残量の取得、停止基準、予約の共有と運用時の再判定は未検証。" }]
+    verified_by = [
+        impl.file("worker/accounts/admission.test.ts", "日次対戦数・同時卓数と資源別の模擬残量から新規受付の可否を判定し、500 DAUの計画値と局ごとの保存行数の試算を比較する。")
+        impl.file("worker/accounts/capacity.test.ts", "日次と同時卓の上限、資源別予備、日付の切替と予算変更時の書き込み条件を検査する。")
+    ]
+    unverified = [impl.Gap { reason = "実サービスの残量取得と停止基準、次局前の予備再評価、再戦時の枠確保は未検証。" }]
 }
 
 impl.Bind(ref.requirement("t22")) {
-    verified_by = [impl.file("worker/accounts/admission.test.ts", "模擬残量で作成・開始・再戦を止め、進行卓の復帰を優先する。")]
+    verified_by = [
+        impl.file("worker/accounts/admission.test.ts", "模擬残量で作成・開始・再戦を止め、進行卓の復帰を優先する。")
+        impl.file("worker/accounts/capacity.test.ts", "複数接続からの作成・開始の競合、応答消失、同じ両席の再送と別予約への交代を照合する。")
+        impl.file("tests/table.test.mjs", "模擬予算で部屋の作成と対戦の開始を止め、準備の再試行・進行中の復帰と精算を実通信で確認する。")
+        impl.file("src/client.test.tsx", "新規受付の停止を通信障害と区別して案内し、同じ待機室で準備をやり直せる。")
+    ]
     unverified = [impl.Gap { reason = "既存卓の保存障害・戦績回収・続行不能卓の無効化・席解放はこの試験の対象外。" }]
 }

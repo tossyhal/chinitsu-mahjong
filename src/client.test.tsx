@@ -967,6 +967,35 @@ it.each(["replaced", "4001", "rejected", "unconfirmed"])(
   },
 );
 
+it("T22 新規受付の停止中は通信障害と区別し、準備失敗後も同じ待機室で再試行できる", async () => {
+  const app = setup();
+  app.reply(session);
+  app.reply({ room: null });
+  await app.client.start();
+  app.reply({ error: "capacity" }, 503);
+  await app.client.run({ type: "create" });
+  expect(app.state.room).toBeNull();
+  expect(app.state.error).toContain("部屋の作成");
+  expect(sockets).toHaveLength(0);
+  app.reply({ error: "request_failed" }, 503);
+  await app.client.run({ type: "create" });
+  expect(app.state.error).toContain("通信");
+  app.reply({ room });
+  await app.client.run({ type: "create" });
+  sockets[0].message({ type: "lobby", connectionId, room, generation: 2 });
+  app.reply({ error: "capacity" }, 503);
+  await app.client.run({ type: "ready" });
+  expect(app.state.error).toContain("対戦の開始");
+  expect(app.state.room).toEqual(room);
+  expect(app.state.busy).toBe(false);
+  const count = app.requests.length;
+  app.reply({ room });
+  await app.client.run({ type: "ready" });
+  expect(app.requests).toHaveLength(count + 1);
+  expect(app.requests.at(-1)?.body).toMatchObject({ type: "ready", connectionId });
+  expect(app.state.error).toBe("");
+});
+
 it("待機室の再接続後は新しい接続IDを受け取るまで準備できない", async () => {
   const app = await resume();
   const old = sockets[0];

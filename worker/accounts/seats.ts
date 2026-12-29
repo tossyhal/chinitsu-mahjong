@@ -1,3 +1,9 @@
+import {
+  admissibleCapacity,
+  capacityBindings,
+  CapacityUnavailable,
+  createCapacity,
+} from "./admission.ts";
 import type { Guest } from "./guests.ts";
 
 export type GameMode = "deathmatch" | "east" | "half";
@@ -16,7 +22,7 @@ export type Invite = { token: string } | { code: string };
 
 interface SeatDatabase {
   prepare(sql: string): {
-    bind(...values: (string | number | Uint8Array)[]): {
+    bind(...values: (string | number | Uint8Array | null)[]): {
       first<T>(): Promise<T | null>;
     };
   };
@@ -51,6 +57,18 @@ export async function createRoom(
   mode: GameMode = "deathmatch",
 ): Promise<{ reservation: Reservation; token: string; code: string } | null> {
   const { playerId, sessionId, generation, nickname } = guest;
+  const capacity = await createCapacity(db, now);
+  if (!capacity) {
+    const eligible = await db
+      .prepare(
+        `SELECT 1 WHERE ${activeGuest}
+         AND NOT EXISTS (SELECT 1 FROM seat_reservations WHERE player_id = ?)`,
+      )
+      .bind(sessionId, playerId, generation, now, nickname, playerId)
+      .first();
+    if (!eligible) return null;
+    throw new CapacityUnavailable();
+  }
   const roomId = crypto.randomUUID();
   const reservationId = crypto.randomUUID();
   const expiresAt = now + waitingTime;
@@ -64,7 +82,7 @@ export async function createRoom(
       .prepare(
         `INSERT INTO seat_reservations
            (room_id, reservation_id, player_id, seat, expires_at, token_hash, code, mode)
-         SELECT ?, ?, ?, 'A', ?, ?, ?, ? WHERE ${activeGuest}
+         SELECT ?, ?, ?, 'A', ?, ?, ?, ? WHERE ${activeGuest} AND ${admissibleCapacity}
          ON CONFLICT DO NOTHING RETURNING reservation_id`,
       )
       .bind(
@@ -80,6 +98,7 @@ export async function createRoom(
         generation,
         now,
         nickname,
+        ...capacityBindings(capacity, now, false),
       )
       .first();
     if (created) {
@@ -94,11 +113,28 @@ export async function createRoom(
       };
       return { reservation, token, code };
     }
-    const collision = await db
-      .prepare("SELECT 1 FROM seat_reservations WHERE code = ? OR token_hash = ?")
-      .bind(code, hash)
-      .first();
-    if (!collision) return null;
+    const status = await db
+      .prepare(
+        `SELECT EXISTS (SELECT 1 WHERE ${activeGuest}
+                  AND NOT EXISTS (SELECT 1 FROM seat_reservations WHERE player_id = ?)) AS eligible,
+                ${admissibleCapacity} AS available,
+                EXISTS (SELECT 1 FROM seat_reservations WHERE code = ? OR token_hash = ?) AS collision`,
+      )
+      .bind(
+        sessionId,
+        playerId,
+        generation,
+        now,
+        nickname,
+        playerId,
+        ...capacityBindings(capacity, now, false),
+        code,
+        hash,
+      )
+      .first<{ eligible: number; available: number; collision: number }>();
+    if (!status?.eligible) return null;
+    if (!status.available) throw new CapacityUnavailable();
+    if (!status.collision) return null;
   }
   return null;
 }

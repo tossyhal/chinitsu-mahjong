@@ -40,6 +40,7 @@ function setup(path = ":memory:") {
     "passkeys",
     "challenges",
     "seat-login",
+    "capacity",
   ]) {
     db.exec(readFileSync(new URL(`./${name}.sql`, import.meta.url), "utf8"));
   }

@@ -151,6 +151,24 @@ before(async () => {
     BEGIN SELECT RAISE(ABORT, 'reconciliation unavailable'); END;
   `,
   );
+  // 予算の切り替えは隔離したDB内だけで行い、製品に設定用APIを作らない。
+  appendFileSync(
+    join(directory, "worker/accounts/capacity.sql"),
+    `
+    CREATE TRIGGER change_budget AFTER INSERT ON players
+    WHEN NEW.nickname IN ('一卓分', '予備不足', '一戦分', '制限解除')
+    BEGIN
+      UPDATE admission_capacity SET budget = CASE WHEN NEW.nickname = '制限解除' THEN NULL
+        ELSE json_object('day', unixepoch() / 86400, 'matches', starts + 1,
+          'tables', CASE WHEN NEW.nickname = '一卓分' THEN 1 ELSE 10 END,
+          'resources', json_array(json_object(
+            'remaining', (starts + 1) * 100 + 10, 'perMatch', 100, 'perResume', 2,
+            'reserved', CASE WHEN NEW.nickname = '予備不足' THEN 11 ELSE 10 END))) END
+      WHERE id = 1;
+      SELECT RAISE(ABORT, 'missing budget') WHERE changes() <> 1;
+    END;
+  `,
+  );
   execFileSync("./.mise/tasks/db-local", { cwd: directory, stdio: "ignore" });
   server = spawn(
     "./node_modules/.bin/cf",
@@ -202,6 +220,51 @@ const local = "http://localhost:8787";
 const session = (body, cookie = "", status = 200) => post("session", body, cookie, status, local);
 const pass = (body, cookie = "", status = 200) => post("passkey", body, cookie, status, local);
 const pair = (response) => response.headers.get("Set-Cookie").split(";", 1)[0];
+
+test("T22 模擬残量で作成・開始を止め、準備の再試行と進行卓の復帰・精算を認める", async () => {
+  const host = await guest("部屋主");
+  const visitor = await guest("参加者");
+  const other = await guest("別卓");
+  await guest("一卓分");
+  try {
+    const { room, invitation, stored } = await trackTable(() => host.call("create"));
+    const { roomId } = room;
+    assert.deepEqual(await other.call("create", {}, 503), { error: "capacity" });
+    assert.equal((await other.call("refresh")).room, null);
+    const joined = await visitor.call("join", { roomId, invite: { code: invitation.code } });
+    const { revision } = joined.room;
+    const a = host.connect(roomId);
+    const b = visitor.connect(roomId);
+    const [left, right] = await Promise.all([a.next("lobby"), b.next("lobby")]);
+    await host.call("ready", { roomId, revision, connectionId: left.connectionId });
+    await Promise.all([a.next("lobby"), b.next("lobby")]);
+    await guest("予備不足");
+    assert.deepEqual(await other.call("create", {}, 503), { error: "capacity" });
+    const ready = { roomId, revision, connectionId: right.connectionId };
+    assert.deepEqual(await visitor.call("ready", ready, 503), { error: "capacity" });
+    await scheduled();
+    const waiting = (await visitor.call("refresh")).room;
+    assert.equal(waiting.status, "waiting");
+    assert.deepEqual(waiting.ready, { A: true, B: false });
+    assert.deepEqual(stored(), { room: 1, hand: 0 });
+
+    await guest("一戦分");
+    await visitor.call("ready", ready);
+    const { A } = await frames(a, b);
+    assert.deepEqual(await other.call("create", {}, 503), { error: "capacity" });
+    const resumed = host.connect(roomId);
+    const { snapshot } = await resumed.next("snapshot");
+    assert.equal(snapshot.decision.receiptId, A.decision.receiptId);
+    const { matchId, handId, version } = snapshot;
+    resumed.send({ type: "surrender", matchId, handId, version });
+    await Promise.all([resumed.next("ended"), b.next("ended")]);
+    assert.equal((await visitor.statistics()).overall.wins, 1);
+    assert.equal((await host.call("refresh")).room, null);
+    assert.deepEqual(await other.call("create", {}, 503), { error: "capacity" });
+  } finally {
+    await guest("制限解除");
+  }
+});
 
 test("T13/T21 パスキーの登録・復帰・切替と中断、本人確認失敗、再送、失効を実通信で検査する", async () => {
   const resume = { type: "resume" };

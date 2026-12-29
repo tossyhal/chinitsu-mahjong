@@ -804,6 +804,19 @@ export function createClient(onState: (state: State) => void) {
           if (error instanceof Response && error.status === 401) status = 401;
         }
       }
+      if ((type === "create" || type === "ready") && cause instanceof Response && status === 503) {
+        const data: unknown = await cause.json().catch(() => null);
+        if (signal.aborted) return;
+        if (object(data) && data.error === "capacity") {
+          update({
+            error:
+              type === "create"
+                ? "今は部屋の作成を受け付けていません。時間をおいてお試しください。"
+                : "今は対戦の開始を受け付けていません。時間をおいてもう一度準備してください。",
+          });
+          return;
+        }
+      }
       if (status === 401) {
         if (!state.session && type === "refresh") return;
         reset({ session: null, error: "セッションが切れました。更新してください。" });
