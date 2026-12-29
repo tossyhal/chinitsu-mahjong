@@ -2,14 +2,40 @@ import type { LobbyCommand, LobbyProps, RoomView } from "./protocol";
 
 export type LobbyContext = Pick<
   LobbyProps,
-  "session" | "passkeysAvailable" | "room" | "preview" | "busy" | "error" | "statistics"
->;
-type PasskeyConfirmation = {
-  type: "registerPasskey" | "loginPasskey";
+  | "session"
+  | "passkeysAvailable"
+  | "keySlots"
+  | "room"
+  | "preview"
+  | "busy"
+  | "error"
+  | "statistics"
+> &
+  Partial<Pick<LobbyProps, "connected">>;
+type PasskeyOwner = {
   key: object;
   session: NonNullable<LobbyContext["session"]>;
   nickname: string;
   registered: boolean | undefined;
+};
+type PasskeyConfirmation = PasskeyOwner &
+  (
+    | { type: "registerPasskey" | "loginPasskey" }
+    | { type: "addPasskey"; managementKey: object }
+    | { type: "removePasskey"; managementKey: object; slot: number }
+  );
+export type ManagedPasskeyConfirmation = Extract<
+  PasskeyConfirmation,
+  { type: "addPasskey" | "removePasskey" }
+>;
+type PasskeyManagement = {
+  key: object;
+  session: NonNullable<LobbyContext["session"]>;
+  nickname: string;
+  slots: readonly number[];
+  source: readonly number[];
+  busy: boolean;
+  connected: boolean | undefined;
 };
 type Confirmation = { type: "ready" | "leave"; roomKey: string } | PasskeyConfirmation;
 type Pending = { type: LobbyCommand["type"]; snapshot: string; error: string; sawBusy: boolean };
@@ -24,6 +50,7 @@ export type LobbyState = {
   pending: Pending | null;
   confirmation: Confirmation | null;
   rename: Rename | null;
+  management: PasskeyManagement | null;
 };
 export type LobbyEvent =
   | { type: "sync" }
@@ -33,10 +60,21 @@ export type LobbyEvent =
   | { type: "editRename"; nickname: string }
   | { type: "registerInstead"; key: object }
   | { type: "confirmPasskey"; key: object }
+  | { type: "cancelPasskey"; key: object }
+  | {
+      type: "managePasskey";
+      key: object;
+      command: { type: "addPasskey" | "closePasskeys" } | { type: "removePasskey"; slot: number };
+    }
   | { type: "confirm"; key: string }
   | { type: "request"; command: LobbyCommand; key?: string };
 
-export const initialInteraction: LobbyState = { pending: null, confirmation: null, rename: null };
+export const initialInteraction: LobbyState = {
+  pending: null,
+  confirmation: null,
+  rename: null,
+  management: null,
+};
 
 const segmenter = new Intl.Segmenter("ja", { granularity: "grapheme" });
 
@@ -67,7 +105,7 @@ export function previewKey(preview: LobbyContext["preview"]): string {
 }
 
 function snapshot(context: LobbyContext): string {
-  return JSON.stringify([context.session, context.room, context.preview]);
+  return JSON.stringify([context.session, context.room, context.preview, context.keySlots]);
 }
 
 function canReady(room: RoomView): boolean {
@@ -77,7 +115,7 @@ function canReady(room: RoomView): boolean {
 function isPasskeyConfirmation(
   confirmation: Confirmation | null,
 ): confirmation is PasskeyConfirmation {
-  return confirmation?.type === "registerPasskey" || confirmation?.type === "loginPasskey";
+  return confirmation !== null && "key" in confirmation;
 }
 
 function canUsePasskeys(context: LobbyContext): boolean {
@@ -89,11 +127,15 @@ function canUsePasskeys(context: LobbyContext): boolean {
   );
 }
 
+function passkeyOwner(session: PasskeyOwner["session"]): PasskeyOwner {
+  return { key: {}, session, nickname: session.nickname, registered: session.registered };
+}
+
 function passkeyConfirmation(
-  type: PasskeyConfirmation["type"],
-  session: PasskeyConfirmation["session"],
+  type: "registerPasskey" | "loginPasskey",
+  session: PasskeyOwner["session"],
 ): PasskeyConfirmation {
-  return { type, key: {}, session, nickname: session.nickname, registered: session.registered };
+  return { type, ...passkeyOwner(session) };
 }
 
 export function transition(
@@ -101,6 +143,39 @@ export function transition(
   event: LobbyEvent,
   context: LobbyContext,
 ): { state: LobbyState; effect?: LobbyCommand } {
+  const slots = canUsePasskeys(context) && context.session?.registered ? context.keySlots : null;
+  const management = state.management;
+  if (
+    (slots &&
+      (!management ||
+        management.session !== context.session ||
+        management.nickname !== context.session?.nickname ||
+        management.source !== slots ||
+        management.slots.length !== slots.length ||
+        management.slots.some((slot, index) => slot !== slots[index]) ||
+        management.busy !== context.busy ||
+        management.connected !== context.connected)) ||
+    (!slots && management)
+  ) {
+    state = {
+      ...state,
+      management:
+        slots && context.session
+          ? {
+              key: {},
+              session: context.session,
+              nickname: context.session.nickname,
+              slots: [...slots],
+              source: slots,
+              busy: context.busy,
+              connected: context.connected,
+            }
+          : null,
+      confirmation: null,
+      rename: slots ? null : state.rename,
+    };
+    if (event.type !== "sync" && event.type !== "failed") return { state };
+  }
   const confirmation = state.confirmation;
   if (
     isPasskeyConfirmation(confirmation) &&
@@ -108,7 +183,8 @@ export function transition(
       context.busy ||
       context.session !== confirmation.session ||
       context.session.nickname !== confirmation.nickname ||
-      context.session.registered !== confirmation.registered)
+      context.session.registered !== confirmation.registered ||
+      ("managementKey" in confirmation && confirmation.managementKey !== state.management?.key))
   ) {
     state = { ...state, confirmation: null };
     if (event.type !== "sync" && event.type !== "failed") return { state };
@@ -153,6 +229,13 @@ export function transition(
   if (event.type === "failed") return { state: { ...state, pending: null, confirmation: null } };
   if (context.busy || state.pending) return { state };
   if (event.type === "cancel") return { state: { ...state, confirmation: null, rename: null } };
+  if (event.type === "cancelPasskey") {
+    if (!isPasskeyConfirmation(state.confirmation) || state.confirmation.key !== event.key)
+      return { state };
+    return { state: { ...state, confirmation: null } };
+  }
+  if (state.management && event.type !== "managePasskey" && event.type !== "confirmPasskey")
+    return { state };
   if (
     isPasskeyConfirmation(state.confirmation) &&
     event.type !== "confirmPasskey" &&
@@ -210,7 +293,43 @@ export function transition(
     if (!isPasskeyConfirmation(state.confirmation) || state.confirmation.key !== event.key) {
       return { state };
     }
-    command = { type: state.confirmation.type };
+    command =
+      state.confirmation.type === "removePasskey"
+        ? { type: "removePasskey", slot: state.confirmation.slot }
+        : { type: state.confirmation.type };
+  } else if (event.type === "managePasskey") {
+    const current = state.management;
+    if (!current || current.key !== event.key || state.confirmation) return { state };
+    if (event.command.type === "addPasskey") {
+      if (current.slots.length < 1 || current.slots.length >= 8) return { state };
+      return {
+        state: {
+          ...state,
+          confirmation: {
+            type: "addPasskey",
+            managementKey: current.key,
+            ...passkeyOwner(current.session),
+          },
+        },
+      };
+    }
+    if (event.command.type === "removePasskey") {
+      const { slot } = event.command;
+      if (current.slots.length <= 1 || !Number.isSafeInteger(slot) || !current.slots.includes(slot))
+        return { state };
+      return {
+        state: {
+          ...state,
+          confirmation: {
+            type: "removePasskey",
+            slot,
+            managementKey: current.key,
+            ...passkeyOwner(current.session),
+          },
+        },
+      };
+    }
+    command = event.command;
   } else if (event.type === "confirm") {
     const room = context.room;
     const confirmation = state.confirmation;
@@ -247,6 +366,15 @@ export function transition(
             },
           };
         }
+        break;
+      case "listPasskeys":
+        if (canUsePasskeys(context) && context.session?.registered && !context.keySlots) {
+          command = request;
+        }
+        break;
+      case "closePasskeys":
+      case "addPasskey":
+      case "removePasskey":
         break;
       case "rename":
         if (!state.rename || request.nickname !== state.rename.nickname) break;

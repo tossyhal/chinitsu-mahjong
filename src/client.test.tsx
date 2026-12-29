@@ -269,6 +269,102 @@ it("T13/T17 招待経由でもパスキーで元の席に戻り、別卓の招�
   expect(sockets[0].protocols).toContain(`r.${seated.roomId}`);
 });
 
+async function openKeys(slots = [1]) {
+  const app = setup();
+  const credentials = virtualBrowser();
+  app.reply({ ...session, registered: true });
+  app.reply({ room: null });
+  await app.client.start();
+  app.reply({ slots });
+  await app.client.run({ type: "listPasskeys" });
+  return { app, credentials };
+}
+
+it("T21 予備鍵の登録は再認証後のセッションで一度だけ行い、最新の番号を再取得する", async () => {
+  const { app, credentials } = await openKeys();
+  expect(app.state.keySlots).toEqual([1]);
+  const second = { ...session, sessionId: "rotated", registered: true };
+  app.reply({ challenge: "existing" });
+  app.reply({ session: second, options: { challenge: "new" } });
+  app.reply({ ...second, sessionId: "updated" });
+  app.reply({ slots: [1, 4] });
+  const work = app.client.run({ type: "addPasskey" });
+  await app.client.run({ type: "addPasskey" });
+  await work;
+  expect(credentials.get).toHaveBeenCalledOnce();
+  expect(credentials.create).toHaveBeenCalledOnce();
+  const response = { type: "public-key" };
+  expect(app.requests.slice(2).map(({ body }) => body)).toEqual([
+    { type: "list", sessionId: session.sessionId },
+    { type: "add", sessionId: session.sessionId },
+    { type: "add", sessionId: session.sessionId, challenge: "existing", response },
+    { type: "finishAdd", sessionId: "rotated", challenge: "new", response },
+    { type: "list", sessionId: "updated" },
+  ]);
+  expect(app.state.keySlots).toEqual([1, 4]);
+  expect(app.state.session?.sessionId).toBe("updated");
+  expect(app.state.busy).toBe(false);
+});
+
+it("T21 再認証後に登録を中止しても交代後の本人を維持し、未登録の鍵を表示しない", async () => {
+  const { app, credentials } = await openKeys();
+  const second = { ...session, sessionId: "rotated", registered: true };
+  app.reply({ challenge: "existing" });
+  app.reply({ session: second, options: { challenge: "new" } });
+  credentials.create.mockRejectedValueOnce(new Error("private"));
+  await app.client.run({ type: "addPasskey" });
+  expect(app.state.session).toEqual(second);
+  expect(app.state.keySlots).toEqual([1]);
+  expect(app.state.error).not.toContain("private");
+  expect(app.requests).toHaveLength(5);
+  await app.client.run({ type: "closePasskeys" });
+  expect(app.state.keySlots).toBeNull();
+});
+
+it("T21 登録番号の重複や不正値を拒否し、別タブのセッション交代後には一覧を破棄する", async () => {
+  for (const slots of [[1, 1], [0], [1.5], [1, 2, 3, 4, 5, 6, 7, 8, 9]]) {
+    const { app } = await openKeys(slots);
+    expect(app.state.keySlots).toBeNull();
+    expect(app.state.error).not.toBe("");
+  }
+  const { app, credentials } = await openKeys([1, 4]);
+  app.reply({}, 401);
+  await app.client.run({ type: "removePasskey", slot: 4 });
+  expect(app.state.session).toBeNull();
+  expect(app.state.keySlots).toBeNull();
+  expect(credentials.get).not.toHaveBeenCalled();
+});
+
+it("T21 削除対象は一覧にある番号に限定し、最後の1本は送らない", async () => {
+  const { app, credentials } = await openKeys([1, 4]);
+  await app.client.run({ type: "removePasskey", slot: 2 });
+  app.reply({ challenge: "remove" });
+  app.reply({ ...session, sessionId: "new", registered: true });
+  app.reply({ slots: [4] });
+  await app.client.run({ type: "removePasskey", slot: 1 });
+  await app.client.run({ type: "removePasskey", slot: 4 });
+  expect(credentials.get).toHaveBeenCalledOnce();
+  expect(credentials.create).not.toHaveBeenCalled();
+  expect(app.requests[4].body).toMatchObject({
+    type: "remove",
+    slot: 1,
+    sessionId: session.sessionId,
+  });
+  expect(app.state.keySlots).toEqual([4]);
+  expect(app.requests).toHaveLength(6);
+});
+
+it("T21 削除の確定応答が失われても認証を再送せず、交代の可能性があれば旧一覧を消す", async () => {
+  const { app } = await openKeys([1, 3]);
+  app.reply({ challenge: "changing" });
+  app.reply({}, 503);
+  await app.client.run({ type: "removePasskey", slot: 3 });
+  expect(app.requests).toHaveLength(5);
+  expect(app.state.keySlots).toBeNull();
+  expect(app.state.session).toBeNull();
+  expect(app.state.error).not.toBe("");
+});
+
 const rename = { type: "rename", nickname: "新しい名前" } as const;
 
 it("名前変更は本人のセッションに一度だけ送り、成功を確認して反映する", async () => {

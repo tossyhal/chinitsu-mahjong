@@ -21,6 +21,7 @@ export type State = {
   ended: string | null;
   finished: FinishedMatch | null;
   statistics: StatisticsState;
+  keySlots: readonly number[] | null;
 };
 
 type Invite = { token: string } | { code: string };
@@ -140,6 +141,7 @@ export function createClient(onState: (state: State) => void) {
     ended: null,
     finished: null,
     statistics: { status: "closed" },
+    keySlots: null,
   };
   function update(change: Partial<State>) {
     if (disposed) return;
@@ -185,6 +187,7 @@ export function createClient(onState: (state: State) => void) {
       ended: null,
       finished: null,
       statistics: { status: "closed" },
+      keySlots: null,
       ...change,
     });
   }
@@ -431,11 +434,103 @@ export function createClient(onState: (state: State) => void) {
       update({ error: "ログインを確認できません。もう一度お試しください。" });
   }
 
+  async function manageKeys(command: LobbyCommand) {
+    const { session, keySlots } = state;
+    if (
+      !session?.registered ||
+      !passkeysAvailable() ||
+      state.room ||
+      state.preview ||
+      state.finished
+    )
+      return;
+    if (
+      command.type === "removePasskey" &&
+      (!keySlots?.includes(command.slot) || keySlots.length < 2)
+    )
+      return;
+    if (command.type === "addPasskey" && (!keySlots || keySlots.length >= 8)) return;
+    closeStatistics();
+    request = { controller: new AbortController(), type: command.type };
+    const { signal } = request.controller;
+    const send = async (body: object) => {
+      const data = await post("/api/passkey", body, signal, "no-store");
+      signal.throwIfAborted();
+      return data;
+    };
+    let sessionId = session.sessionId;
+    let submitted = false;
+    const rotate = (data: unknown) => {
+      if (!object(data)) throw new Error();
+      const next = readSession(data);
+      if (!next.registered || next.sessionId === sessionId) throw new Error();
+      sessionId = next.sessionId;
+      submitted = false;
+      update({ session: next });
+    };
+    update({ busy: true, error: "" });
+    try {
+      if (command.type === "addPasskey" || command.type === "removePasskey") {
+        const start =
+          command.type === "removePasskey"
+            ? { type: "remove", sessionId, slot: command.slot }
+            : { type: "add", sessionId };
+        const proof = await usePasskey("login", await send(start), signal);
+        submitted = true;
+        const verified = await send({ ...start, ...proof });
+        if (command.type === "addPasskey") {
+          rotate(verified.session);
+          if (!object(verified.options)) throw new Error();
+          const addition = await usePasskey("register", verified.options, signal);
+          submitted = true;
+          rotate(await send({ type: "finishAdd", sessionId, ...addition }));
+        } else rotate(verified);
+        update({ keySlots: null });
+      }
+      const { slots } = await send({ type: "list", sessionId });
+      if (
+        !Array.isArray(slots) ||
+        !slots.length ||
+        slots.length > 8 ||
+        new Set(slots).size !== slots.length ||
+        !slots.every((n) => Number.isSafeInteger(n) && n > 0)
+      )
+        throw new Error();
+      update({ keySlots: slots });
+    } catch (cause) {
+      if (signal.aborted) return;
+      const status = cause instanceof Response ? cause.status : 0;
+      if (status === 401 || (submitted && (!status || status >= 500))) {
+        reset({
+          session: null,
+          error: "現在の登録状況を確認できません。更新し、必要ならパスキーでログインしてください。",
+        });
+      } else if (status === 409)
+        update({ keySlots: null, error: "状態が変わりました。更新して確認してください。" });
+      else if (status === 429) update({ error: "少し待ってからもう一度お試しください。" });
+      else if (command.type === "listPasskeys" || !state.keySlots)
+        update({ error: "パスキーの一覧を取得できません。もう一度一覧を開いてください。" });
+      else update({ error: "パスキーを変更できませんでした。登録状況を確認してください。" });
+    } finally {
+      if (!signal.aborted) {
+        request = null;
+        update({ busy: false });
+      }
+    }
+  }
+
   async function run(command: LobbyCommand): Promise<void> {
     if (disposed || state.busy) return;
     const { type } = command;
     const { room, preview, session } = state;
     if (state.finished?.status === "pending" && type !== "refresh") return;
+    if (type === "closePasskeys") {
+      update({ keySlots: null, error: "" });
+      return;
+    }
+    if (type === "listPasskeys" || type === "addPasskey" || type === "removePasskey")
+      return manageKeys(command);
+    if (state.keySlots) update({ keySlots: null });
     if (type === "registerPasskey" || type === "loginPasskey") return authenticate(type);
     if (type === "cancelPreview") {
       invite = null;
@@ -693,7 +788,7 @@ export function createClient(onState: (state: State) => void) {
       !controller.signal.aborted &&
       statisticsRequest === controller &&
       state.session?.sessionId === sessionId;
-    update({ error: "", statistics: { status: "loading" } });
+    update({ error: "", keySlots: null, statistics: { status: "loading" } });
     try {
       if (!active()) return;
       const data = await post("/api/statistics", { sessionId }, controller.signal, "no-store");
