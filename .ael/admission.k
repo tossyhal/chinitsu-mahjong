@@ -37,7 +37,7 @@ impl.Bind(ref.constraint("free_plan")) {
         impl.file("worker/accounts/admission.test.ts", "日次対戦数・同時卓数と資源別の模擬残量から新規受付の可否を判定し、500 DAUの計画値と局ごとの保存行数の試算を比較する。")
         impl.file("worker/accounts/capacity.test.ts", "日次と同時卓の上限、資源別の次局予備、日付の切替と予算・次局数変更時の書き込み条件を検査する。")
     ]
-    unverified = [impl.Gap { reason = "実サービスの残量取得と停止基準、再戦時の枠確保は未検証。次局集計の遅延や欠落を補う予備量は未確定。" }]
+    unverified = [impl.Gap { reason = "実サービスの残量取得と停止基準、再戦時の枠確保は未検証。次局集計の遅延や欠落を補う予備量は未確定。集計が遅れても配牌・精算を待たせないことは隔離環境の手動検証のみ。" }]
 }
 
 impl.Bind(ref.requirement("t22")) {

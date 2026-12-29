@@ -345,7 +345,7 @@ test("T22 次局単価の省略・ゼロは従来どおりで、積の上限超�
 
 test("T22 書込み直前の次局計上を作成と開始が確認し、余裕が残る場合は許可する", async () => {
   for (const kind of ["create", "start"] as const) {
-    for (const remaining of [10, 11]) {
+    for (const remaining of [10, 11, 100]) {
       using db = setup();
       const existing = await pair(db);
       const store = sqlite(db);
@@ -354,7 +354,7 @@ test("T22 書込み直前の次局計上を作成と開始が確認し、余裕�
       setCapacity(
         db,
         budget({
-          matches: 1,
+          matches: 10,
           resources: [{ remaining, reserved: 0, perMatch: 10, perResume: 0, perNextHand: 1 }],
         }),
       );
@@ -377,7 +377,7 @@ test("T22 書込み直前の次局計上を作成と開始が確認し、余裕�
           );
         else assert.ok(await createRoom(changed, newcomer.guest, now));
       } else {
-        assert.equal(await admission.admitStart(changed, ...existing.args), remaining === 11);
+        assert.equal(await admission.admitStart(changed, ...existing.args), remaining >= 11);
       }
       assert.equal(db.prepare("SELECT next_hands FROM admission_capacity").get()?.next_hands, 1);
     }
@@ -410,9 +410,7 @@ test("T22 次局と異なる卓の同時開始が競合しても資源を超過�
   ]);
   const row = db.prepare("SELECT starts, next_hands FROM admission_capacity").get()!;
   assert.equal(row.next_hands, 1);
-  assert.ok(Number(row.starts) <= 1);
-  if (row.starts === 0) assert.ok(await first.start());
-  assert.equal(db.prepare("SELECT starts FROM admission_capacity").get()?.starts, 1);
+  assert.equal(row.starts, 1);
 });
 
 test("T22 移行0020は旧0019以前の進行卓と開始集計を維持する", async () => {

@@ -153,7 +153,7 @@ before(async () => {
   );
   // 予算の切り替えは隔離したDB内だけで行い、製品に設定用APIを作らない。
   appendFileSync(
-    join(directory, "worker/accounts/capacity.sql"),
+    join(directory, "worker/accounts/next-hand.sql"),
     `
     CREATE TRIGGER change_budget AFTER INSERT ON players
     WHEN NEW.nickname IN ('一卓分', '予備不足', '一戦分', '次局予備', '制限解除')
@@ -162,7 +162,9 @@ before(async () => {
         ELSE json_object('day', unixepoch() / 86400, 'matches', starts + 1,
           'tables', CASE WHEN NEW.nickname = '一卓分' THEN 1 ELSE 10 END,
           'resources', json_array(json_object(
-            'remaining', (starts + 1) * 100 + 10, 'perMatch', 100, 'perResume', 2,
+            'remaining', (starts + 1) * 100 + 10 + CASE WHEN NEW.nickname = '次局予備'
+              AND next_hand_day = unixepoch() / 86400 THEN next_hands ELSE 0 END,
+            'perMatch', 100, 'perResume', 2,
             'perNextHand', CASE WHEN NEW.nickname = '次局予備' THEN 1 ELSE 0 END,
             'reserved', CASE WHEN NEW.nickname = '予備不足' THEN 11 ELSE 10 END))) END
       WHERE id = 1;
@@ -249,7 +251,6 @@ test("T22 デスマッチの再局で他卓の受付を見直し、集計障害�
     const { roomId, revision } = room;
     const { connectionId } = await other.connect(roomId).next("lobby");
     await other.call("leave", { roomId, revision, connectionId });
-    const second = await replay(initial.snapshot);
     // 非同期更新の完了だけを隔離したD1で確認し、受付可否は公開APIで試す。
     const files = globSync(".cloudflare/state/v3/d1/*/*.sqlite", { cwd: directory });
     const file = files.find((path) => {
@@ -257,9 +258,12 @@ test("T22 デスマッチの再局で他卓の受付を見直し、集計障害�
       return db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'admission_capacity'").get();
     });
     using db = new DatabaseSync(join(directory, file), { readOnly: true });
-    const count = db.prepare("SELECT next_hands FROM admission_capacity");
-    for (let i = 0; i < 100 && !count.get().next_hands; i++) await delay(10);
-    assert.equal(count.get().next_hands, 1);
+    const count = db.prepare(`SELECT CASE WHEN next_hand_day = unixepoch() / 86400
+      THEN next_hands ELSE 0 END AS n FROM admission_capacity`);
+    const before = count.get().n;
+    const second = await replay(initial.snapshot);
+    for (let i = 0; i < 100 && count.get().n === before; i++) await delay(10);
+    assert.equal(count.get().n, before + 1);
     assert.deepEqual(await other.call("create", {}, 503), { error: "capacity" });
     assert.equal((await other.call("refresh")).room, null);
     await guest("次局集計停止");
@@ -267,7 +271,7 @@ test("T22 デスマッチの再局で他卓の受付を見直し、集計障害�
     a.send({ type: "surrender", matchId, handId, version });
     await Promise.all([a.next("ended"), b.next("ended")]);
     assert.equal((await visitor.statistics()).overall.wins, 1);
-    assert.equal(count.get().next_hands, 1);
+    assert.equal(count.get().n, before + 1);
   } finally {
     await guest("制限解除");
   }

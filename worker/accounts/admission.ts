@@ -69,7 +69,7 @@ type CapacityRow = {
 type CapacityState = {
   row: CapacityRow;
   dailyLimit: number;
-  nextHandLimit: number;
+  resources: string;
   tableLimit: number | null;
 };
 
@@ -92,7 +92,7 @@ function capacityState(row: CapacityRow, now: number): CapacityState | null {
     return {
       row,
       dailyLimit: Number.MAX_SAFE_INTEGER,
-      nextHandLimit: Number.MAX_SAFE_INTEGER,
+      resources: "[]",
       tableLimit: null,
     };
   if (typeof row.budget !== "string") return null;
@@ -133,34 +133,33 @@ function capacityState(row: CapacityRow, now: number): CapacityState | null {
       return null;
     resources.push({ remaining, reserved, perMatch, perResume, perNextHand });
   }
-  const nextHands = row.nextHandDay === day ? row.nextHands : 0;
-  const dailyLimit = resources.reduce((limit, { remaining, reserved, perMatch, perNextHand }) => {
-    const usable = BigInt(remaining) - BigInt(reserved) - BigInt(nextHands) * BigInt(perNextHand);
-    return Math.min(limit, usable < 0n ? 0 : Number(usable / BigInt(perMatch)));
-  }, data.matches);
-  // この開始上限を維持できる次局数まで、読み取り後の並行計上を許す。
-  const nextHandLimit = resources.reduce(
-    (limit, { remaining, reserved, perMatch, perNextHand }) => {
-      if (perNextHand === 0) return limit;
-      const usable = BigInt(remaining) - BigInt(reserved) - BigInt(dailyLimit) * BigInt(perMatch);
-      return Math.min(limit, usable < 0n ? 0 : Number(usable / BigInt(perNextHand)));
-    },
-    Number.MAX_SAFE_INTEGER,
-  );
   const starts = row.day === day ? row.starts : 0;
   const open = hasCapacity("start", {
-    matchesLeft: dailyLimit - starts,
+    matchesLeft: data.matches - starts,
     tablesLeft: data.tables,
     resources,
   });
-  return { row, dailyLimit: open ? dailyLimit : 0, nextHandLimit, tableLimit: data.tables };
+  // SQLには検査済みの整数だけを渡し、重複キーや指数表記の解釈の違いを避ける。
+  return {
+    row,
+    dailyLimit: open ? data.matches : 0,
+    resources: JSON.stringify(resources),
+    tableLimit: data.tables,
+  };
 }
 
+// 開始数と次局数を別々の上限に換算せず、書き込み時の組み合わせで1戦分を判定する。
+// 左辺は非負の和。SQLiteの整数範囲を超える場合も右辺の安全整数より常に大きい。
 export const admissibleCapacity = `EXISTS (
   SELECT 1 FROM admission_capacity c WHERE c.id = 1 AND c.budget IS ? AND c.day <= ?
     AND (CASE WHEN c.day = ? THEN c.starts ELSE 0 END) < ?
     AND c.next_hand_day <= ?
-    AND (CASE WHEN c.next_hand_day = ? THEN c.next_hands ELSE 0 END) <= ?
+    AND NOT EXISTS (
+      SELECT 1 FROM json_each(?) AS r
+      WHERE (CASE WHEN c.day = ? THEN c.starts + 1 ELSE 1 END) * json_extract(r.value, '$.perMatch')
+          + (CASE WHEN c.next_hand_day = ? THEN c.next_hands ELSE 0 END) * json_extract(r.value, '$.perNextHand')
+          > json_extract(r.value, '$.remaining') - json_extract(r.value, '$.reserved')
+    )
     AND (c.budget IS NULL OR (SELECT count(DISTINCT room_id) FROM seat_reservations) <= ?)
 )`;
 
@@ -173,8 +172,9 @@ export function capacityBindings(state: CapacityState, now: number, ownTable: bo
     day,
     state.dailyLimit,
     day,
+    state.resources,
     day,
-    state.nextHandLimit,
+    day,
     tableLimit,
   ] as const;
 }
