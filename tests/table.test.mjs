@@ -14,6 +14,7 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { device } from "./passkey.mjs";
 
 const origin = "http://127.0.0.1:8787";
@@ -208,8 +209,8 @@ after(() => {
   rmSync(directory, { recursive: true, force: true });
 });
 
-async function post(path, body, cookie = "", status = 200, base = origin) {
-  const response = await fetch(`${base}/api/${path}`, {
+function request(path, body, cookie, base) {
+  return fetch(`${base}/api/${path}`, {
     method: "POST",
     redirect: "error",
     headers: {
@@ -220,6 +221,10 @@ async function post(path, body, cookie = "", status = 200, base = origin) {
     },
     body: JSON.stringify(body),
   });
+}
+
+async function post(path, body, cookie = "", status = 200, base = origin) {
+  const response = await request(path, body, cookie, base);
   assert.equal(response.status, status, `${body.type}: HTTP ${response.status}`);
   return response;
 }
@@ -718,7 +723,7 @@ function client(cookie, sessionId, base) {
         });
       }
       const msg = messages.shift();
-      assert.equal(msg.type, type);
+      assert.ok(msg.type === type, `expected ${type}`);
       return msg;
     }
     function refused() {
@@ -752,7 +757,13 @@ function client(cookie, sessionId, base) {
     assert.equal(response.headers.has("Set-Cookie"), false);
     return response.json();
   }
-  return { call, connect, statistics, session, sessionId };
+  // 競合する2要求の成否は、両方の応答が揃ってから組で検査する。
+  async function roomStatus(type, fields) {
+    const response = await request("room", { type, sessionId, ...fields }, cookie, base);
+    await response.body?.cancel();
+    return response.status;
+  }
+  return { call, connect, statistics, session, sessionId, roomStatus };
 }
 
 async function start(visitorName = "西", mode, visitor, host) {
@@ -779,7 +790,8 @@ async function start(visitorName = "西", mode, visitor, host) {
   assert.equal(left.snapshot.board.seat, "A");
   assert.equal(right.snapshot.board.seat, "B");
   assert.equal(left.snapshot.decision.receiptId, right.snapshot.decision.receiptId);
-  assert.ok(!JSON.stringify(right).includes(left.snapshot.board.hand.concealed[0].id));
+  assertPrivate(left, right);
+  assertPrivate(right, left);
   const dealer = left.snapshot.board.dealer;
   for (const { snapshot } of [left, right]) {
     assert.equal(snapshot.mode, room.mode);
@@ -798,7 +810,18 @@ async function start(visitorName = "西", mode, visitor, host) {
     active: dealer === "A" ? a : b,
     other: dealer === "A" ? b : a,
     initial: dealer === "A" ? left : right,
+    opponent: dealer === "A" ? right : left,
   };
+}
+
+function assertPrivate(owner, peer) {
+  const { hand } = owner.snapshot.board;
+  const message = JSON.stringify(peer);
+  for (const tile of [...hand.concealed, hand.drawn]) {
+    if (tile) assert.ok(!message.includes(tile.id), "相手に実牌IDを送信");
+  }
+  const id = owner.snapshot.lastOperationId;
+  if (id) assert.ok(!message.includes(id), "相手に操作IDを送信");
 }
 
 function command({ matchId, handId, version, decision }, type, tileIds = []) {
@@ -1246,6 +1269,68 @@ test("T10/T12/T17 実卓の引き継ぎ・重複送信・席別の精算", async
   }
 });
 
+test("T12/T17 見送り前後の引き継ぎと再送で両席の非公開情報と受付を守る", async () => {
+  const { roomId, host, visitor, initial, opponent, active, other } = await start();
+  const view = initial.snapshot;
+  const client = view.board.seat === "A" ? visitor : host;
+  const discard = command(view, "discard", [view.board.hand.drawn.id]);
+
+  // 失敗時の差分にも手牌や操作IDを出さない。
+  async function rejected(socket, input, before) {
+    socket.send(input);
+    assert.ok(isDeepStrictEqual(await socket.next("rejected"), { type: "rejected" }));
+    assert.ok(isDeepStrictEqual(await socket.next("snapshot"), before));
+  }
+  await rejected(active, { ...discard, seat: opponent.snapshot.board.seat }, initial);
+  await rejected(active, { ...discard, points: 1 }, initial);
+  const foreign = opponent.snapshot.board.hand.concealed[0].id;
+  await rejected(active, { ...discard, tileIds: [foreign] }, initial);
+  active.send(discard);
+  const mine = await active.next("snapshot");
+  const seen = await other.next("snapshot");
+  assert.ok(mine.snapshot.lastOperationId === discard.operationId);
+  assert.ok(seen.snapshot.lastOperationId === null);
+  assertPrivate(initial, seen);
+  assertPrivate(mine, seen);
+  assertPrivate(seen, mine);
+
+  const peer = client.connect(roomId);
+  await other.next("replaced");
+  const pending = await peer.next("snapshot");
+  assert.ok(isDeepStrictEqual(pending, { ...seen, generation: seen.generation + 1 }));
+  await client.connect(roomId, seen.generation).next("replaced");
+  const draw = command(pending.snapshot, "draw");
+  assert.ok(draw.version > view.version);
+  await rejected(peer, { ...draw, version: view.version }, pending);
+  peer.send(draw);
+  const drawn = await peer.next("snapshot");
+  const visible = await active.next("snapshot");
+  assert.ok(drawn.snapshot.lastOperationId === draw.operationId);
+  assert.ok(visible.snapshot.lastOperationId === discard.operationId);
+  assert.equal(drawn.snapshot.board.wallRemaining, 8);
+  assert.equal(visible.snapshot.version, draw.version + 1);
+  assertPrivate(drawn, visible);
+  assertPrivate(initial, drawn);
+  assertPrivate(visible, drawn);
+
+  const next = client.connect(roomId);
+  await peer.next("replaced");
+  const resumed = await next.next("snapshot");
+  assert.ok(isDeepStrictEqual(resumed, { ...drawn, generation: drawn.generation + 1 }));
+  next.send(draw);
+  assert.ok(isDeepStrictEqual(await next.next("snapshot"), resumed));
+  await rejected(next, { ...draw, action: { type: "ron" } }, resumed);
+  const put = command(resumed.snapshot, "discard", [resumed.snapshot.board.hand.drawn.id]);
+  await rejected(next, { ...put, operationId: draw.operationId }, resumed);
+  const { matchId, handId, version } = resumed.snapshot;
+  next.send({ type: "surrender", matchId, handId, version });
+  for (const socket of [next, active]) {
+    const { result } = await socket.next("ended");
+    assert.equal(result.kind, "surrender");
+    assert.ok(isDeepStrictEqual(result.chombos, { A: 0, B: 0 }));
+  }
+});
+
 test("T05/T12 重複指定を拒否した同じ受付で、異なる実牌4枚による誤暗槓だけを精算する", async () => {
   const { actor, active, other, roomId, initial } = await start();
   const { matchId, handId, version, decision, board } = initial.snapshot;
@@ -1342,6 +1427,93 @@ test("T11/T20 降参保存後のD1障害で次戦を止め、再接続で戦績�
     assert.equal((await client.call("create")).room.seat, "A");
   }
 });
+
+test("T10 コードとURLで空席を取り合っても一人だけ着席し、他の席を兼ねられない", async () => {
+  const host = await guest("部屋主");
+  const players = [await guest("甲"), await guest("乙")];
+  const { room, invitation } = await host.call("create");
+  const { roomId } = room;
+  const invites = [{ code: invitation.code }, { token: invitation.token }];
+  const statuses = await Promise.all(
+    players.map((player, i) => player.roomStatus("join", { roomId, invite: invites[i] })),
+  );
+  assert.deepEqual(statuses.toSorted(), [200, 409]);
+  const winner = players[statuses.indexOf(200)];
+  const loser = players[statuses.indexOf(409)];
+  const { room: joined } = await winner.call("refresh");
+  assert.equal(joined.seat, "B");
+  assert.equal(joined.roomId, roomId);
+  assert.ok((await loser.call("refresh")).room === null);
+  await loser.connect(roomId).refused();
+  await winner.call("create", {}, 409);
+  await loser.call("join", { roomId, invite: invites[0] }, 409);
+  const { connectionId, room: lobby } = await host.connect(roomId).next("lobby");
+  assert.equal(lobby.names.B, statuses[0] === 200 ? "甲" : "乙");
+  await host.call("leave", { roomId, revision: joined.revision, connectionId });
+  assert.ok((await winner.call("refresh")).room === null);
+});
+
+for (const order of ["開始が先", "削除が先", "同時送信"]) {
+  test(`T10 最後の準備と部屋削除は片方だけ成立する（${order}）`, async () => {
+    const host = await guest("部屋主");
+    const visitor = await guest("参加者");
+    const { room, invitation, stored } = await trackTable(() => host.call("create"));
+    const { roomId } = room;
+    const invite = { token: invitation.token };
+    const { room: joined } = await visitor.call("join", { roomId, invite });
+    const a = host.connect(roomId);
+    const b = visitor.connect(roomId);
+    const left = {
+      roomId,
+      revision: joined.revision,
+      connectionId: (await a.next("lobby")).connectionId,
+    };
+    const right = {
+      roomId,
+      revision: joined.revision,
+      connectionId: (await b.next("lobby")).connectionId,
+    };
+    await host.call("ready", left);
+    for (const socket of [a, b]) {
+      assert.ok(isDeepStrictEqual((await socket.next("lobby")).room.ready, { A: true, B: false }));
+    }
+    const ready = () => visitor.roomStatus("ready", right);
+    const remove = () => host.roomStatus("leave", left);
+    let started;
+    if (order === "開始が先") {
+      assert.equal(await ready(), 200);
+      assert.equal(await remove(), 409);
+      started = true;
+    } else if (order === "削除が先") {
+      assert.equal(await remove(), 200);
+      assert.equal(await ready(), 409);
+      started = false;
+    } else {
+      const statuses = await Promise.all([ready(), remove()]);
+      assert.deepEqual(statuses.toSorted(), [200, 409]);
+      started = statuses[0] === 200;
+    }
+    if (started) {
+      const { A, B } = await frames(a, b);
+      assert.equal(A.matchId, B.matchId);
+      assert.deepEqual(stored(), { room: 1, hand: 1 });
+      const { matchId, handId, version } = A;
+      a.send({ type: "surrender", matchId, handId, version });
+      for (const socket of [a, b]) assert.equal((await socket.next("ended")).result.loser, "A");
+    } else {
+      for (const socket of [a, b])
+        assert.equal((await socket.next("lobby")).room.status, "deleted");
+    }
+    for (const client of [host, visitor]) {
+      assert.ok((await client.call("refresh")).room === null);
+      const { overall } = await client.statistics();
+      assert.equal(overall.scoredGames, Number(started));
+      assert.equal(client === host ? overall.losses : overall.wins, Number(started));
+    }
+    await visitor.call("preview", { invite }, 404);
+    assert.deepEqual(stored(), { room: 0, hand: 0 });
+  });
+}
 
 test("T10/T17 待機室の引き継ぎ後は旧接続や他席からの準備・削除を受け付けない", async () => {
   const host = await guest("部屋主");
