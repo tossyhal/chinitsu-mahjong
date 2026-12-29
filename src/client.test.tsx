@@ -76,7 +76,10 @@ class Socket extends EventTarget {
 const sockets: Socket[] = [];
 function setup(hash = "") {
   const location = new URL(`https://example.test/${hash}`);
-  const replaceState = vi.fn();
+  const browser = new EventTarget();
+  const replaceState = vi.fn((_state: unknown, _unused: string, url: string) => {
+    globalThis.location.href = new URL(url, globalThis.location.href).href;
+  });
   const requests: { path: string; body: unknown }[] = [];
   const replies: (Response | Promise<Response>)[] = [];
   const fetch = vi.fn(async (path: string, init: RequestInit) => {
@@ -86,6 +89,7 @@ function setup(hash = "") {
     return reply;
   });
   vi.stubGlobal("location", location);
+  vi.stubGlobal("window", browser);
   vi.stubGlobal("history", { replaceState });
   vi.stubGlobal("fetch", fetch);
   vi.stubGlobal("WebSocket", Socket);
@@ -96,6 +100,10 @@ function setup(hash = "") {
     fetch,
     requests,
     replaceState,
+    navigate(hash: string) {
+      globalThis.location.hash = hash;
+      browser.dispatchEvent(new Event("hashchange"));
+    },
     get state() {
       return state;
     },
@@ -2388,6 +2396,399 @@ it("反映済みの再読込で結果を表示し、不正な結果は採用し�
   ws.message({ type: "ended", result: { ...result, loser: null } });
   expect(app.state.finished).toBeNull();
   expect(app.state.room).not.toBeNull();
+});
+
+it("T10/T14 同一文書で受けたURLをすぐ除去し、席の確認後にプレビューだけを表示する", async () => {
+  const app = setup("?source=launcher");
+  app.reply(session);
+  app.reply({ room: null });
+  await app.client.start();
+
+  app.navigate("#section");
+  expect(location.hash).toBe("#section");
+  app.navigate("#invite=invalid");
+  expect(location.hash).toBe("");
+  expect(app.requests).toHaveLength(2);
+
+  app.reply({ room: null });
+  app.reply({ preview });
+  app.navigate(`#invite=${token}`);
+  expect(location.hash).toBe("");
+  expect(app.replaceState).toHaveBeenLastCalledWith(null, "", "/?source=launcher");
+  await vi.waitFor(() => expect(app.state.preview).toEqual(preview));
+  expect(app.requests.slice(2).map(({ body }) => body)).toEqual([
+    { type: "refresh", sessionId: session.sessionId },
+    { type: "preview", sessionId: session.sessionId, invite: { token } },
+  ]);
+  expect(sockets).toHaveLength(0);
+  app.reply({ room });
+  await app.client.run({ type: "join" });
+  expect(app.requests.at(-1)?.body).toEqual({
+    type: "join",
+    sessionId: session.sessionId,
+    roomId: preview.roomId,
+    invite: { token },
+  });
+  expect(sockets).toHaveLength(1);
+  app.client.dispose();
+});
+
+it("T10/T14 未ログインで受けた招待はゲスト登録まで保持し、勝手に参加しない", async () => {
+  const app = setup();
+  app.reply({}, 401);
+  await app.client.start();
+  app.navigate(`#invite=${token}`);
+  expect(location.hash).toBe("");
+  expect(app.requests).toHaveLength(1);
+  app.reply(session);
+  app.reply({ preview });
+  await app.client.run({ type: "guest", nickname: session.nickname });
+  expect(app.state.preview).toEqual(preview);
+  expect(app.requests.map(({ body }) => body)).toEqual([
+    { type: "resume" },
+    { type: "guest", nickname: session.nickname },
+    { type: "preview", sessionId: session.sessionId, invite: { token } },
+  ]);
+  expect(sockets).toHaveLength(0);
+  app.client.dispose();
+});
+
+it("T10/T14 ゲスト登録中の招待は認証を中断せず、最後の招待だけを照合する", async () => {
+  const app = setup();
+  app.reply({}, 401);
+  await app.client.start();
+  const reply = app.defer();
+  const guest = app.client.run({ type: "guest", nickname: session.nickname });
+  const signal = app.fetch.mock.calls.at(-1)?.[1].signal;
+  const latest = "b".repeat(64);
+  app.navigate(`#invite=${token}`);
+  app.navigate(`#invite=${latest}`);
+  expect(location.hash).toBe("");
+  expect(signal?.aborted).toBe(false);
+  app.reply({ room: null });
+  app.reply({ preview });
+  reply(Response.json(session));
+  await guest;
+  expect(app.state.preview).toEqual(preview);
+  expect(app.requests.slice(1).map(({ body }) => body)).toEqual([
+    { type: "guest", nickname: session.nickname },
+    { type: "refresh", sessionId: session.sessionId },
+    { type: "preview", sessionId: session.sessionId, invite: { token: latest } },
+  ]);
+  expect(sockets).toHaveLength(0);
+  app.client.dispose();
+});
+
+it("T13/T14 パスキー認証中の招待は認証を中断せず、交代後の本人と席を確認する", async () => {
+  const app = setup();
+  virtualBrowser();
+  app.reply(session);
+  app.reply({ room: null });
+  await app.client.start();
+  app.reply({ challenge: "login" });
+  const reply = app.defer();
+  const login = app.client.run({ type: "loginPasskey" });
+  await vi.waitFor(() => expect(app.requests).toHaveLength(4));
+  const signal = app.fetch.mock.calls.at(-1)?.[1].signal;
+  app.navigate(`#invite=${token}`);
+  expect(location.hash).toBe("");
+  expect(signal?.aborted).toBe(false);
+  const current = { ...session, registered: true, sessionId: crypto.randomUUID() };
+  app.reply({ room: null });
+  app.reply({ room: null });
+  app.reply({ preview });
+  reply(Response.json(current));
+  await login;
+  expect(app.state.session).toEqual(current);
+  expect(app.state.preview).toEqual(preview);
+  const roomRequests = app.requests.slice(4).map(({ body }) => body);
+  expect(roomRequests).toEqual([
+    { type: "refresh", sessionId: current.sessionId },
+    { type: "refresh", sessionId: current.sessionId },
+    { type: "preview", sessionId: current.sessionId, invite: { token } },
+  ]);
+  expect(sockets).toHaveLength(0);
+  app.client.dispose();
+});
+
+it("T10/T17 起動時の席照合中に招待を受けても本人の席を優先する", async () => {
+  const app = setup();
+  app.reply(session);
+  const reply = app.defer();
+  const starting = app.client.start();
+  await vi.waitFor(() => expect(app.requests).toHaveLength(2));
+  app.navigate(`#invite=${token}`);
+  expect(location.hash).toBe("");
+  reply(Response.json({ room }));
+  await starting;
+  expect(app.state.room).toEqual(room);
+  expect(app.state.preview).toBeNull();
+  expect(app.requests).toHaveLength(2);
+  expect(sockets).toHaveLength(1);
+  app.client.dispose();
+});
+
+it("T10/T17 招待の照合で別タブの席が見つかっても自動で接続を奪わない", async () => {
+  const app = setup();
+  app.reply(session);
+  app.reply({ room: null });
+  await app.client.start();
+  app.reply({ room: { ...room, status: "starting" } });
+  app.navigate(`#invite=${token}`);
+  await vi.waitFor(() => expect(sockets).toHaveLength(1));
+  expect(sockets[0].protocols.at(-1)).toBe("first");
+  expect(app.state.preview).toBeNull();
+  sockets[0].message({ type: "replaced" });
+  expect(app.state.board.connection).toBe("replaced");
+  expect(app.requests).toHaveLength(3);
+  app.client.dispose();
+});
+
+it.each([null, 4])(
+  "T10/T17 招待からの席照合は再試行後も確認済み世代だけで復帰する（世代：%s）",
+  async (generation) => {
+    vi.useFakeTimers();
+    const storage = tabStorage();
+    const app = setup();
+    app.reply(session);
+    app.reply({ room: null });
+    await app.client.start();
+    if (generation)
+      storage.set(
+        "chinitsu:connection",
+        JSON.stringify({ roomId: room.roomId, seat: room.seat, generation }),
+      );
+    app.reply({}, 503);
+    app.reply({ room: { ...room, status: "starting" } });
+    app.navigate(`#invite=${token}`);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0].protocols.at(-1)).toBe(generation ? `g.${generation}` : "first");
+    expect(app.state.preview).toBeNull();
+    app.client.dispose();
+  },
+);
+
+it.each([200, 404])(
+  "T10/T14 遅い旧プレビューの応答 %i を中止し、新しい招待を優先する",
+  async (status) => {
+    const app = setup();
+    app.reply(session);
+    app.reply({ room: null });
+    await app.client.start();
+    const oldReply = app.defer();
+    const old = app.client.run({ type: "preview", code: "001234" });
+    const signal = app.fetch.mock.calls.at(-1)?.[1].signal;
+    const latest = { ...preview, roomId: crypto.randomUUID(), nickname: "新しい部屋主" };
+    app.reply({ room: null });
+    const latestReply = app.defer();
+    app.navigate(`#invite=${token}`);
+    expect(location.hash).toBe("");
+    expect(signal?.aborted).toBe(true);
+    await vi.waitFor(() => expect(app.requests).toHaveLength(5));
+    await app.client.run({ type: "join" });
+    expect(app.requests).toHaveLength(5);
+    latestReply(Response.json({ preview: latest }));
+    await vi.waitFor(() => expect(app.state.preview).toEqual(latest));
+    oldReply(Response.json(status === 200 ? { preview } : {}, { status }));
+    await old;
+    expect(app.state.preview).toEqual(latest);
+    expect(app.state.error).toBe("");
+    expect(sockets).toHaveLength(0);
+    app.reply({
+      room: { ...room, roomId: latest.roomId, names: { ...room.names, A: latest.nickname } },
+    });
+    await app.client.run({ type: "join" });
+    expect(app.requests.at(-1)?.body).toEqual({
+      type: "join",
+      sessionId: session.sessionId,
+      roomId: latest.roomId,
+      invite: { token },
+    });
+    app.client.dispose();
+  },
+);
+
+it("T10/T14 起動時の旧URLのプレビューより後から受けた招待を優先する", async () => {
+  const app = setup(`#invite=${token}`);
+  app.reply(session);
+  app.reply({ room: null });
+  const oldReply = app.defer();
+  const starting = app.client.start();
+  await vi.waitFor(() => expect(app.requests).toHaveLength(3));
+  const signal = app.fetch.mock.calls.at(-1)?.[1].signal;
+  const latest = "b".repeat(64);
+  const latestPreview = { ...preview, roomId: crypto.randomUUID() };
+  app.reply({ room: null });
+  app.reply({ preview: latestPreview });
+  app.navigate(`#invite=${latest}`);
+  expect(signal?.aborted).toBe(true);
+  await vi.waitFor(() => expect(app.state.preview).toEqual(latestPreview));
+  oldReply(Response.json({ preview }));
+  await starting;
+  expect(app.state.preview).toEqual(latestPreview);
+  expect(app.requests.at(-1)?.body).toEqual({
+    type: "preview",
+    sessionId: session.sessionId,
+    invite: { token: latest },
+  });
+  expect(sockets).toHaveLength(0);
+  app.client.dispose();
+});
+
+it.each([true, false])(
+  "T10/T14 明示的な参加中の招待はその結果を待つ（参加成功：%s）",
+  async (joined) => {
+    const app = setup();
+    app.reply(session);
+    app.reply({ room: null });
+    await app.client.start();
+    app.reply({ preview });
+    await app.client.run({ type: "preview", code: "001234" });
+    const reply = app.defer();
+    const joining = app.client.run({ type: "join" });
+    const signal = app.fetch.mock.calls.at(-1)?.[1].signal;
+    app.navigate(`#invite=${token}`);
+    expect(location.hash).toBe("");
+    expect(signal?.aborted).toBe(false);
+    expect(app.state.preview).toBeNull();
+    if (!joined) {
+      app.reply({ room: null });
+      app.reply({ preview });
+    }
+    reply(Response.json(joined ? { room } : {}, { status: joined ? 200 : 409 }));
+    await joining;
+    expect(app.state.room).toEqual(joined ? room : null);
+    expect(app.state.preview).toEqual(joined ? null : preview);
+    expect(
+      app.requests.filter(({ body }) => (body as { type: string }).type === "join"),
+    ).toHaveLength(1);
+    expect(sockets).toHaveLength(joined ? 1 : 0);
+    app.client.dispose();
+  },
+);
+
+it.each(["waiting", "playing", "replaced", "reconnecting"])(
+  "T10/T17 %s 中の招待はURLから除くだけで、接続や復帰を変えない",
+  async (phase) => {
+    const app = await resume();
+    const ws = sockets[0];
+    if (phase === "waiting") ws.message({ type: "lobby", room, generation: 4, connectionId });
+    else ws.message({ type: "snapshot", generation: 4, snapshot });
+    if (phase === "replaced") ws.message({ type: "replaced" });
+    if (phase === "reconnecting") ws.close();
+    const before = app.state;
+    const count = app.requests.length;
+    app.navigate(`#invite=${token}`);
+    expect(location.hash).toBe("");
+    expect(app.state).toBe(before);
+    expect(app.requests).toHaveLength(count);
+    expect(sockets).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sockets).toHaveLength(phase === "reconnecting" ? 2 : 1);
+    if (phase === "reconnecting") expect(sockets[1].protocols.at(-1)).toBe("g.4");
+    app.client.dispose();
+  },
+);
+
+it.each(["起動時", "席照合中", "ロビーに戻った後"])(
+  "T10/T14 %sの招待は前の終了通知が残っていてもプレビューできる",
+  async (when) => {
+    const hash = `#invite=${token}`;
+    const app = setup(when === "起動時" ? hash : "");
+    const previous = { room: null, finished: { seat: "B", result } };
+    app.reply(session);
+    if (when === "ロビーに戻った後") {
+      app.reply(previous);
+      await app.client.start();
+      expect(app.state.finished?.status).toBe("recorded");
+      await app.client.dismissResult();
+      app.reply(previous);
+      app.reply({ preview });
+      app.navigate(hash);
+    } else if (when === "席照合中") {
+      const reply = app.defer();
+      const starting = app.client.start();
+      await vi.waitFor(() => expect(app.requests).toHaveLength(2));
+      app.navigate(hash);
+      app.reply(previous);
+      app.reply({ preview });
+      reply(Response.json(previous));
+      await starting;
+    } else {
+      app.reply(previous);
+      app.reply({ preview });
+      await app.client.start();
+    }
+    await vi.waitFor(() => expect(app.state.busy).toBe(false));
+    expect(app.state.preview).toEqual(preview);
+    expect(app.state.finished).toBeNull();
+    expect(sockets).toHaveLength(0);
+    app.client.dispose();
+  },
+);
+
+it.each(["rematch", "invalid"])("T10/T14 未着席なら前の%s通知は招待を妨げない", async (kind) => {
+  const app = setup();
+  app.reply(session);
+  app.reply({ room: null });
+  await app.client.start();
+  app.reply(
+    kind === "rematch"
+      ? { room: null, ...offer("offered") }
+      : { room: null, invalid: { kind: "invalid", reason: "bothMissing" } },
+  );
+  app.reply({ preview });
+  app.navigate(`#invite=${token}`);
+  await vi.waitFor(() => expect(app.state.busy).toBe(false));
+  expect(app.state.preview).toEqual(preview);
+  expect(app.requests).toHaveLength(4);
+  expect(sockets).toHaveLength(0);
+  app.client.dispose();
+});
+
+it("T10/T14 結果画面と再戦照会中の招待は結果を覆さない", async () => {
+  const app = await resume();
+  const ws = sockets[0];
+  ws.message({ type: "pending", result });
+  let before = app.state;
+  app.navigate(`#invite=${token}`);
+  expect(location.hash).toBe("");
+  expect(app.state).toBe(before);
+  app.reply(offer("offered"));
+  ws.message({ type: "ended", result });
+  await vi.advanceTimersByTimeAsync(0);
+  before = app.state;
+  const count = app.requests.length;
+  app.navigate(`#invite=${token}`);
+  expect(location.hash).toBe("");
+  expect(app.state).toBe(before);
+  expect(app.requests).toHaveLength(count);
+  expect(app.state.finished?.status).toBe("recorded");
+  expect(app.state.rematch).not.toBeNull();
+  app.client.dispose();
+});
+
+it("T14 破棄後は招待のリスナーと遅いプレビューを処理しない", async () => {
+  const app = setup();
+  app.reply(session);
+  app.reply({ room: null });
+  await app.client.start();
+  app.reply({ room: null });
+  const reply = app.defer();
+  app.navigate(`#invite=${token}`);
+  await vi.waitFor(() => expect(app.requests).toHaveLength(4));
+  const signal = app.fetch.mock.calls.at(-1)?.[1].signal;
+  const before = app.state;
+  app.client.dispose();
+  expect(signal?.aborted).toBe(true);
+  reply(Response.json({ preview }));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(app.state).toBe(before);
+  app.navigate(`#invite=${token}`);
+  expect(location.hash).not.toBe("");
+  expect(app.requests).toHaveLength(4);
 });
 
 it("破棄後は遅れた応答・通知・復帰タイマーで再開しない", async () => {

@@ -17,10 +17,13 @@ impl.Bind(ref.component("client")) {
 }
 
 impl.Bind(ref.requirement("t14")) {
-    verified_by = [impl.file("src/pwa.test.tsx", "縦横を固定しない単独起動、招待を含まない起動パス、アイコンの実寸を確認する。")]
+    verified_by = [
+        impl.file("src/pwa.test.tsx", "縦横を固定しない単独起動、招待を含まない起動パス、アイコンの実寸を確認する。")
+        impl.file("src/client.test.tsx", "起動中に届いた招待をURLから取り除き、既存の席や表示中の結果を保護する。未着席時の確認、認証や参加との競合、旧プレビューの遅着と破棄を検査する。")
+    ]
     unverified = [
         impl.Gap { reason = "実機での縦横の卓配置と画面端の余白、インストール、ホーム起動、回転、オフライン時の挙動は未検証。" }
-        impl.Gap { reason = "起動中のPWAに招待が同一文書内の移動として渡された場合の処理は未対応。端末ごとのリンクの開き方も未検証。" }
+        impl.Gap { reason = "招待リンクが起動中のPWAに渡されるかどうかは端末ごとに未検証。" }
     ]
 }
 

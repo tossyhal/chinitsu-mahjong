@@ -163,7 +163,11 @@ async function post(path: string, body: object, signal: AbortSignal, cache?: Req
 export function createClient(onState: (state: State) => void) {
   let started = false;
   let disposed = false;
-  let request: { controller: AbortController; type: ClientCommand["type"] } | null = null;
+  let request: {
+    controller: AbortController;
+    type: ClientCommand["type"];
+    previewing?: boolean;
+  } | null = null;
   let statisticsRequest: AbortController | null = null;
   let rematch: ReturnType<typeof createRematch> | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
@@ -171,6 +175,7 @@ export function createClient(onState: (state: State) => void) {
   let generation: number | null = null;
   let connectionId: string | null = null;
   let invite: Invite | null = null;
+  let pendingInvite: Invite | null = null;
   let socket: WebSocket | null = null;
   let channel = createBoardChannel(onBoard);
   let state: State = {
@@ -187,9 +192,20 @@ export function createClient(onState: (state: State) => void) {
     statistics: { status: "closed" },
     keySlots: null,
   };
+  function protectedView() {
+    return (
+      !!state.room ||
+      !!state.finished ||
+      !!state.rematch ||
+      state.board.connection === "replaced" ||
+      state.board.connection === "rejected"
+    );
+  }
+
   function update(change: Partial<State>) {
     if (disposed) return;
     state = { ...state, ...change };
+    if (protectedView()) pendingInvite = null;
     onState(state);
   }
 
@@ -690,7 +706,23 @@ export function createClient(onState: (state: State) => void) {
     }
   }
 
-  async function run(command: ClientCommand, startupAttempt?: number): Promise<void> {
+  async function run(
+    command: ClientCommand,
+    startupAttempt?: number,
+    firstOnly = false,
+  ): Promise<void> {
+    try {
+      await execute(command, startupAttempt, firstOnly);
+    } finally {
+      await openPendingInvite();
+    }
+  }
+
+  async function execute(
+    command: ClientCommand,
+    startupAttempt?: number,
+    firstOnly = false,
+  ): Promise<void> {
     if (disposed || state.busy) return;
     clearTimeout(startupRetry);
     const { type } = command;
@@ -795,6 +827,8 @@ export function createClient(onState: (state: State) => void) {
       signal.throwIfAborted();
       if (invite && (type === "preview" || type === "guest" || existing?.room === null)) {
         checkingSeat = false;
+        if (pendingInvite) return;
+        if (request) request.previewing = true;
         const data = await post("/api/room", { type: "preview", sessionId, invite }, signal);
         signal.throwIfAborted();
         const view = data.preview;
@@ -820,6 +854,8 @@ export function createClient(onState: (state: State) => void) {
       checkingSeat = false;
       signal.throwIfAborted();
       if (data.room === null) {
+        // 未着席でも過去の結果は30分間返る。照合中に届いた新しい招待を消さない。
+        if (type === "refresh" && pendingInvite) return;
         if (type === "refresh" && data.finished != null) {
           if (
             !object(data.finished) ||
@@ -925,7 +961,7 @@ export function createClient(onState: (state: State) => void) {
       else update({ session: member, room: next, invitation });
       if (startupAttempt !== undefined) {
         // 自動再照会では、別タブで進んだ世代を無条件に引き継がない。
-        connect(previousGeneration(next) ?? (retried ? 0 : null));
+        connect(previousGeneration(next) ?? (retried || firstOnly ? 0 : null));
       } else if (type === "create" || type === "join" || type === "refresh") connect(null);
     } catch (cause) {
       if (signal.aborted) return;
@@ -936,7 +972,10 @@ export function createClient(onState: (state: State) => void) {
         startupAttempt < 2 &&
         (cause instanceof TypeError || status >= 500)
       ) {
-        startupRetry = setTimeout(() => void run({ type: "refresh" }, startupAttempt + 1), 1000);
+        startupRetry = setTimeout(
+          () => void run({ type: "refresh" }, startupAttempt + 1, firstOnly),
+          1000,
+        );
         update({ error: "通信に失敗しました。本人確認と席の状況を再照会しています。" });
         return;
       }
@@ -1044,15 +1083,41 @@ export function createClient(onState: (state: State) => void) {
     }
   }
 
+  function readInvite() {
+    if (!location.hash.startsWith("#invite=")) return null;
+    const token = location.hash.slice(8);
+    history.replaceState(null, "", location.pathname + location.search);
+    return tokenPattern.test(token) ? { token } : null;
+  }
+
+  async function openPendingInvite() {
+    if (disposed || state.busy || !pendingInvite) return;
+    const next = pendingInvite;
+    pendingInvite = null;
+    if (protectedView()) return;
+    invite = next;
+    update({ preview: null, keySlots: null });
+    if (state.session) await run({ type: "refresh" }, 0, true);
+  }
+
+  function onHashChange() {
+    const next = readInvite();
+    if (!next || protectedView()) return;
+    pendingInvite = next;
+    if (state.preview) update({ preview: null });
+    if (request?.previewing) {
+      cancelRequest();
+      update({ busy: false });
+    }
+    void openPendingInvite();
+  }
+
   return {
     async start() {
       if (started || disposed) return;
       started = true;
-      if (location.hash.startsWith("#invite=")) {
-        const token = location.hash.slice(8);
-        history.replaceState(null, "", location.pathname + location.search);
-        if (tokenPattern.test(token)) invite = { token };
-      }
+      window.addEventListener("hashchange", onHashChange);
+      invite = readInvite();
       await run({ type: "refresh" }, 0);
     },
     run: (command: ClientCommand) => run(command),
@@ -1073,6 +1138,8 @@ export function createClient(onState: (state: State) => void) {
     },
     dispose() {
       disposed = true;
+      if (started) window.removeEventListener("hashchange", onHashChange);
+      pendingInvite = null;
       clearTimeout(startupRetry);
       rematch?.dispose();
       cancelRequest();
