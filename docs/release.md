@@ -1,6 +1,6 @@
 # 公開準備・運用手順（仕様書§12 段階6）
 
-**ローカルでは友人対戦を試せますが、外部公開はまだできません。** まず同じPCで2人分のブラウザを開いて試し、検査に進んでください。実機確認と本番設定の条件は§4・§5、障害時の判断は§6にまとめています。
+**ローカルでは友人対戦を試せますが、一般公開はまだできません。** まず同じPCで2人分のブラウザを開いて試し、検査に進んでください。承認済みの少人数向け限定試遊と実機確認・本番設定の条件は§4・§5、障害時の判断は§6にまとめています。
 
 - 仕様の正本：[仕様書](specification.md)（特に§7〜§12）
 - ローカル操作と機能の詳細：[README](../README.md)
@@ -115,12 +115,22 @@ PRのCI（[`.github/workflows/spec.yml`](../.github/workflows/spec.yml)、[`.git
 3. §4の実機確認と計測、障害時の受付停止・切り戻しを検証します。別ドメインでの成功は、本番のパスキー用RP ID・Originでの成功を意味しません。
 4. 本番設定・移行・限定配信の承認を得たら、アクセスを制限したまま本番ドメインでも認証と復帰、定期実行、予算更新を確認します。判定結果を示し、一般公開の承認を得るまでは利用者を広げません。
 
+### 承認済みの少人数向け限定試遊（一般公開とは別）
+
+一般公開とは切り分け、承認を得た少人数向けに `main` のみから公式 `cf` CLIで専用Worker `chinitsu-mahjong-trial` へ限定配信できます（実デプロイ・設定変更は別途承認が必要、試遊はゲストのみ）。
+
+- **認証と公開範囲**：hostname-based AccessのメールOTPで個別明示許可し、アプリ側でもAccess JWTを検証します（Worker単位のAccessはWebSocket非対応のため不可）。`previewUrls: false` とします。
+- **環境変数（非公開で設定）**：`CHINITSU_TRIAL`（`closed`＝全拒否 / `players`＝許可者のみ）、`TRIAL_DB_ID`、`TRIAL_HOST`（ホスト名のみ）、`TEAM_DOMAIN`（`https://` から末尾スラッシュなし）、`POLICY_AUD`。`CHINITSU_TRIAL` が未指定ならローカル設定になります。試遊を指定して必要な値が欠けるとビルドに失敗します。
+- **D1移行と予算・Cron**：専用の空D1へ `.mise/tasks/db-local` と同順同名の `0001`〜`0021` に加え、`worker/accounts/trial-budget.sql` を `0022_trial-budget.sql` として追加し `cf d1 migrations apply` で適用します。受付はUTC日ごとに最大10対戦・同時2卓。書き込み予算は実残量ではなく、他用途や進行卓の予備を含む試算です。5分ごとのCronで席の照合・清掃を行い、日が変わったら予算の日付だけを更新します（`matches=0` の停止値は維持）。
+- **配信前後の確認**：`cf deploy --dry-run --no-provision` で成果物を確認します。初回は `closed` で配信し、未認証のページ・API・WebSocketがAccessで遮断され、プレビューURLが無効なことを確認してから `players` へ切り替えます。切替後も同じ検査をします。運用中の受付停止には `matches=0` を使い、進行卓が残る間は `closed` にしません。
+- **参加者への案内**：利用前にAccess許可が必要です。別端末は別ゲスト扱いとなり、招待URLが開けないときは6桁コードを使います。
+
 ### 現状のローカル専用設定と本番用に確認が必要な項目
 
-| 領域 | 現状（ローカル専用・未設定） | 本番公開前に確認・対応が必要な項目 |
+| 領域 | 現状（ローカル既定・本番未設定） | 本番公開前に確認・対応が必要な項目 |
 | --- | --- | --- |
 | D1バインディング（`cloudflare.config.ts`） | `DB` の `id` がローカル専用の `00000000-0000-4000-8000-000000000001` | 本番用D1識別子への切替と、移行 `0001`〜`0021` の適用手順確認 |
-| 定期実行（`cloudflare.config.ts` / `worker/index.ts`） | Cron Triggers未設定（ローカルは `/cdn-cgi/local/scheduled` で手動呼出） | `scheduled`（席復旧・期限切れ行回収）のCron設定と本番動作・実行間隔の確認 |
+| 定期実行（`cloudflare.config.ts` / `worker/index.ts`） | ローカル既定はCron Triggers未設定（ローカルは `/cdn-cgi/local/scheduled` で手動呼出。限定試遊のみ5分毎） | `scheduled`（席復旧・期限切れ行回収）のCron設定と本番動作・実行間隔の確認 |
 | 配信ドメイン・HTTPS | `cf dev` の `127.0.0.1:8787` / `localhost:8787` のみ | 本番ドメイン・ルート・HTTPS/WSS配信と静的資産配信の確認 |
 | パスキー・Origin（`worker/gateway.ts` / `worker/passkey-gateway.ts`） | `passkeyOrigin` が `"http://localhost:8787"`（`rpID = "localhost"`）に固定 | パスキー提供前に認証用HTTPSドメインを固定し、`expectedOrigin`・`expectedRPID` を本番値へ変更。`sameOrigin()` のローカルURL許可の扱いも確認 |
 | 受付制限・予算（`worker/accounts/admission.ts`） | 初期状態は `admission_capacity.budget` が `NULL` で容量制限が未稼働。残量自動取得と本番停止点は未対応 | 実サービスの残量取得・更新手段、日次予算の更新・失敗検知、停止点と既存卓用の予備の確定（§6） |
@@ -157,7 +167,7 @@ PRのCI（[`.github/workflows/spec.yml`](../.github/workflows/spec.yml)、[`.git
 
 区分ごとの期限と回収条件は[データ保持の現状と候補](retention.md)を参照してください。運用上の必須制約は次のとおりです。
 
-- 独立巡回（`scheduled`）は1回あたり最大8席の復旧照合と、期限切れ行の各表最大32件の回収を独立して行います（外部Cron未設定）。
+- 独立巡回（`scheduled`）は1回あたり最大8席の復旧照合と、期限切れ行の各表最大32件の回収を独立して行います（ローカル既定では外部Cron未設定、限定試遊では5分毎に巡回と予算日付のみ更新）。
 - 席予約中（`seat_reservations` に存在するID）は清掃対象にしません。
 - 確定済み結果の再送を受け付ける間は、重複防止の照合記録（`result_receipts`）を削除しません。
 - セッションの失効はゲストIDや戦績の削除ではありません。また、アプリ上のアカウント削除は事業者側バックアップからの消去とは別扱いです。
