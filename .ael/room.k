@@ -31,14 +31,14 @@ impl.Bind(ref.component("table")) {
 }
 
 impl.Bind(ref.requirement("t10")) {
-    verified_by = [impl.file("tests/table.test.mjs", "招待の確認と参加、退出・再入室での準備解除、削除後の予約と招待の失効。")]
+    verified_by = [impl.file("tests/table.test.mjs", "招待確認、URLトークンとコードによる同時参加、二重着席の拒否、退出・再入室での準備解除、削除後の予約と招待の失効。最後の準備と削除は片方だけ成立し、両席の戦績と解放が結果に一致する。")]
 }
 impl.Bind(ref.requirement("t12")) {
-    verified_by = [impl.file("tests/table.test.mjs", "他席の手牌ID、座席の自己申告、操作IDの再送と精算。")]
+    verified_by = [impl.file("tests/table.test.mjs", "初回・打牌・見送り摸牌・引き継ぎ後に相手の手牌IDと操作IDを送らない。座席の自己申告・他席の牌・改変点数・旧版・矛盾する再送を拒否し、同一操作の再送で二重進行や誤罰がないことを精算まで確認する。")]
 }
 impl.Bind(ref.requirement("t17")) {
     verified_by = [
-        impl.file("tests/table.test.mjs", "明示的な引き継ぎ後に同じ受付を維持し、旧世代の自動復帰、旧接続や別席からの準備・部屋削除を拒否する。")
+        impl.file("tests/table.test.mjs", "見送り前後の引き継ぎで元の受付と期限を維持し、確定済みの操作は再適用しない。旧世代の自動復帰、旧接続や別席からの準備・部屋削除を拒否する。")
         impl.file("worker/room-gateway.test.ts", "待機操作は未確定席や接続IDの欠落を拒否し、認証済みセッションの世代を卓へ渡す。")
     ]
 }
