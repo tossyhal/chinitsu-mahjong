@@ -271,7 +271,9 @@ export function createClient(onState: (state: State) => void) {
             result: message.result,
             status: message.type === "pending" ? "pending" : "recorded",
           };
-          const snapshot = state.board.snapshot ?? state.finished?.settlement;
+          // 再接続先が終了通知だけを返す場合、盤面には切断前の局が残っている。
+          const snapshot =
+            state.finished?.settlement ?? (generation === null ? null : state.board.snapshot);
           if (
             snapshot?.board.status === "win_settled" ||
             snapshot?.board.status === "draw_settled" ||

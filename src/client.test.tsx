@@ -1746,35 +1746,96 @@ it("通常の終了後に遅着した障害無効のHTTP応答を無視する", 
   expect(app.state.room).toBeNull();
 });
 
-it("飛びの終了通知で直前に開示された局精算を消さず、ロビーには持ち越さない", async () => {
-  const app = await resume();
-  const board = {
-    status: "chombo",
-    seat: "B",
-    dealer: "A",
-    honba: 0,
-    deposits: 0,
-    wallRemaining: 9,
-    players: { A: { ...player, points: -1000 }, B: { ...player, points: 201000 } },
-    hands: { A: [1], B: [2] },
-    outcome: {
-      kind: "chombo",
-      offender: "A",
-      reason: "invalid_tsumo",
-      payment: 48000,
-      delta: { A: -48000, B: 48000 },
-    },
-  };
-  const settled = { ...snapshot, board, decision: null };
-  sockets[0].message({ type: "snapshot", snapshot: settled, generation: 1 });
-  const ended = { ...result, kind: "settled", loser: "A", points: { A: -1000, B: 201000 } };
-  sockets[0].message({ type: "pending", result: ended });
-  sockets[0].message({ type: "ended", result: ended });
-  expect(app.state.finished?.settlement).toEqual(settled);
-  app.client.dismissResult();
-  expect(app.state.finished).toBeNull();
-  expect(app.state.board.snapshot).toBeNull();
-});
+it.each(["pending", "ended"])(
+  "局間に切断し再接続で%sだけ届いたとき、前局の精算を付けない",
+  async (type) => {
+    const app = await resume();
+    const interval: BoardSnapshot = {
+      ...snapshot,
+      mode: "deathmatch",
+      handNumber: 1,
+      board: {
+        status: "draw_settled",
+        seat: "B",
+        dealer: "A",
+        honba: 0,
+        deposits: 0,
+        wallRemaining: 0,
+        players: { A: player, B: player },
+        hands: { A: [1], B: [2] },
+        outcome: {
+          kind: "draw",
+          declared: { A: false, B: false },
+          offenders: [],
+          delta: { A: 0, B: 0 },
+        },
+      },
+      decision: {
+        receiptId: 9,
+        openedAt: 20,
+        deadline: 20_020,
+        phase: "interval",
+        seat: "B",
+        submitted: false,
+        drawOfferedBy: null,
+        canOfferDraw: true,
+        canAcceptDraw: false,
+      },
+    };
+    sockets[0].message({ type: "snapshot", generation: 1, snapshot: interval });
+    expect(app.state.board.snapshot?.decision?.phase).toBe("interval");
+    sockets[0].close();
+    vi.runAllTimers();
+    sockets[1].message({ type, result });
+    expect(app.state.finished?.result).toEqual(result);
+    expect(app.state.finished?.settlement).toBeUndefined();
+  },
+);
+
+it.each(["同じ接続", "再接続", "手動更新"])(
+  "飛びの精算は反映待ちから完了まで保ち、ロビーには持ち越さない（%s）",
+  async (path) => {
+    const app = await resume();
+    const board = {
+      status: "chombo",
+      seat: "B",
+      dealer: "A",
+      honba: 0,
+      deposits: 0,
+      wallRemaining: 9,
+      players: { A: { ...player, points: -1000 }, B: { ...player, points: 201000 } },
+      hands: { A: [1], B: [2] },
+      outcome: {
+        kind: "chombo",
+        offender: "A",
+        reason: "invalid_tsumo",
+        payment: 48000,
+        delta: { A: -48000, B: 48000 },
+      },
+    };
+    const settled = { ...snapshot, board, decision: null };
+    sockets[0].message({ type: "snapshot", snapshot: settled, generation: 1 });
+    const ended = { ...result, kind: "settled", loser: "A", points: { A: -1000, B: 201000 } };
+    sockets[0].message({ type: "pending", result: ended });
+    expect(app.state.finished?.settlement).toEqual(settled);
+    if (path === "手動更新") {
+      app.reply({ room: null, finished: { seat: "B", result: ended } });
+      await app.client.run({ type: "refresh" });
+    } else {
+      if (path === "再接続") {
+        sockets[0].close();
+        vi.runAllTimers();
+        sockets[1].message({ type: "pending", result: ended });
+      }
+      sockets.at(-1)!.message({ type: "ended", result: ended });
+    }
+    expect(app.state.finished?.status).toBe("recorded");
+    expect(app.state.finished?.settlement).toEqual(settled);
+    app.client.dismissResult();
+    expect(app.state.finished).toBeNull();
+    expect(app.state.board.snapshot).toBeNull();
+  },
+);
 
 it("再開時に戦績通知がなくてもロビーを表示する", async () => {
   const app = setup();
