@@ -2079,6 +2079,36 @@ const serviceFailure = { kind: "invalid", reason: "serviceFailure", at: 12_000 }
 const serviceFailureMessage =
   "サービス障害で対戦を続けられなかったため無効試合です。戦績には反映されません。";
 
+it.each([serviceFailure, { kind: "invalid", reason: "bothMissing", at: 11_000 }])(
+  "T22/T23 席の解放を確認できない無効試合は新規作成の拒否後も理由と対処を示す（$reason）",
+  async (invalid) => {
+    const app = await resume();
+    sockets[0].message({ type: "ended", result: invalid, releaseUnconfirmed: true });
+    expect(app.state.ended).toContain(
+      invalid.reason === "bothMissing" ? "双方の切断" : "サービス障害",
+    );
+    expect(app.state.ended).toContain("戦績には反映されません");
+    expect(app.state.ended).toContain("席の解放");
+    expect(app.state.ended).toContain("更新");
+    expect(app.state.room).toBeNull();
+    expect(app.state.finished).toBeNull();
+    expect(app.state.rematch).toBeNull();
+    app.reply({}, 409);
+    await app.client.run({ type: "create" });
+    expect(app.state.ended).toContain("席の解放");
+    app.reply({ room: { ...room, status: "starting" } });
+    await app.client.run({ type: "refresh" });
+    sockets[1].message({ type: "ended", result: invalid, releaseUnconfirmed: true });
+    expect(app.state.ended).toContain("席の解放");
+    expect(app.state.room).toBeNull();
+    app.reply({ room: null, invalid });
+    await app.client.run({ type: "refresh" });
+    expect(app.state.ended).toContain("無効試合");
+    expect(app.state.ended).not.toContain("席の解放");
+    expect(app.state.error).toBe("");
+  },
+);
+
 it("障害による無効通知は進行中の更新を打ち切り、遅い応答でも対戦に戻さない", async () => {
   const app = await resume();
   const ws = sockets[0];

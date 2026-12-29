@@ -1966,8 +1966,9 @@ test("T23 両者の接続を閉じて10秒経過後に卓の無効を確認す�
   pending.b.close();
   await delay(11_000);
   const resumed = host.connect(roomId);
-  const { result } = await resumed.next("ended");
+  const { result, releaseUnconfirmed } = await resumed.next("ended");
   assert.equal(result.kind, "invalid");
+  assert.equal(releaseUnconfirmed, undefined);
   assert.equal(result.reason, "bothMissing");
   for (const client of [host, visitor]) {
     const refreshed = await client.call("refresh");
@@ -1975,6 +1976,12 @@ test("T23 両者の接続を閉じて10秒経過後に卓の無効を確認す�
     assert.deepEqual(refreshed.invalid, result);
     assert.equal((await client.statistics()).overall.scoredGames, 0);
     assert.equal((await client.call("create")).room.seat, "A");
+  }
+  for (const client of [pending.host, pending.visitor]) {
+    const notice = await client.connect(pending.roomId).next("ended");
+    assert.equal(notice.result.kind, "invalid");
+    assert.equal(notice.result.reason, "bothMissing");
+    assert.equal(notice.releaseUnconfirmed, true);
   }
   await pending.visitor.call("create", {}, 409);
   assert.deepEqual(pending.stored(), { room: 1, hand: 1 });
@@ -1987,6 +1994,9 @@ test("T23 両者の接続を閉じて10秒経過後に卓の無効を確認す�
     assert.equal(room, null);
     assert.equal(invalid.reason, "bothMissing");
     assert.ok(Date.now() - pendingAt < 30_000, "cannot exclude invalid release retry");
+    const notice = await client.connect(pending.roomId).next("ended");
+    assert.deepEqual(notice, { type: "ended", result: invalid });
     assert.equal((await client.statistics()).overall.scoredGames, 0);
+    assert.equal((await client.call("create")).room.seat, "A");
   }
 });

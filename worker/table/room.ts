@@ -32,7 +32,7 @@ import { acceptsMessage, endedSocket, isCurrent, type Attachment } from "./trans
 const engine = createRoundEngine(wasm);
 const seats = ["A", "B"] as const;
 type Room = { lobby: Lobby; generations: Record<Seat, number>; login?: SeatLogin };
-type Notice = { type: "pending" | "ended"; result: EndResult };
+type Notice = { type: "pending" | "ended"; result: EndResult; releaseUnconfirmed?: true };
 type VerifiedKey = Omit<StoredPasskey, "publicKey"> & { publicKey: number[] };
 export type DeletionCommand = { guest: Guest; seat: Reservation } & (
   | { type: "challenge"; challenge: string }
@@ -192,7 +192,10 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
       }
     } catch {
       // 無効は卓で確定済み。席解放後に応答を失うと次の巡回では拾えない。
-      if (result.kind === "invalid") this.publish(hand, notice);
+      if (result.kind === "invalid") {
+        notice.releaseUnconfirmed = true;
+        this.publish(hand, notice);
+      }
       // 戦績の反映を確認できない間は次戦を許可せず、同じ対戦・予約で再照合する。
       if (source === "recovery") throw Error("Result recovery incomplete");
       if (result.kind !== "invalid") {
@@ -625,7 +628,7 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
         "reconnect",
       );
       notice = await this.finish(hand);
-      if (notice?.type === "ended") return endedSocket(notice.result);
+      if (notice?.type === "ended") return endedSocket(notice.result, notice.releaseUnconfirmed);
       if (notice?.type === "pending") {
         // 終了済みの卓では通知だけを待つ。操作世代を進めない。
         link.generation = this.store.load()!.clock.connections[seat].generation;

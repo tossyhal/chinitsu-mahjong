@@ -132,16 +132,17 @@ function stale(current: RoomView, next: RoomView) {
   );
 }
 
-function invalidEnding(result: unknown) {
+function invalidEnding(result: unknown, releaseUnconfirmed = false) {
   if (!object(result) || result.kind !== "invalid") return null;
+  let reason = "対戦を続行できないため無効試合です。";
   if (result.reason === "serviceFailure") {
     if (typeof result.at !== "number" || !Number.isSafeInteger(result.at) || result.at < 0)
       return null;
-    return "サービス障害で対戦を続けられなかったため無効試合です。戦績には反映されません。";
-  }
-  return result.reason === "bothMissing"
-    ? "双方の切断が10秒続いたため無効試合です。"
-    : "対戦を続行できないため無効試合です。";
+    reason = "サービス障害で対戦を続けられなかったため無効試合です。";
+  } else if (result.reason === "bothMissing") reason = "双方の切断が10秒続いたため無効試合です。";
+  if (releaseUnconfirmed)
+    return `${reason}戦績には反映されません。席の解放を確認できていないため、新しい対戦を始められない場合があります。少し待ってから画面を更新してください。`;
+  return result.reason === "serviceFailure" ? `${reason}戦績には反映されません。` : reason;
 }
 
 async function post(path: string, body: object, signal: AbortSignal, cache?: RequestCache) {
@@ -389,7 +390,7 @@ export function createClient(onState: (state: State) => void) {
             offerRematch(room.roomId);
           }
         } else if (message.type === "ended" && state.finished?.status !== "pending") {
-          const ended = invalidEnding(message.result);
+          const ended = invalidEnding(message.result, message.releaseUnconfirmed === true);
           if (ended) {
             cancelRequest();
             reset({ ended, busy: false, error: "" });
