@@ -124,6 +124,16 @@
   display: none;
 }
 
+.lobby .lobby-turnstile iframe {
+  display: block;
+  border: 0;
+}
+
+.lobby .lobby-turnstile-hint,
+.lobby .lobby-turnstile:not(:empty) {
+  margin-top: 0.6rem;
+}
+
 .lobby .lobby-rules {
   display: flex;
   flex-wrap: wrap;

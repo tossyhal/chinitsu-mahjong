@@ -88,9 +88,15 @@ export function sessionView(
   };
 }
 
-export async function session(request: Request, db: D1Database | undefined): Promise<Response> {
+export async function session(
+  request: Request,
+  db: D1Database | undefined,
+  verifyRegistration?: () => Promise<Response | null>,
+  recoveryOnly?: Response,
+): Promise<Response> {
   const input = await command(request);
   if (input instanceof Response) return input;
+  if (recoveryOnly && input.type !== "resume") return recoveryOnly;
   const size = Object.keys(input).length;
   const { type, nickname, sessionId } = input;
   const register = type === "guest" && size === 2 && typeof nickname === "string";
@@ -108,6 +114,10 @@ export async function session(request: Request, db: D1Database | undefined): Pro
   if (!register && !rename && !deleting && !(type === "resume" && size === 1)) return reply(400);
   if (!db) return reply(503);
   try {
+    if (register && verifyRegistration) {
+      const rejected = await verifyRegistration();
+      if (rejected) return rejected;
+    }
     const now = Date.now();
     const current = await authenticateGuest(db, request.headers.get("Cookie"), now);
     if (register) {
@@ -132,7 +142,9 @@ export async function session(request: Request, db: D1Database | undefined): Pro
     if (result === "invalid") return reply(400);
     if (result !== "renamed") return reply(409);
     return reply(200, sessionView({ ...current, nickname, nicknameVersion }, registered));
-  } catch {
+  } catch (error) {
+    if (register && error instanceof Error && error.message.includes("guest capacity reached"))
+      return reply(503, { error: "capacity" });
     return reply(503);
   }
 }

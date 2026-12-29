@@ -1,0 +1,50 @@
+#!/usr/bin/env node
+//MISE description="Cloudflareアカウント全体のUTC当日分を概算する（読み取り専用）"
+import { execFileSync } from "node:child_process";
+
+const until = new Date().toISOString().slice(0, 19) + "Z";
+const since = `${until.slice(0, 10)}T00:00:00Z`;
+
+function query(sql) {
+  const result = execFileSync(
+    "./node_modules/.bin/cf",
+    ["sql", "query", `${sql} FORMAT JSON`, "--time-since", since, "--time-until", until],
+    {
+      env: { ...process.env, CI: "1", DO_NOT_TRACK: "1", CLOUDFLARE_CF_FETCH_ENABLED: "false" },
+      stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8",
+      timeout: 30_000,
+    },
+  );
+  const { data } = JSON.parse(result);
+  if (!Array.isArray(data) || data.length !== 1) throw Error();
+  return data[0];
+}
+
+function report(label, value, limit) {
+  if (typeof value === "string" && /^\d+$/.test(value)) value = Number(value);
+  if (!Number.isSafeInteger(value) || value < 0) throw Error();
+  console.log(`${label}: ${value}${limit ? ` / ${limit}` : ""}`);
+  if (limit && value >= limit * 0.8) process.exitCode = 2;
+}
+
+console.log(`アカウント全体の概算（${since} ～ ${until}）`);
+console.log("反映遅延・標本誤差があり、0でも未使用とは限りません。DOの呼び出しは課金単位と異なります。");
+console.log("DOの保存行数・実行時間、保存容量は対象外です。");
+try {
+  // SQL APIが集計時に標本の重みを適用するので、sampleIntervalを掛けない。
+  const workers = query("SELECT count() AS requests FROM events.workersInvocations");
+  report("Workers 呼び出し", workers.requests, 100_000);
+  const db = query(
+    "SELECT count() AS batches, sum(rowsRead) AS reads, sum(rowsWritten) AS writes FROM events.d1BackendRequest",
+  );
+  report("D1 読み取り行", db.reads, 5_000_000);
+  report("D1 書き込み行", db.writes, 100_000);
+  const objects = query("SELECT count() AS invocations FROM events.durableObjectsInvocations");
+  report("DO 呼び出し（参考）", objects.invocations);
+  if (process.exitCode === 2)
+    console.error("日次枠の80%に到達した指標があります。新規受付を見直してください。");
+} catch {
+  console.error("集計できません。cfの認証・Analyticsの権限と応答を確認してください。");
+  process.exitCode = 1;
+}

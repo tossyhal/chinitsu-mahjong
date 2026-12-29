@@ -31,6 +31,7 @@ export type LobbyCommand =
 export type LobbyProps = {
   session: { nickname: string; registered?: boolean; sessionId?: string } | null;
   passkeysAvailable?: boolean;
+  turnstileSiteKey?: string;
   keySlots?: readonly number[] | null;
   room: RoomView | null;
   invitation: Invitation | null;
@@ -39,7 +40,7 @@ export type LobbyProps = {
   busy: boolean;
   error: string;
   statistics: StatisticsState;
-  onCommand: (command: LobbyCommand) => void;
+  onCommand: (command: LobbyCommand, turnstileToken?: string) => void;
   onOpenStatistics: () => void;
   onCloseStatistics: () => void;
 };

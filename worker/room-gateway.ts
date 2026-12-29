@@ -48,10 +48,16 @@ async function releasedRoom(db: D1Database, guest: Guest, target: string | null)
   );
 }
 
-export async function roomCommand(request: Request, db: D1Database, ctx: ExecutionContext) {
+export async function roomCommand(
+  request: Request,
+  db: D1Database,
+  ctx: ExecutionContext,
+  recoveryOnly?: Response,
+) {
   const input = await command(request);
   const receivedAt = Date.now();
   if (input instanceof Response) return input;
+  if (recoveryOnly && input.type !== "refresh") return recoveryOnly;
   const { type, sessionId, roomId, revision, connectionId, choice } = input;
   const size = Object.keys(input).length;
   const invite = inviteOf(input.invite);
@@ -105,7 +111,11 @@ export async function roomCommand(request: Request, db: D1Database, ctx: Executi
       seat = result.reservation;
       invitation = { code: result.code, token: result.token };
     } catch (error) {
-      if (error instanceof CapacityUnavailable) return reply(503, { error: "capacity" });
+      if (
+        error instanceof CapacityUnavailable ||
+        (error instanceof Error && error.message.includes("room capacity reached"))
+      )
+        return reply(503, { error: "capacity" });
       throw error;
     }
   } else if (type === "preview" || type === "join") {
