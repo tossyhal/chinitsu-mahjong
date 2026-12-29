@@ -17,8 +17,12 @@ impl.Bind(ref.component("table").operation("expire")) {
 
 impl.Bind(ref.component("table").operation("presence_changed")) {
     code = [impl.symbol("adjudicate", "worker/table/deadlines.ts")]
-    verified_by = [impl.file("worker/table/deadlines.test.ts", "T11・T17・T23：世代交代、片側60秒と双方連続10秒、元の期限の復元。")]
+    verified_by = [impl.file("worker/table/deadlines.test.ts", "T11・T17・T22・T23：世代交代、片側60秒と双方連続10秒、元の期限の復元。通常の切断通知と、期限までの接続を証明できない障害を区別する。")]
     unverified = [impl.Gap { reason = "接続の検出、認証済み世代の一括保存と再送は未試験。" }]
+}
+
+impl.Bind(ref.requirement("t22")) {
+    verified_by = [impl.file("worker/table/deadlines.test.ts", "片側の期限の1ms前・同時・1ms後に現世代の接続が存在しない場合、双方不在の開始と障害無効を区別する。")]
 }
 
 impl.Bind(ref.component("table").operation("accept")) {

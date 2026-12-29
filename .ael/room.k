@@ -33,11 +33,19 @@ impl.Bind(ref.component("table")) {
     ]
 }
 
+impl.Bind(ref.component("table").operation("presence_changed")) {
+    code = [impl.file("worker/table/room.ts", "復帰保存後に現世代の接続がなければ、受け入れ失敗時・巡回・切断通知・Alarm・再接続・ログイン時に照合する。")]
+    verified_by = [impl.file("tests/table.test.mjs", "一時環境で復帰保存後に同期応答を失わせ、旧世代に操作権を戻さず接続状態を復旧する。")]
+}
+
 impl.Bind(ref.requirement("t10")) {
     verified_by = [
         impl.file("tests/table.test.mjs", "招待確認、URLトークンとコードによる同時参加、二重着席の拒否、退出・再入室での準備解除、削除後の予約と招待の失効。最後の準備と削除は片方だけ成立し、両席の戦績と解放が結果に一致する。残り5秒の予約から復帰し、両席が接続中でも待機期限にAlarmで失効を通知し、戦績を付けず招待・両席・卓を解放することを確認する。")
         impl.file("worker/room-gateway.test.ts", "部屋主の待機室再読込で既存コードだけを返し、別タブの改名・着席や作成応答消失後の復帰と作成時の応答維持を確認する。")
     ]
+}
+impl.Bind(ref.requirement("t11")) {
+    verified_by = [impl.file("tests/table.test.mjs", "復帰保存後の同期応答消失から再接続しても、元の判断と期限を維持する。")]
 }
 impl.Bind(ref.requirement("t12")) {
     verified_by = [
@@ -50,14 +58,17 @@ impl.Bind(ref.requirement("t13")) {
 }
 impl.Bind(ref.requirement("t17")) {
     verified_by = [
-        impl.file("tests/table.test.mjs", "見送り前後の引き継ぎで元の受付と期限を維持し、確定済みの操作は再適用しない。旧世代の自動復帰、旧接続や別席からの準備・部屋削除を拒否する。")
+        impl.file("tests/table.test.mjs", "見送り前後の引き継ぎで元の受付と期限を維持し、確定済みの操作は再適用しない。復帰保存直後の障害を含め旧世代の自動復帰を拒否し、旧接続や別席からの準備・部屋削除も拒否する。")
         impl.file("worker/room-gateway.test.ts", "待機操作は未確定席や接続IDの欠落を拒否し、認証済みセッションの世代を卓へ渡す。")
     ]
 }
 impl.Bind(ref.requirement("t21")) {
     verified_by = [impl.file("tests/table.test.mjs", "接続済みでもセッション期限後の降参には失効を通知し、相手の有効な降参だけを戦績に反映する。")]
 }
+impl.Bind(ref.requirement("t22")) {
+    verified_by = [impl.file("tests/table.test.mjs", "復帰直後の同期不能で残った現世代の不在を、独立巡回または相手の切断で検出する。片側の期限にAlarmで初めて検出した場合は障害無効とし戦績を加算しない。")]
+}
 impl.Bind(ref.requirement("t23")) {
-    verified_by = [impl.file("tests/table.test.mjs", "ローカルの実接続を双方とも閉じ、10秒経過後の無効と両者の再着席を確認する。")]
+    verified_by = [impl.file("tests/table.test.mjs", "ローカルの実接続を双方とも閉じ、10秒経過後の無効と両者の再着席を確認する。復帰保存後に新しい接続がないときも、双方不在で無効となり戦績に反映しない。")]
     unverified = [impl.Gap { reason = "実回線の断線検出、本番環境での休眠・復元・期限競合、無効通知の清掃と独立した再試行経路は未検証。" }]
 }

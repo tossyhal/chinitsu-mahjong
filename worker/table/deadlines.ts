@@ -50,7 +50,7 @@ export type ClockEvent =
   | { type: "alarm" }
   | ({ type: "offer"; matchId: string } & Offer)
   | ({ type: "confirm" } & Sender & Receipt)
-  | ({ type: "disconnect" | "reconnect" | "surrender" } & Sender);
+  | ({ type: "disconnect" | "missingSocket" | "reconnect" | "surrender" } & Sender);
 
 export function createClock(matchId: string, generations: Pair<number>): Clock {
   return {
@@ -149,6 +149,15 @@ export function adjudicate(clock: Clock, at: number, event: ClockEvent): Step {
   if (clock.result) return ignored;
   const due = nextDeadline(clock);
   if (due && due.at <= at) {
+    // 通常の切断通知と違い、保存だけ残った世代では期限まで相手が接続していたと証明できない。
+    if (
+      due.kind === "disconnect" &&
+      event.type === "missingSocket" &&
+      event.matchId === clock.matchId &&
+      event.seat !== due.loser &&
+      event.generation === clock.connections[event.seat].generation
+    )
+      return end(clock, { kind: "invalid", reason: "serviceFailure", at: due.at });
     if (due.kind !== "decision") return end(clock, due);
     const expired = due.decision;
     return { kind: "timeout", clock: consume(clock, expired, due.at, []), expired };
@@ -171,7 +180,7 @@ export function adjudicate(clock: Clock, at: number, event: ClockEvent): Step {
     return { kind: "accepted", clock: resumed };
   }
   if (current.disconnectedAt !== null) return ignored;
-  if (event.type === "disconnect") {
+  if (event.type === "disconnect" || event.type === "missingSocket") {
     const connections = { ...clock.connections, [seat]: { generation, disconnectedAt: at } };
     return { kind: "accepted", clock: { ...clock, connections } };
   }
