@@ -519,11 +519,57 @@ export function createClient(onState: (state: State) => void) {
     }
   }
 
+  async function deleteAccount() {
+    const { session, room, preview, finished, keySlots } = state;
+    if (
+      !session ||
+      room ||
+      preview ||
+      finished ||
+      keySlots ||
+      (session.registered && !passkeysAvailable())
+    )
+      return;
+    closeStatistics();
+    const start = { type: "deleteAccount", sessionId: session.sessionId } as const;
+    request = { controller: new AbortController(), type: start.type };
+    const { signal } = request.controller;
+    update({ busy: true, error: "" });
+    let submitted = false;
+    try {
+      const path = session.registered ? "/api/passkey" : "/api/session";
+      const confirmation = session.registered
+        ? await usePasskey("login", await post(path, start, signal, "no-store"), signal)
+        : { confirmed: true };
+      signal.throwIfAborted();
+      submitted = true;
+      const result = await post(path, { ...start, ...confirmation }, signal, "no-store");
+      signal.throwIfAborted();
+      if (result.deleted !== true) throw new Error();
+      reset({ session: null, ended: "アカウントを削除しました。" });
+    } catch (cause) {
+      if (signal.aborted) return;
+      const status = cause instanceof Response ? cause.status : 0;
+      if (status === 401 || (submitted && (!status || status >= 500)))
+        reset({ session: null, error: "削除結果を確認できません。画面を更新してください。" });
+      else if (status === 409)
+        update({ error: "着席中か、状態が変わったため削除できません。画面を更新してください。" });
+      else if (status === 429) update({ error: "少し待ってからもう一度お試しください。" });
+      else update({ error: "アカウントの削除を完了できませんでした。" });
+    } finally {
+      if (!signal.aborted) {
+        request = null;
+        update({ busy: false });
+      }
+    }
+  }
+
   async function run(command: LobbyCommand): Promise<void> {
     if (disposed || state.busy) return;
     const { type } = command;
     const { room, preview, session } = state;
     if (state.finished?.status === "pending" && type !== "refresh") return;
+    if (type === "deleteAccount") return deleteAccount();
     if (type === "closePasskeys") {
       update({ keySlots: null, error: "" });
       return;
@@ -590,7 +636,7 @@ export function createClient(onState: (state: State) => void) {
         const guest = readSession(await post("/api/session", body, signal));
         signal.throwIfAborted();
         sessionId = guest.sessionId;
-        update({ session: guest });
+        update({ session: guest, ended: null });
         if (type === "guest" && !invite) return;
       }
       // パスキーで旧接続が失効した直後は、別卓の招待より本人の席への復帰を優先する。

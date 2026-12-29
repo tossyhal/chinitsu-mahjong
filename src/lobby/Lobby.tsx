@@ -132,6 +132,51 @@ export function PasskeyConfirmationForm(props: {
   );
 }
 
+export function AccountDeletionForm(props: {
+  nickname: string;
+  registered: boolean;
+  passkeysAvailable: boolean;
+  disabled: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <section class="lobby-section" aria-labelledby="account-deletion-heading">
+      <h2 id="account-deletion-heading">アカウントを削除</h2>
+      <div class="lobby-confirm" role="group" aria-label="操作の確認">
+        <p>
+          <strong>{props.nickname}</strong> のアカウントを削除します。
+        </p>
+        <p>
+          本人の戦績と登録情報、セッションは削除され、アプリから復元できません。相手の集計は残ります。
+        </p>
+        <p>端末の設定や保存済みのパスキーは削除されません。</p>
+        <p>
+          アプリから削除しても、事業者のバックアップにはデータが残る場合があります。Cloudflareの無料プランで復元できる期間は、アカウント用のデータベースで7日、卓の保存データで30日です。
+        </p>
+        <Show when={props.registered} fallback={<p>ゲストの削除にパスキーは不要です。</p>}>
+          <p>登録済みのため、削除には既存のパスキーによる本人確認が必要です。</p>
+          <Show when={!props.passkeysAvailable}>
+            <p>このブラウザではパスキーによる本人確認ができません。</p>
+          </Show>
+        </Show>
+        <div class="lobby-actions">
+          <button type="button" disabled={props.disabled} onClick={props.onCancel}>
+            取消
+          </button>
+          <button
+            type="button"
+            disabled={props.disabled || (props.registered && !props.passkeysAvailable)}
+            onClick={props.onConfirm}
+          >
+            削除を確定
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export function PasskeyManagementPanel(props: {
   slots: readonly number[];
   confirmation: ManagedPasskeyConfirmation | null;
@@ -251,6 +296,16 @@ export function Lobby(props: LobbyProps) {
     });
   });
 
+  createComputed(() => {
+    if (props.session) {
+      setNickname("");
+      setNicknameError("");
+    } else {
+      setCode("");
+      setCodeError("");
+    }
+  });
+
   let copyKey = "";
   createComputed(() => {
     const key = JSON.stringify([props.room?.roomId, props.invitation?.token]);
@@ -299,6 +354,10 @@ export function Lobby(props: LobbyProps) {
     return confirmation?.type === "addPasskey" || confirmation?.type === "removePasskey"
       ? confirmation
       : null;
+  };
+  const deletionConfirmation = () => {
+    const confirmation = state().confirmation;
+    return confirmation?.type === "deleteAccount" ? confirmation : null;
   };
 
   async function copyInvitation() {
@@ -683,6 +742,18 @@ export function Lobby(props: LobbyProps) {
             );
           }}
         </Match>
+        <Match when={deletionConfirmation()} keyed>
+          {(confirmation) => (
+            <AccountDeletionForm
+              nickname={confirmation.nickname}
+              registered={confirmation.registered === true}
+              passkeysAvailable={props.passkeysAvailable === true}
+              disabled={disabled()}
+              onConfirm={() => dispatch({ type: "confirmDelete", key: confirmation.key })}
+              onCancel={() => dispatch({ type: "cancelDelete", key: confirmation.key })}
+            />
+          )}
+        </Match>
         <Match when={props.session}>
           <section class="lobby-section" aria-labelledby="create-heading">
             <h2 id="create-heading">対局を始める</h2>
@@ -763,6 +834,13 @@ export function Lobby(props: LobbyProps) {
                   onClick={() => dispatch({ type: "openRename" })}
                 >
                   名前を変更
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled()}
+                  onClick={() => dispatch({ type: "request", command: { type: "deleteAccount" } })}
+                >
+                  アカウントを削除
                 </button>
                 <Show when={props.passkeysAvailable}>
                   <Show

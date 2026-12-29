@@ -269,6 +269,69 @@ it("T13/T17 招待経由でもパスキーで元の席に戻り、別卓の招�
   expect(sockets[0].protocols).toContain(`r.${seated.roomId}`);
 });
 
+it("T13 ゲストの退会を一度だけ送り、成功時に本人の表示を消す", async () => {
+  const app = setup();
+  app.reply(session);
+  app.reply({ room: null });
+  await app.client.start();
+  const send = app.defer();
+  const pending = app.client.run({ type: "deleteAccount" });
+  await app.client.run({ type: "deleteAccount" });
+  send(Response.json({ deleted: true }));
+  await pending;
+  expect(app.requests.slice(2)).toEqual([
+    {
+      path: "/api/session",
+      body: { type: "deleteAccount", sessionId: session.sessionId, confirmed: true },
+    },
+  ]);
+  expect(app.state.session).toBeNull();
+  expect(app.state.ended).toContain("削除しました");
+  expect(app.state.busy).toBe(false);
+  const fresh = { ...session, sessionId: crypto.randomUUID() };
+  app.reply(fresh, 201);
+  await app.client.run({ type: "guest", nickname: fresh.nickname });
+  expect(app.state.ended).toBeNull();
+  app.reply({ room: { ...room, seat: "A" }, invitation: { token, code: "000001" } });
+  await app.client.run({ type: "create" });
+  expect(app.requests.at(-1)?.body).toEqual({ type: "create", sessionId: fresh.sessionId });
+  expect(sockets).toHaveLength(1);
+});
+
+it("T21 登録者は退会専用の再認証を中止でき、確定応答を失っても再送しない", async () => {
+  const app = setup();
+  const registered = { ...session, registered: true };
+  app.reply(registered);
+  app.reply({ room: null });
+  await app.client.start();
+  await app.client.run({ type: "deleteAccount" });
+  expect(app.requests).toHaveLength(2);
+  const credentials = virtualBrowser();
+  credentials.get.mockRejectedValueOnce(new Error("private"));
+  app.reply({ challenge: "first" });
+  await app.client.run({ type: "deleteAccount" });
+  expect(app.state.session).toEqual(registered);
+  expect(app.state.error).not.toContain("private");
+  app.reply({ challenge: "second" });
+  app.reply({}, 503);
+  await app.client.run({ type: "deleteAccount" });
+  const start = {
+    path: "/api/passkey",
+    body: { type: "deleteAccount", sessionId: session.sessionId },
+  };
+  expect(app.requests.slice(2)).toEqual([
+    start,
+    start,
+    {
+      path: start.path,
+      body: { ...start.body, challenge: "second", response: { type: "public-key" } },
+    },
+  ]);
+  expect(app.state.session).toBeNull();
+  expect(app.state.error).toContain("更新");
+  expect(app.state.ended).toBeNull();
+});
+
 async function openKeys(slots = [1]) {
   const app = setup();
   const credentials = virtualBrowser();

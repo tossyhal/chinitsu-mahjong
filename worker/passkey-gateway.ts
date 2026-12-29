@@ -8,6 +8,11 @@ import {
 } from "@simplewebauthn/server";
 import { challengeLifetime, consumeChallenge, issueChallenge } from "./accounts/challenges.ts";
 import { isoBase64URL } from "@simplewebauthn/server/helpers";
+import {
+  consumeDeletionChallenge,
+  deleteAccount,
+  issueDeletionChallenge,
+} from "./accounts/deletion.ts";
 import { authenticateGuest, type Guest } from "./accounts/guests.ts";
 import {
   addKey,
@@ -126,6 +131,15 @@ function validChallenge(value: unknown): value is string {
   return typeof value === "string" && /^[a-zA-Z0-9_-]{43}$/.test(value);
 }
 
+function reauthenticationOptions(keys: { id: string }[]) {
+  return generateAuthenticationOptions({
+    rpID,
+    userVerification: "required",
+    timeout: challengeLifetime,
+    allowCredentials: keys.map(({ id }) => ({ id })),
+  });
+}
+
 async function manageKeys(
   input: Record<string, unknown>,
   db: D1Database | undefined,
@@ -153,18 +167,31 @@ async function manageKeys(
   const keys = await listKeys(db, guest, Date.now());
   if (!keys?.length) return reply(409);
   if (type === "list") return reply(200, { slots: keys.map(({ slot }) => slot) });
+  if (type === "deleteAccount") {
+    if (start) {
+      const options = await reauthenticationOptions(keys);
+      if (!(await issueDeletionChallenge(db, guest, options.challenge, Date.now())))
+        return reply(429);
+      return reply(200, options);
+    }
+    if (
+      typeof challenge !== "string" ||
+      !(await consumeDeletionChallenge(db, guest, challenge, Date.now()))
+    )
+      return reply(400);
+    const verified = await verifyKey(db, response, challenge, guest);
+    if (!verified) return reply(400);
+    return (await deleteAccount(db, guest, { ...verified, challenge }, Date.now()))
+      ? reply(200, { deleted: true })
+      : reply(409);
+  }
   const change: KeyChange =
     removing && typeof slot === "number" ? { type: "remove", slot } : { type: "add" };
   if (start) {
     const allowed = keys.filter((key) => key.slot !== slot);
     if (removing && (!allowed.length || allowed.length === keys.length)) return reply(409);
     if (!removing && keys.length >= 8) return reply(409);
-    const options = await generateAuthenticationOptions({
-      rpID,
-      userVerification: "required",
-      timeout: challengeLifetime,
-      allowCredentials: allowed.map(({ id }) => ({ id })),
-    });
+    const options = await reauthenticationOptions(allowed);
     if (!(await issueKeyChallenge(db, guest, change, options.challenge, Date.now())))
       return reply(429);
     return reply(200, options);
@@ -205,7 +232,13 @@ export async function passkey(
   const input = await command(request, 32_768);
   if (input instanceof Response) return input;
   const { type, sessionId, challenge, response } = input;
-  if (type === "list" || type === "add" || type === "remove" || type === "finishAdd")
+  if (
+    type === "list" ||
+    type === "add" ||
+    type === "remove" ||
+    type === "finishAdd" ||
+    type === "deleteAccount"
+  )
     return manageKeys(input, db, request.headers.get("Cookie"));
   const size = Object.keys(input).length;
   const start = size === 2;
