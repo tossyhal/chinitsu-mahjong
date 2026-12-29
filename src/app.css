@@ -1,0 +1,113 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: #0c263c;
+  color: #fffaf0;
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+}
+button,
+input,
+select {
+  font: inherit;
+}
+.lobby,
+.match-result {
+  position: relative;
+  isolation: isolate;
+  min-height: 100dvh;
+  padding: max(1.25rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right))
+    max(2rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+  background: #15394e;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.lobby::before,
+.match-result::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: 0;
+  right: 0;
+  width: min(46%, 218px);
+  height: 180px;
+  background: url("./board/waves.svg") no-repeat;
+  transform: scaleX(-1);
+  pointer-events: none;
+}
+:is(.lobby, .match-result) button {
+  min-height: 44px;
+  max-width: 100%;
+  padding: 0.55rem 1rem;
+  border: 1px solid #83a9b9;
+  border-radius: 0.45rem;
+  background: #234e65;
+  color: #fffaf0;
+  cursor: pointer;
+}
+:is(.lobby, .match-result) button:enabled:hover {
+  background: #315f75;
+}
+:is(.lobby, .match-result) button.primary {
+  border-color: #ffdc88;
+  background: #ffdc88;
+  color: #0c263c;
+  font-weight: 700;
+}
+:is(.lobby, .match-result) button.primary:enabled:hover {
+  background: #ffe8af;
+}
+:is(.lobby, .match-result) button:disabled {
+  border-color: #5b7888;
+  background: #284657;
+  color: #b6cbd5;
+  cursor: not-allowed;
+}
+:is(.lobby, .match-result) :focus-visible {
+  outline: 3px solid #ffdc88;
+  outline-offset: 3px;
+}
+.app-start {
+  display: grid;
+  place-content: center;
+  min-height: 100dvh;
+  text-align: center;
+}
+.app-start h1 {
+  margin: 0;
+  color: #ffdc88;
+  font-family: Georgia, serif;
+  letter-spacing: 0.12em;
+}
+.app-table {
+  position: relative;
+  max-width: 1440px;
+  margin-inline: auto;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+}
+.app-reconnect {
+  position: absolute;
+  z-index: 2;
+  top: calc(env(safe-area-inset-top) + 3.5rem);
+  inset-inline: 5%;
+  margin: auto;
+  width: fit-content;
+  padding: 0.75rem;
+  color: #0c263c;
+  background: #ffdc88;
+  border-radius: 6px;
+}
+.app-reconnect button {
+  margin-left: 0.5rem;
+  min-height: 44px;
+  border: 0;
+  border-radius: 4px;
+  background: #0c263c;
+  color: #fffaf0;
+  cursor: pointer;
+}

@@ -1,0 +1,589 @@
+import { renderToString } from "solid-js/web";
+import { expect, it, vi } from "vitest";
+import { AccountDeletionForm } from "../lobby/Lobby";
+import { Rematch, type RematchProps } from "./Rematch";
+import {
+  initialResultDeletion,
+  Result,
+  resultDeletionTransition,
+  type ResultDeletionContext,
+  type ResultDeletionState,
+} from "./Result";
+import type { FinishedMatch } from "./protocol";
+
+const finished: FinishedMatch = {
+  seat: "B",
+  status: "pending",
+  result: {
+    kind: "surrender",
+    loser: "B",
+    at: 100_000,
+    points: { A: 132_000, B: 68_000 },
+    wins: { A: 2, B: 1 },
+    chombos: { A: 0, B: 1 },
+    durationMs: 3_726_000,
+  },
+};
+
+function render(value: FinishedMatch) {
+  return renderToString(() => (
+    <Result finished={value} busy={false} error="" onRefresh={() => {}} onLobby={() => {}} />
+  )).replace(/<!--.*?-->/g, "");
+}
+
+it("両者の勝敗理由・点数・収支・和了とチョンボ・時間を表示し、反映待ちは次戦を保留する", () => {
+  const html = render(finished);
+  for (const text of [
+    "あなたの負け",
+    "あなたが降参しました",
+    "132,000点",
+    "68,000点",
+    "+32,000点",
+    "-32,000点",
+    "和了",
+    "チョンボ",
+    "2回",
+    "1回",
+    "1時間2分6秒",
+    "戦績への反映待ち",
+    "状況を更新",
+  ])
+    expect(html).toContain(text);
+  expect(html).not.toContain("ロビーに戻る");
+});
+
+it("T13・T20・T21 反映待ちで本人情報がある場合だけ削除申請の入口を示す", () => {
+  const deletion = {
+    session: { nickname: "自分", sessionId: "session-1" },
+    passkeysAvailable: false,
+    onConfirm: () => {},
+  };
+  const view = (value: FinishedMatch, busy = false) =>
+    renderToString(() => (
+      <Result
+        finished={value}
+        busy={busy}
+        error=""
+        onRefresh={() => {}}
+        onLobby={() => {}}
+        deletion={deletion}
+      />
+    )).replace(/<!--.*?-->/g, "");
+
+  expect(view(finished)).toContain("アカウントの削除を申請");
+  expect(view(finished)).not.toContain("削除を申請する");
+  expect(view(finished, true)).toMatch(
+    /<button[^>]*disabled[^>]*>アカウントの削除を申請<\/button>/,
+  );
+  expect(view({ ...finished, status: "recorded" })).not.toContain("アカウントの削除を申請");
+  expect(render(finished)).not.toContain("アカウントの削除を申請");
+});
+
+it("反映待ちの申請確認は受付後の影響・本人確認と削除対象外を区別する", () => {
+  const view = (registered: boolean, passkeysAvailable: boolean, disabled = false) =>
+    renderToString(() => (
+      <AccountDeletionForm
+        nickname="<自分>"
+        registered={registered}
+        passkeysAvailable={passkeysAvailable}
+        disabled={disabled}
+        pending
+        onConfirm={() => {}}
+        onCancel={() => {}}
+      />
+    )).replace(/<!--.*?-->/g, "");
+
+  const guest = view(false, false);
+  for (const text of [
+    "&lt;自分>",
+    "ログインできなくなります",
+    "戦績の反映後",
+    "相手の集計",
+    "ゲーム側のパスキー登録",
+    "端末",
+    "同期先",
+    "バックアップ",
+    "取消",
+    "削除を申請する",
+    "パスキーは不要",
+  ])
+    expect(guest).toContain(text);
+  expect(guest).not.toMatch(/<button[^>]*disabled[^>]*>削除を申請する<\/button>/);
+  const member = view(true, true);
+  expect(member).toContain("パスキーによる本人確認が必要");
+  expect(member).toContain("再認証");
+  expect(member).not.toMatch(/<button[^>]*disabled[^>]*>削除を申請する<\/button>/);
+  const unsupported = view(true, false);
+  expect(unsupported).toContain("本人確認ができません");
+  expect(unsupported).toMatch(/<button[^>]*disabled[^>]*>削除を申請する<\/button>/);
+  const busy = view(false, true, true);
+  for (const text of ["取消", "削除を申請する"])
+    expect(busy).toMatch(new RegExp(`<button[^>]*disabled[^>]*>${text}</button>`));
+});
+
+function deletionContext(): ResultDeletionContext {
+  return {
+    finished: { ...finished },
+    deletion: {
+      session: { nickname: "自分", registered: false, sessionId: "session-1" },
+      passkeysAvailable: true,
+      onConfirm: () => {},
+    },
+    busy: false,
+    error: "",
+  };
+}
+
+function openDeletion(context: ResultDeletionContext) {
+  const synced = resultDeletionTransition(initialResultDeletion, { type: "sync" }, context).state;
+  const opened = resultDeletionTransition(
+    synced,
+    { type: "open", revision: synced.revision },
+    context,
+  );
+  expect(opened.effect).toBeUndefined();
+  return opened.state;
+}
+
+function confirmationKey(state: ResultDeletionState): object {
+  if (state.action.phase !== "confirm") throw new Error("削除申請の確認がありません");
+  return state.action.key;
+}
+
+it("申請は再確認まで送らず、取消・再表示後の古い確認と連打を拒否する", () => {
+  const context = deletionContext();
+  const opened = openDeletion(context);
+  const oldKey = confirmationKey(opened);
+  const oldConfirm = { type: "confirm", revision: opened.revision, key: oldKey } as const;
+  const cancelled = resultDeletionTransition(
+    opened,
+    { type: "cancel", revision: opened.revision, key: oldKey },
+    context,
+  ).state;
+  expect(resultDeletionTransition(cancelled, oldConfirm, context).effect).toBeUndefined();
+
+  const reopened = resultDeletionTransition(
+    cancelled,
+    { type: "open", revision: cancelled.revision },
+    context,
+  ).state;
+  const key = confirmationKey(reopened);
+  expect(key).not.toBe(oldKey);
+  expect(resultDeletionTransition(reopened, oldConfirm, context).effect).toBeUndefined();
+  const staleCancel = resultDeletionTransition(
+    reopened,
+    { type: "cancel", revision: reopened.revision, key: oldKey },
+    context,
+  ).state;
+  expect(confirmationKey(staleCancel)).toBe(key);
+
+  const confirm = { type: "confirm", revision: reopened.revision, key } as const;
+  const sent = resultDeletionTransition(staleCancel, confirm, context);
+  expect(sent.effect).toEqual({ key });
+  expect(resultDeletionTransition(sent.state, confirm, context).effect).toBeUndefined();
+  expect(
+    resultDeletionTransition(sent.state, { type: "open", revision: sent.state.revision }, context)
+      .state.action.phase,
+  ).toBe("sent");
+
+  const busy = resultDeletionTransition(
+    sent.state,
+    { type: "sync" },
+    { ...context, busy: true },
+  ).state;
+  const failed = resultDeletionTransition(
+    busy,
+    { type: "sync" },
+    { ...context, error: "申請失敗" },
+  ).state;
+  expect(failed.action.phase).toBe("idle");
+  expect(resultDeletionTransition(failed, confirm, context).effect).toBeUndefined();
+  const retry = resultDeletionTransition(
+    failed,
+    { type: "open", revision: failed.revision },
+    { ...context, error: "申請失敗" },
+  ).state;
+  expect(confirmationKey(retry)).not.toBe(key);
+});
+
+it("送信直後に本人や結果が変わっても、処理結果が分かる前に再送できない", () => {
+  const context = deletionContext();
+  const opened = openDeletion(context);
+  const sent = resultDeletionTransition(
+    opened,
+    { type: "confirm", revision: opened.revision, key: confirmationKey(opened) },
+    context,
+  ).state;
+  const switched = {
+    ...context,
+    finished: { ...context.finished },
+    deletion: {
+      ...context.deletion!,
+      session: { ...context.deletion!.session, nickname: "別名", sessionId: "別人" },
+    },
+  };
+  const changed = resultDeletionTransition(sent, { type: "sync" }, switched).state;
+  expect(changed.action.phase).toBe("sent");
+  const restored = resultDeletionTransition(changed, { type: "sync" }, context).state;
+  expect(
+    resultDeletionTransition(restored, { type: "open", revision: restored.revision }, context).state
+      .action.phase,
+  ).toBe("sent");
+  const busy = resultDeletionTransition(
+    restored,
+    { type: "sync" },
+    { ...context, busy: true },
+  ).state;
+  const settled = resultDeletionTransition(busy, { type: "sync" }, context).state;
+  expect(settled.action.phase).toBe("idle");
+});
+
+it("本人・対戦結果・状態・処理・エラーが変わると古い確認と入口は無効になる", () => {
+  const context = deletionContext();
+  const opened = openDeletion(context);
+  const key = confirmationKey(opened);
+  const confirm = { type: "confirm", revision: opened.revision, key } as const;
+  const session = context.deletion!.session;
+  for (const changed of [
+    { ...context, finished: { ...finished, status: "recorded" as const } },
+    { ...context, finished: { ...finished } },
+    { ...context, finished: { ...finished, result: { ...finished.result, at: 100_001 } } },
+    { ...context, deletion: undefined },
+    { ...context, deletion: { ...context.deletion!, session: { ...session } } },
+    { ...context, deletion: { ...context.deletion!, session: { ...session, sessionId: "別人" } } },
+    { ...context, deletion: { ...context.deletion!, session: { ...session, nickname: "別名" } } },
+    { ...context, deletion: { ...context.deletion!, session: { ...session, registered: true } } },
+    { ...context, deletion: { ...context.deletion!, passkeysAvailable: false } },
+    { ...context, busy: true },
+    { ...context, error: "状態が変わりました" },
+  ]) {
+    const attempted = resultDeletionTransition(opened, confirm, changed);
+    expect(attempted.effect).toBeUndefined();
+    expect(attempted.state.action.phase).toBe("idle");
+    const restored = resultDeletionTransition(attempted.state, { type: "sync" }, context).state;
+    expect(resultDeletionTransition(restored, confirm, context).effect).toBeUndefined();
+    expect(
+      resultDeletionTransition(restored, { type: "open", revision: opened.revision }, context).state
+        .action.phase,
+    ).toBe("idle");
+  }
+});
+
+it("同じオブジェクトの本人情報が変わっても元の確認を使えない", () => {
+  for (const field of ["sessionId", "nickname", "registered"] as const) {
+    const context = deletionContext();
+    const opened = openDeletion(context);
+    const session = context.deletion!.session;
+    if (field === "registered") session.registered = true;
+    else session[field] = "変更後";
+    const attempted = resultDeletionTransition(
+      opened,
+      { type: "confirm", revision: opened.revision, key: confirmationKey(opened) },
+      context,
+    );
+    expect(attempted.effect).toBeUndefined();
+    expect(attempted.state.action.phase).toBe("idle");
+  }
+});
+
+it("ゲストはパスキー不要、登録済みは非対応なら確定できず、対応状況変更後は再確認する", () => {
+  for (const registered of [false, true]) {
+    const context = deletionContext();
+    context.deletion!.session.registered = registered;
+    context.deletion!.passkeysAvailable = false;
+    const opened = openDeletion(context);
+    const confirm = {
+      type: "confirm",
+      revision: opened.revision,
+      key: confirmationKey(opened),
+    } as const;
+    const attempted = resultDeletionTransition(opened, confirm, context);
+    expect(attempted.effect !== undefined).toBe(!registered);
+    if (registered) {
+      const supported = {
+        ...context,
+        deletion: { ...context.deletion!, passkeysAvailable: true },
+      };
+      expect(resultDeletionTransition(opened, confirm, supported).effect).toBeUndefined();
+      const updated = resultDeletionTransition(opened, { type: "sync" }, supported).state;
+      expect(updated.action.phase).toBe("idle");
+      const reopened = resultDeletionTransition(
+        updated,
+        { type: "open", revision: updated.revision },
+        supported,
+      ).state;
+      expect(
+        resultDeletionTransition(
+          reopened,
+          { type: "confirm", revision: reopened.revision, key: confirmationKey(reopened) },
+          supported,
+        ).effect,
+      ).toBeDefined();
+    }
+  }
+});
+
+it("送信開始に失敗したときは古い確認を破棄し、再確認からやり直せる", () => {
+  const context = deletionContext();
+  const opened = openDeletion(context);
+  const key = confirmationKey(opened);
+  const confirm = { type: "confirm", revision: opened.revision, key } as const;
+  const sent = resultDeletionTransition(opened, confirm, context);
+  const failed = resultDeletionTransition(sent.state, { type: "failed", key }, context).state;
+  expect(failed.action.phase).toBe("idle");
+  expect(resultDeletionTransition(failed, confirm, context).effect).toBeUndefined();
+  const retry = resultDeletionTransition(
+    failed,
+    { type: "open", revision: failed.revision },
+    context,
+  ).state;
+  expect(confirmationKey(retry)).not.toBe(key);
+});
+
+it("反映後はロビーに戻れ、引き分けは得点差だけで勝敗を決めない", () => {
+  const html = render({
+    ...finished,
+    status: "recorded",
+    result: { ...finished.result, kind: "settled", loser: null },
+  });
+  expect(html).toContain("引き分け");
+  expect(html).toContain("ロビーに戻る");
+  expect(html).not.toContain("状況を更新");
+  expect(html).not.toContain("あなたの負け");
+});
+
+it("敗者がない降参結果を引き分けや相手の降参と決めつけない", () => {
+  const html = render({
+    ...finished,
+    result: { ...finished.result, loser: null },
+  });
+  expect(html).toContain("勝敗を確認できません");
+  expect(html).toContain("降参により対戦が終了しました");
+  expect(html).not.toContain("引き分け");
+});
+
+it("T19 四槓子で飛び終了した最終局は雀頭だけでなく、暗槓4組の実牌も表示する", () => {
+  const melds = ([2, 3, 4, 6] as const).map((rank) => ({
+    kind: "closedKan" as const,
+    tiles: [rank, rank, rank, rank],
+  }));
+  const points = { A: 292000, B: -92000 };
+  const html = render({
+    ...finished,
+    result: {
+      ...finished.result,
+      kind: "settled",
+      points,
+      wins: { A: 1, B: 0 },
+      chombos: { A: 0, B: 0 },
+    },
+    settlement: {
+      matchId: "match",
+      handId: "hand",
+      version: 5,
+      decision: null,
+      lastOperationId: null,
+      reserveMs: { A: 40000, B: 40000 },
+      board: {
+        seat: "B",
+        dealer: "A",
+        honba: 0,
+        deposits: 0,
+        wallRemaining: 5,
+        players: {
+          A: { points: points.A, handCount: 2, riichi: null, river: [], melds },
+          B: { points: points.B, handCount: 13, riichi: null, river: [], melds: [] },
+        },
+        status: "win_settled",
+        hands: { A: [8, 8], B: [1, 1, 1, 1, 5, 5, 5, 5, 7, 7, 7, 7, 8] },
+        outcome: {
+          kind: "win",
+          winner: "A",
+          method: "tsumo",
+          rank: 8,
+          delta: { A: 192000, B: -192000 },
+          scoring: {
+            kind: "yakuman",
+            yakuman: ["suukantsu", "all_green", "four_concealed_triplets_single_wait"],
+            multiplier: 4,
+            payment: 192000,
+            depositPoints: 0,
+            shape: {
+              kind: "standard",
+              pair: 8,
+              melds: melds.map(({ tiles }) => tiles.slice(0, 3)),
+              winning: "pair",
+            },
+          },
+        },
+      },
+    },
+  });
+  expect(html).toContain("四槓子・緑一色・四暗刻単騎 / 役満4倍");
+  const kans = html.match(/role="group" aria-label="暗槓">[\s\S]*?<\/div>/g) ?? [];
+  expect(kans).toHaveLength(4);
+  for (const kan of kans) expect(kan.match(/role="img"/g)).toHaveLength(4);
+});
+
+it("切断理由と各席の勝敗を表示する", () => {
+  const html = render({
+    ...finished,
+    status: "recorded",
+    result: { ...finished.result, kind: "disconnect", loser: "A" },
+  });
+  expect(html).toContain("あなたの勝ち");
+  expect(html).toContain("相手の切断");
+});
+
+function rematchProps(overrides: Partial<RematchProps> = {}): RematchProps {
+  return {
+    view: { status: "open", mode: "east", deadline: Date.now() + 30_000 },
+    busy: false,
+    error: "",
+    onAccept: () => {},
+    onDecline: () => {},
+    onRefresh: () => {},
+    onLobby: () => {},
+    ...overrides,
+  };
+}
+
+function renderRematch(props: RematchProps) {
+  return renderToString(() => <Rematch {...props} />).replace(/<!--.*?-->/g, "");
+}
+
+it("T10 反映後だけ再戦を表示し、未指定時と反映待ちの操作を維持する", () => {
+  const rematch = rematchProps();
+  const result = (value: FinishedMatch) =>
+    renderToString(() => (
+      <Result
+        finished={value}
+        busy={false}
+        error=""
+        onRefresh={() => {}}
+        onLobby={() => {}}
+        deletion={{
+          session: { nickname: "自分", sessionId: "session-1" },
+          passkeysAvailable: false,
+          onConfirm: () => {},
+        }}
+        rematch={rematch}
+      />
+    )).replace(/<!--.*?-->/g, "");
+
+  const pending = result(finished);
+  expect(pending).toContain("戦績への反映待ち");
+  expect(pending).toContain("アカウントの削除を申請");
+  expect(pending).not.toContain("再戦する");
+  expect(pending).not.toContain("ロビーに戻る");
+
+  const recorded = result({ ...finished, status: "recorded" });
+  expect(recorded).toContain("戦績に反映しました");
+  expect(recorded).toContain("再戦する");
+  expect(recorded).not.toContain("アカウントの削除を申請");
+  expect(recorded.match(/ロビーに戻る<\/button>/g)).toHaveLength(1);
+  expect(render({ ...finished, status: "recorded" })).toContain("ロビーに戻る");
+});
+
+it("T10 同意前・相手の希望・同意待ちを区別し、辞退とロビー復帰の影響を示す", () => {
+  const open = rematchProps();
+  const cases = [
+    { status: "open", text: "再戦する", absent: "再戦を受ける" },
+    { status: "offered", text: "再戦を受ける", absent: "再戦する" },
+    { status: "waiting", text: "相手の同意待ち", absent: "再戦を受ける" },
+  ] as const;
+  for (const { status, text, absent } of cases) {
+    const html = renderRematch({ ...open, view: { ...open.view, status } });
+    expect(html).toContain(text);
+    expect(html).not.toContain(absent);
+    for (const common of [
+      "東風戦",
+      "双方が同意すると",
+      "辞退する",
+      "ロビーに戻ると再戦を辞退します",
+      "状況を更新",
+      "ロビーに戻る",
+      "（目安）",
+    ])
+      expect(html).toContain(common);
+    if (status === "offered") expect(html).toContain("相手が再戦を希望しています");
+  }
+});
+
+it("T10・T22 再戦の確認中、終了、期限切れ、枠不足、通信失敗を区別する", () => {
+  const cases = [
+    { status: "checking", text: "再戦の状況を確認しています" },
+    { status: "closed", text: "再戦の受付は終了しました" },
+    { status: "expired", text: "再戦の期限が切れました" },
+    { status: "capacity", text: "再戦の受付枠が不足しています" },
+    { status: "unavailable", text: "再戦の状況を確認できませんでした" },
+  ] as const;
+  for (const { status, text } of cases) {
+    const html = renderRematch(rematchProps({ view: { status, mode: null, deadline: null } }));
+    expect(html).toContain(text);
+    expect(html.includes("状況を更新")).toBe(status !== "closed" && status !== "expired");
+    expect(html).toContain("ロビーに戻る");
+    expect(html).not.toContain("再戦する</button>");
+    expect(html).not.toContain("再戦を受ける</button>");
+  }
+  const capacity = renderRematch(
+    rematchProps({ view: { status: "capacity", mode: null, deadline: null } }),
+  );
+  expect(capacity).toContain("状況を更新して再試行");
+  const checking = renderRematch(
+    rematchProps({ view: { status: "checking", mode: null, deadline: null } }),
+  );
+  expect(checking).toContain("ロビーに戻ると再戦を辞退します");
+  const returning = renderRematch(
+    rematchProps({ view: { status: "checking", mode: "east", deadline: null, returning: true } }),
+  );
+  expect(returning).toContain("確認後にロビーへ戻ります");
+  expect(returning).toMatch(/<button[^>]*disabled[^>]*>ロビーに戻る<\/button>/);
+  const unavailable = renderRematch(
+    rematchProps({
+      view: { status: "unavailable", mode: null, deadline: null },
+      error: "通信に失敗しました。<詳細>",
+    }),
+  );
+  expect(unavailable).toContain('role="alert"');
+  expect(unavailable).toContain("通信に失敗しました。&lt;詳細>");
+});
+
+it("T10 残り時間は目安として切り上げ、期限ちょうど以降は同意できない", () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(100_000);
+    const props = rematchProps({ view: { status: "offered", mode: "half", deadline: 105_001 } });
+    const first = renderRematch(props);
+    expect(first).toContain("半荘戦");
+    expect(first).toContain('aria-live="off">残り6秒（目安）');
+    expect(first).not.toMatch(/<button[^>]*disabled[^>]*>再戦を受ける<\/button>/);
+    vi.setSystemTime(105_000);
+    expect(renderRematch(props)).toContain("残り1秒（目安）");
+    vi.setSystemTime(105_001);
+    const atDeadline = renderRematch(props);
+    expect(atDeadline).toContain("残り0秒（目安）");
+    expect(atDeadline).toContain('role="status">受付が終了した可能性があります');
+    expect(atDeadline).toMatch(/<button[^>]*disabled[^>]*>再戦を受ける<\/button>/);
+    expect(atDeadline).toContain("状況を更新");
+    vi.setSystemTime(106_001);
+    expect(renderRematch(props)).toContain("残り0秒（目安）");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("T10 期限が不明なときは同意せず状況を更新できる", () => {
+  const html = renderRematch(
+    rematchProps({ view: { status: "open", mode: "deathmatch", deadline: null } }),
+  );
+  expect(html).toContain("デスマッチ");
+  expect(html).toMatch(/<button[^>]*disabled[^>]*>再戦する<\/button>/);
+  expect(html).toContain("期限を確認できません。状況を更新してください");
+});
+
+it("T10 処理中は同意・辞退・更新・ロビー復帰を無効にする", () => {
+  const html = renderRematch(rematchProps({ busy: true }));
+  for (const label of ["再戦する", "辞退する", "状況を更新", "ロビーに戻る"])
+    expect(html).toMatch(new RegExp(`<button[^>]*disabled[^>]*>${label}</button>`));
+});

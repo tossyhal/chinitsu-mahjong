@@ -1,0 +1,29 @@
+{
+  "name": "chinitsu-mahjong",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "test -f cloudflare.config.ts && ./.mise/tasks/build-wasm && CI=1 DO_NOT_TRACK=1 CLOUDFLARE_CF_FETCH_ENABLED=false cf dev --host 127.0.0.1 --port 8787 --strictPort",
+    "build": "test -f cloudflare.config.ts && ./.mise/tasks/build-wasm && CI=1 DO_NOT_TRACK=1 CLOUDFLARE_CF_FETCH_ENABLED=false cf build",
+    "test": "vitest run && node --test worker/table/*.test.ts worker/accounts/*.test.ts",
+    "check": "tsc --noEmit && tsc -p worker --noEmit && tsc -p worker/tsconfig.wasm.json --noEmit && oxlint --deny-warnings src worker engine-wasm tests cloudflare.config.ts vite.config.ts vitest.config.ts && oxfmt --check src worker tests engine-wasm/src/bridge.ts engine-wasm/tests/wasm.test.mjs cloudflare.config.ts vite.config.ts vitest.config.ts tsconfig.json package.json README.md"
+  },
+  "dependencies": {
+    "@simplewebauthn/server": "14.2.1",
+    "jose": "6.3.1",
+    "solid-js": "^1.9.21"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.2.3",
+    "@cloudflare/workers-types": "^5.20261223.1",
+    "@types/node": "24",
+    "cf": "^1.4.0",
+    "oxfmt": "^0.85.0",
+    "oxlint": "^1.100.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vite-plugin-solid": "^2.11.17",
+    "vitest": "^5.1.2"
+  },
+  "packageManager": "pnpm@9.15.0"
+}

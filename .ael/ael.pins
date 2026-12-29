@@ -1,0 +1,1445 @@
+{
+  "entities": {
+    "requirement.t01": {
+      "verifier_files": {
+        "engine-wasm/tests/wasm.test.mjs": {
+          "content_hash": "6f67f6b595e4a83237828ffe47cf2e1c8f7ee46505cbfc65d956fcbdead3808a"
+        },
+        "engine/tests/round.rs": {
+          "content_hash": "e7e4e9bccd01120f15a0a38f9c02dd8189734b93742cf04ec01d993acc652fee"
+        },
+        "engine/tests/round/kan.rs": {
+          "content_hash": "bdb511dd59ae5c586a9f76644aa214f2f60be95ebc11a04e262fc684fe6bd72c"
+        },
+        "worker/table/hand.wasm.test.mts": {
+          "content_hash": "3acc4c99c97c689cd0205b8aadf9d14a4754636ba7cd4c0431a7bc0074a40c22"
+        },
+        "worker/table/random.test.ts": {
+          "content_hash": "119349811f562a6765ec91344988abe1e28bcea42b1c9be9b1d15c26ebc2433a"
+        },
+        "worker/table/seat-view.test.ts": {
+          "content_hash": "88fa0d31ae7b4a837e093fe66a22169ab3fc97361b4ef0d7b3ff4828ab1d04ae"
+        }
+      }
+    },
+    "requirement.t02": {
+      "verifier_files": {
+        "engine-wasm/tests/wasm.test.mjs": {
+          "content_hash": "6f67f6b595e4a83237828ffe47cf2e1c8f7ee46505cbfc65d956fcbdead3808a"
+        },
+        "engine/tests/round.rs": {
+          "content_hash": "e7e4e9bccd01120f15a0a38f9c02dd8189734b93742cf04ec01d993acc652fee"
+        },
+        "worker/table/hand.wasm.test.mts": {
+          "content_hash": "3acc4c99c97c689cd0205b8aadf9d14a4754636ba7cd4c0431a7bc0074a40c22"
+        },
+        "worker/table/seat-view.test.ts": {
+          "content_hash": "88fa0d31ae7b4a837e093fe66a22169ab3fc97361b4ef0d7b3ff4828ab1d04ae"
+        }
+      }
+    },
+    "requirement.t03": {
+      "verifier_files": {
+        "engine-wasm/tests/wasm.test.mjs": {
+          "content_hash": "6f67f6b595e4a83237828ffe47cf2e1c8f7ee46505cbfc65d956fcbdead3808a"
+        },
+        "engine/tests/round.rs": {
+          "content_hash": "e7e4e9bccd01120f15a0a38f9c02dd8189734b93742cf04ec01d993acc652fee"
+        },
+        "worker/table/hand.wasm.test.mts": {
+          "content_hash": "3acc4c99c97c689cd0205b8aadf9d14a4754636ba7cd4c0431a7bc0074a40c22"
+        },
+        "worker/table/seat-view.test.ts": {
+          "content_hash": "88fa0d31ae7b4a837e093fe66a22169ab3fc97361b4ef0d7b3ff4828ab1d04ae"
+        }
+      }
+    },
+    "requirement.t04": {
+      "verifier_files": {
+        "engine-wasm/tests/wasm.test.mjs": {
+          "content_hash": "6f67f6b595e4a83237828ffe47cf2e1c8f7ee46505cbfc65d956fcbdead3808a"
+        },
+        "engine/tests/round.rs": {
+          "content_hash": "e7e4e9bccd01120f15a0a38f9c02dd8189734b93742cf04ec01d993acc652fee"
+        },
+        "worker/table/hand.wasm.test.mts": {
+          "content_hash": "3acc4c99c97c689cd0205b8aadf9d14a4754636ba7cd4c0431a7bc0074a40c22"
+        },
+        "worker/table/seat-view.test.ts": {
+          "content_hash": "88fa0d31ae7b4a837e093fe66a22169ab3fc97361b4ef0d7b3ff4828ab1d04ae"
+        }
+      }
+    },
+    "requirement.t05": {
+      "verifier_files": {
+        "engine-wasm/tests/wasm.test.mjs": {
+          "content_hash": "6f67f6b595e4a83237828ffe47cf2e1c8f7ee46505cbfc65d956fcbdead3808a"
+        },
+        "engine/tests/hand.rs": {
+          "content_hash": "d5e52a61ab1dfe13fbedac1980f4dd0acd0b5367664a9582b63146c164846a56"
+        },
+        "engine/tests/round/kan.rs": {
+          "content_hash": "bdb511dd59ae5c586a9f76644aa214f2f60be95ebc11a04e262fc684fe6bd72c"
+        },
+        "engine/tests/round/kan_state.rs": {
+          "content_hash": "46b3cb9ed7a70ef96cbb5acb8e192aef45c10b6f7919b290f5533e41536375e7"
+        },
+        "src/board/Board.test.tsx": {
+          "content_hash": "9e2608220b586980f80efd2ea5db683d68d3d2d5e10e7c6a189c7b4d99037235"
+        },
+        "tests/table.test.mjs": {
+          "content_hash": "0ce1fe478bf44762e2e246c283e9d4a79ffa0c7f091c0b17df01bc1c3cbb71f6"
+        },
+        "worker/table/hand.wasm.test.mts": {
+          "content_hash": "3acc4c99c97c689cd0205b8aadf9d14a4754636ba7cd4c0431a7bc0074a40c22"
+        },
+        "worker/table/round-actions.test.ts": {
+          "content_hash": "fa7aebf0ba22e0aed6df5368ce537389d04c190fb43aecc7810d2374b1e4ea36"
+        }
+      }
+    },
+    "requirement.t06": {
+      "verifier_files": {
+        "engine/tests/round/scoring.rs": {
+          "content_hash": "9f2ad823bc316b558c5909acc0b31dc92982db3a1f4d88bff903ba8a23ed67db"
+        }
+      }
+    },
+    "requirement.t07": {
+      "verifier_files": {
+        "engine-wasm/tests/wasm.test.mjs": {
+          "content_hash": "6f67f6b595e4a83237828ffe47cf2e1c8f7ee46505cbfc65d956fcbdead3808a"
+        },
+        "engine/tests/match_play.rs": {
+          "content_hash": "2876d686af0b89f22ac04b0485f359c5ca6a385b7b9a721cd46464400636a11f"
+        },
+        "worker/table/hand.wasm.test.mts": {
+          "content_hash": "3acc4c99c97c689cd0205b8aadf9d14a4754636ba7cd4c0431a7bc0074a40c22"
+        }
+      }
+    },
+    "requirement.t08": {
+      "verifier_files": {
+        "engine/tests/finalization.rs": {
+          "content_hash": "6c8c786e7682784a817314ef254944016195d143138a89a93eed4dc54bd636d3"
+        },
+        "engine/tests/match_play.rs": {
+          "content_hash": "2876d686af0b89f22ac04b0485f359c5ca6a385b7b9a721cd46464400636a11f"
+        },
+        "src/board/Draw.test.tsx": {
+          "content_hash": "b66313b8f3b31723ddb36cde20e1969dc7b7ebf656df636e1064b426e5ea9e02"
+        },
+        "tests/table.test.mjs": {
+          "content_hash": "0ce1fe478bf44762e2e246c283e9d4a79ffa0c7f091c0b17df01bc1c3cbb71f6"
+        },
+        "worker/table/hand.wasm.test.mts": {
+          "content_hash": "3acc4c99c97c689cd0205b8aadf9d14a4754636ba7cd4c0431a7bc0074a40c22"
+        }
+      }
+    },
+    "requirement.t09": {
+      "verifier_files": {
+        "worker/table/deadlines.test.ts": {
+          "content_hash": "a0a42b94e1aabc6bdb8c1c65048c760979e3b972b040af736052d13d2d0099e1"
+        },
+        "worker/table/hand.wasm.test.mts": {
+          "content_hash": "3acc4c99c97c689cd0205b8aadf9d14a4754636ba7cd4c0431a7bc0074a40c22"
+        }
+      }
+    },
+    "requirement.t10": {
+      "verifier_files": {
+        "src/client.test.tsx": {
+          "content_hash": "930bb321142ef1eca8bda222a1e108705106a6069a03405e3998323985519ff6"
+        },
+        "src/lobby/Lobby.test.tsx": {
+          "content_hash": "0d7a036b788bc8798a50efcf0b11d261ee9a49992d22b6f4d86fb8fc543d490a"
+        },
+        "src/result/Result.test.tsx": {
+          "content_hash": "c0a780ae3b33b8910a4eed428c2237356c6794812d18dfa74fecb60dc433da8b"
+        },
+        "tests/table.test.mjs": {
+          "content_hash": "0ce1fe478bf44762e2e246c283e9d4a79ffa0c7f091c0b17df01bc1c3cbb71f6"
+        },
+        "worker/accounts/rematch.test.ts": {
+          "content_hash": "e794211671c925f28e02c8decc0cdebd3b6fdc97afe6b8f073bb11e35b8f2b00"
+        },
+        "worker/accounts/seats.test.ts": {
+          "content_hash": "d9a1fdc97861c401e54b664750d8b8a71141aea51f29540b9bd356ee7e007b01"
+        },
+        "worker/room-gateway.test.ts": {
+          "content_hash": "c634c3f368267e7a70a38da4bc67484766eae598bd015c25cec63605d4fc5859"
+        },
+        "worker/table/lobby.test.ts": {
+          "content_hash": "63adbe6bb421405c6e6e084f5fb652174c2e243e1a3d79cfd62678289eea128b"
+        }
+      }
+    },
+    "requirement.t11": {
+      "verifier_files": {
+        "src/client.test.tsx": {
+          "content_hash": "930bb321142ef1eca8bda222a1e108705106a6069a03405e3998323985519ff6"
+        },
+        "tests/table.test.mjs": {
+          "content_hash": "0ce1fe478bf44762e2e246c283e9d4a79ffa0c7f091c0b17df01bc1c3cbb71f6"
+        },
+        "worker/table/hand-storage.test.ts": {
+          "content_hash": "f11ea8483306a37a809f2fc967e5616cc3ebbfaeb7a8eb06d256b303ec869ec4"
+        },
+        "worker/table/hand.wasm.test.mts": {
+          "content_hash": "3acc4c99c97c689cd0205b8aadf9d14a4754636ba7cd4c0431a7bc0074a40c22"
+        }
+      }
+    },
+    "requirement.t12": {
+      "verifier_files": {
+        "src/board/Draw.test.tsx": {
+          "content_hash": "b66313b8f3b31723ddb36cde20e1969dc7b7ebf656df636e1064b426e5ea9e02"
+        },
+        "src/board/channel.test.tsx": {
+          "content_hash": "11af22e77d5f05a79b52f22b92d102bb22f0a08f3212e6c5588abcb20153f896"
+        },
+        "tests/table.test.mjs": {
+          "content_hash": "0ce1fe478bf44762e2e246c283e9d4a79ffa0c7f091c0b17df01bc1c3cbb71f6"
+        },
+        "worker/accounts/seats.test.ts": {
+          "content_hash": "d9a1fdc97861c401e54b664750d8b8a71141aea51f29540b9bd356ee7e007b01"
+        },
+        "worker/room-gateway.test.ts": {
+          "content_hash": "c634c3f368267e7a70a38da4bc67484766eae598bd015c25cec63605d4fc5859"
+        },
+        "worker/table/hand.wasm.test.mts": {
+          "content_hash": "3acc4c99c97c689cd0205b8aadf9d14a4754636ba7cd4c0431a7bc0074a40c22"
+        },
+        "worker/table/lobby.test.ts": {
+          "content_hash": "63adbe6bb421405c6e6e084f5fb652174c2e243e1a3d79cfd62678289eea128b"
+        },
+        "worker/table/random.test.ts": {
+          "content_hash": "119349811f562a6765ec91344988abe1e28bcea42b1c9be9b1d15c26ebc2433a"
+        },
+        "worker/table/seat-view.test.ts": {
+          "content_hash": "88fa0d31ae7b4a837e093fe66a22169ab3fc97361b4ef0d7b3ff4828ab1d04ae"
+        }
+      }
+    },
+    "requirement.t13": {
+      "verifier_files": {
+        "src/client.test.tsx": {
+          "content_hash": "930bb321142ef1eca8bda222a1e108705106a6069a03405e3998323985519ff6"
+        },
+        "src/lobby/Lobby.test.tsx": {
+          "content_hash": "0d7a036b788bc8798a50efcf0b11d261ee9a49992d22b6f4d86fb8fc543d490a"
+        },
+        "src/lobby/Passkey.test.tsx": {
+          "content_hash": "03bff0ede5a89ccdaa03fb1106f62260b7a95b73a3072751504d708446cd9f4c"
+        },
+        "src/lobby/PasskeyManagement.test.tsx": {
+          "content_hash": "173935955811ff67e67d5a44c56171b54c20b4205cec2d0b45e22cd709aa531c"
+        },
+        "tests/passkey.mjs": {
+          "content_hash": "7442cdd7837a81a116536840136062e07cd5c9c9c48c2912663e2481c3ec34f0"
+        },
+        "tests/table.test.mjs": {
+          "content_hash": "0ce1fe478bf44762e2e246c283e9d4a79ffa0c7f091c0b17df01bc1c3cbb71f6"
+        },
+        "worker/accounts/deletion.test.ts": {
+          "content_hash": "6274ac200df3bfa3282bb608448465ca136767f7c4b6292496655de250f721b4"
+        },
+        "worker/accounts/finished.test.ts": {
+          "content_hash": "b32b29d67057f22acc1b7ab8c2e1d2d1baae615b4f065c7c23a957711340a140"
+        },
+        "worker/accounts/guests.test.ts": {
+          "content_hash": "abf8b41b2fbe2bfc77b06f7650f9673d5f644290375f2454e214c37446182608"
+        },
+        "worker/accounts/passkeys.test.ts": {
+          "content_hash": "7554d83737aecceba08e34477ca1a96cf471c0c51f0cd582326f08da8470fc4c"
+        },
+        "worker/accounts/seats.test.ts": {
+          "content_hash": "d9a1fdc97861c401e54b664750d8b8a71141aea51f29540b9bd356ee7e007b01"
+        },
+        "worker/room-gateway.test.ts": {
+          "content_hash": "c634c3f368267e7a70a38da4bc67484766eae598bd015c25cec63605d4fc5859"
+        }
+      }
+    },
+    "requirement.t14": {
+      "verifier_files": {
+        "src/board/Board.test.tsx": {
+          "content_hash": "9e2608220b586980f80efd2ea5db683d68d3d2d5e10e7c6a189c7b4d99037235"
+        },
+        "src/board/Draw.test.tsx": {
+          "content_hash": "b66313b8f3b31723ddb36cde20e1969dc7b7ebf656df636e1064b426e5ea9e02"
+        },
+        "src/board/channel.test.tsx": {
+          "content_hash": "11af22e77d5f05a79b52f22b92d102bb22f0a08f3212e6c5588abcb20153f896"
+        },
+        "src/board/gesture.test.tsx": {
+          "content_hash": "156c5794500fc47d783a167dad76a573c8af2719c20414ac98adc2a053cfb27d"
+        },
+        "src/client.test.tsx": {
+          "content_hash": "930bb321142ef1eca8bda222a1e108705106a6069a03405e3998323985519ff6"
+        },
+        "src/lobby/InputSettings.test.tsx": {
+          "content_hash": "1d996b8231902019912e6c692edefd96ef06881d9a6c21d00a2c97b5c65615c5"
+        },
+        "src/pwa.test.tsx": {
+          "content_hash": "fcf7ec223ca64a302a8f6830332e6cc2f807e66d4851e44be7c1050c8d1b67d3"
+        }
+      }
+    },
+    "requirement.t15": {
+      "verifier_files": {
+        "engine/tests/match_play.rs": {
+          "content_hash": "2876d686af0b89f22ac04b0485f359c5ca6a385b7b9a721cd46464400636a11f"
+        },
+        "worker/table/hand.wasm.test.mts": {
+          "content_hash": "3acc4c99c97c689cd0205b8aadf9d14a4754636ba7cd4c0431a7bc0074a40c22"
+        }
+      }
+    },
+    "requirement.t16": {
+      "verifier_files": {
+        "worker/table/hand-storage.test.ts": {
+          "content_hash": "f11ea8483306a37a809f2fc967e5616cc3ebbfaeb7a8eb06d256b303ec869ec4"
+        },
+        "worker/table/hand.wasm.test.mts": {
+          "content_hash": "3acc4c99c97c689cd0205b8aadf9d14a4754636ba7cd4c0431a7bc0074a40c22"
+        }
+      }
+    },
+    "requirement.t17": {
+      "verifier_files": {
+        "src/board/Draw.test.tsx": {
+          "content_hash": "b66313b8f3b31723ddb36cde20e1969dc7b7ebf656df636e1064b426e5ea9e02"
+        },
+        "src/board/channel.test.tsx": {
+          "content_hash": "11af22e77d5f05a79b52f22b92d102bb22f0a08f3212e6c5588abcb20153f896"
+        },
+        "src/board/surrender-channel.test.tsx": {
+          "content_hash": "ae0d2b1b39432a4b8e786f03b3bfa73b33d2dc5caeec831c5c29444181042fa8"
+        },
+        "src/client.test.tsx": {
+          "content_hash": "930bb321142ef1eca8bda222a1e108705106a6069a03405e3998323985519ff6"
+        },
+        "tests/table.test.mjs": {
+          "content_hash": "0ce1fe478bf44762e2e246c283e9d4a79ffa0c7f091c0b17df01bc1c3cbb71f6"
+        },
+        "worker/accounts/rematch.test.ts": {
+          "content_hash": "e794211671c925f28e02c8decc0cdebd3b6fdc97afe6b8f073bb11e35b8f2b00"
+        },
+        "worker/room-gateway.test.ts": {
+          "content_hash": "c634c3f368267e7a70a38da4bc67484766eae598bd015c25cec63605d4fc5859"
+        },
+        "worker/table/hand-storage.test.ts": {
+          "content_hash": "f11ea8483306a37a809f2fc967e5616cc3ebbfaeb7a8eb06d256b303ec869ec4"
+        },
+        "worker/table/hand.wasm.test.mts": {
+          "content_hash": "3acc4c99c97c689cd0205b8aadf9d14a4754636ba7cd4c0431a7bc0074a40c22"
+        },
+        "worker/table/transport.test.ts": {
+          "content_hash": "604f1ed02d50d6fa3b54ca365ff66eba603d6566905fa0f81a0ddeefcd3834c6"
+        }
+      }
+    },
+    "requirement.t18": {
+      "verifier_files": {
+        "engine/tests/round/kan.rs": {
+          "content_hash": "bdb511dd59ae5c586a9f76644aa214f2f60be95ebc11a04e262fc684fe6bd72c"
+        },
+        "engine/tests/round/kan_state.rs": {
+          "content_hash": "46b3cb9ed7a70ef96cbb5acb8e192aef45c10b6f7919b290f5533e41536375e7"
+        },
+        "worker/table/hand.wasm.test.mts": {
+          "content_hash": "3acc4c99c97c689cd0205b8aadf9d14a4754636ba7cd4c0431a7bc0074a40c22"
+        },
+        "worker/table/random.test.ts": {
+          "content_hash": "119349811f562a6765ec91344988abe1e28bcea42b1c9be9b1d15c26ebc2433a"
+        }
+      }
+    },
+    "requirement.t19": {
+      "verifier_files": {
+        "engine-wasm/tests/wasm.test.mjs": {
+          "content_hash": "6f67f6b595e4a83237828ffe47cf2e1c8f7ee46505cbfc65d956fcbdead3808a"
+        },
+        "engine/tests/round.rs": {
+          "content_hash": "e7e4e9bccd01120f15a0a38f9c02dd8189734b93742cf04ec01d993acc652fee"
+        },
+        "engine/tests/round/kan.rs": {
+          "content_hash": "bdb511dd59ae5c586a9f76644aa214f2f60be95ebc11a04e262fc684fe6bd72c"
+        },
+        "engine/tests/round/kan_state.rs": {
+          "content_hash": "46b3cb9ed7a70ef96cbb5acb8e192aef45c10b6f7919b290f5533e41536375e7"
+        },
+        "engine/tests/round/scoring.rs": {
+          "content_hash": "9f2ad823bc316b558c5909acc0b31dc92982db3a1f4d88bff903ba8a23ed67db"
+        },
+        "src/result/Result.test.tsx": {
+          "content_hash": "c0a780ae3b33b8910a4eed428c2237356c6794812d18dfa74fecb60dc433da8b"
+        },
+        "worker/table/hand.wasm.test.mts": {
+          "content_hash": "3acc4c99c97c689cd0205b8aadf9d14a4754636ba7cd4c0431a7bc0074a40c22"
+        },
+        "worker/table/seat-view.test.ts": {
+          "content_hash": "88fa0d31ae7b4a837e093fe66a22169ab3fc97361b4ef0d7b3ff4828ab1d04ae"
+        }
+      }
+    },
+    "requirement.t20": {
+      "verifier_files": {
+        "src/client.test.tsx": {
+          "content_hash": "930bb321142ef1eca8bda222a1e108705106a6069a03405e3998323985519ff6"
+        },
+        "tests/table.test.mjs": {
+          "content_hash": "0ce1fe478bf44762e2e246c283e9d4a79ffa0c7f091c0b17df01bc1c3cbb71f6"
+        },
+        "worker/accounts/deletion.test.ts": {
+          "content_hash": "6274ac200df3bfa3282bb608448465ca136767f7c4b6292496655de250f721b4"
+        },
+        "worker/accounts/finished.test.ts": {
+          "content_hash": "b32b29d67057f22acc1b7ab8c2e1d2d1baae615b4f065c7c23a957711340a140"
+        },
+        "worker/accounts/rematch.test.ts": {
+          "content_hash": "e794211671c925f28e02c8decc0cdebd3b6fdc97afe6b8f073bb11e35b8f2b00"
+        },
+        "worker/table/hand-storage.test.ts": {
+          "content_hash": "f11ea8483306a37a809f2fc967e5616cc3ebbfaeb7a8eb06d256b303ec869ec4"
+        },
+        "worker/table/hand.wasm.test.mts": {
+          "content_hash": "3acc4c99c97c689cd0205b8aadf9d14a4754636ba7cd4c0431a7bc0074a40c22"
+        }
+      }
+    },
+    "requirement.t21": {
+      "verifier_files": {
+        "src/client.test.tsx": {
+          "content_hash": "930bb321142ef1eca8bda222a1e108705106a6069a03405e3998323985519ff6"
+        },
+        "src/lobby/AccountDeletion.test.tsx": {
+          "content_hash": "e178041bae7839035516761dc275fe3e37d4fd5112b4cb5cda658f1979376c6a"
+        },
+        "src/lobby/PasskeyManagement.test.tsx": {
+          "content_hash": "173935955811ff67e67d5a44c56171b54c20b4205cec2d0b45e22cd709aa531c"
+        },
+        "src/result/Result.test.tsx": {
+          "content_hash": "c0a780ae3b33b8910a4eed428c2237356c6794812d18dfa74fecb60dc433da8b"
+        },
+        "tests/table.test.mjs": {
+          "content_hash": "0ce1fe478bf44762e2e246c283e9d4a79ffa0c7f091c0b17df01bc1c3cbb71f6"
+        },
+        "worker/accounts/challenges.test.ts": {
+          "content_hash": "da36588923c56731ffeb73fbf37542027562ae3ce02fe6e4cd5690fed0e6f88f"
+        },
+        "worker/accounts/deletion.test.ts": {
+          "content_hash": "6274ac200df3bfa3282bb608448465ca136767f7c4b6292496655de250f721b4"
+        },
+        "worker/accounts/guests.test.ts": {
+          "content_hash": "abf8b41b2fbe2bfc77b06f7650f9673d5f644290375f2454e214c37446182608"
+        },
+        "worker/accounts/key-management.test.ts": {
+          "content_hash": "543103a52846f53b50449bda35e476b7dddce180d9cb7c8ac8c9258e3004f434"
+        },
+        "worker/accounts/passkeys.test.ts": {
+          "content_hash": "7554d83737aecceba08e34477ca1a96cf471c0c51f0cd582326f08da8470fc4c"
+        },
+        "worker/gateway.test.ts": {
+          "content_hash": "4f51066361273c08c4d1c0b7d6a42bf309f09a0b3abe9a8d39a3c3cf443476c5"
+        },
+        "worker/passkey-gateway.test.ts": {
+          "content_hash": "45fed24bc789813954eed889f0d6498fd4a5240b07a29427ad9be160418d2387"
+        }
+      }
+    },
+    "requirement.t22": {
+      "verifier_files": {
+        "src/client.test.tsx": {
+          "content_hash": "930bb321142ef1eca8bda222a1e108705106a6069a03405e3998323985519ff6"
+        },
+        "src/result/Result.test.tsx": {
+          "content_hash": "c0a780ae3b33b8910a4eed428c2237356c6794812d18dfa74fecb60dc433da8b"
+        },
+        "tests/table.test.mjs": {
+          "content_hash": "0ce1fe478bf44762e2e246c283e9d4a79ffa0c7f091c0b17df01bc1c3cbb71f6"
+        },
+        "worker/accounts/admission.test.ts": {
+          "content_hash": "1095be89eb8d73d67113e40284caabd5a24a282e5fd087c088e2e3b32f67f60f"
+        },
+        "worker/accounts/capacity.test.ts": {
+          "content_hash": "309bc75d2bae0e17f1493cba99b9268cd70d62adf8b64d9739268473a002583c"
+        },
+        "worker/accounts/finished.test.ts": {
+          "content_hash": "b32b29d67057f22acc1b7ab8c2e1d2d1baae615b4f065c7c23a957711340a140"
+        },
+        "worker/accounts/invalid.test.ts": {
+          "content_hash": "5247253c789327e1fdf0bb8c0a450abaaf1a650fc59c94a2c7a50b0a1fa8fb9f"
+        },
+        "worker/accounts/rematch.test.ts": {
+          "content_hash": "e794211671c925f28e02c8decc0cdebd3b6fdc97afe6b8f073bb11e35b8f2b00"
+        },
+        "worker/accounts/seats.test.ts": {
+          "content_hash": "d9a1fdc97861c401e54b664750d8b8a71141aea51f29540b9bd356ee7e007b01"
+        },
+        "worker/index.test.ts": {
+          "content_hash": "f1680ac1727b42ef6a49f1864472e726709a99e4b5662cb49554923df8a07229"
+        },
+        "worker/table/deadlines.test.ts": {
+          "content_hash": "a0a42b94e1aabc6bdb8c1c65048c760979e3b972b040af736052d13d2d0099e1"
+        },
+        "worker/table/hand-storage.test.ts": {
+          "content_hash": "f11ea8483306a37a809f2fc967e5616cc3ebbfaeb7a8eb06d256b303ec869ec4"
+        },
+        "worker/table/hand.wasm.test.mts": {
+          "content_hash": "3acc4c99c97c689cd0205b8aadf9d14a4754636ba7cd4c0431a7bc0074a40c22"
+        }
+      }
+    },
+    "requirement.t23": {
+      "verifier_files": {
+        "src/client.test.tsx": {
+          "content_hash": "930bb321142ef1eca8bda222a1e108705106a6069a03405e3998323985519ff6"
+        },
+        "tests/table.test.mjs": {
+          "content_hash": "0ce1fe478bf44762e2e246c283e9d4a79ffa0c7f091c0b17df01bc1c3cbb71f6"
+        },
+        "worker/accounts/invalid.test.ts": {
+          "content_hash": "5247253c789327e1fdf0bb8c0a450abaaf1a650fc59c94a2c7a50b0a1fa8fb9f"
+        },
+        "worker/table/hand-storage.test.ts": {
+          "content_hash": "f11ea8483306a37a809f2fc967e5616cc3ebbfaeb7a8eb06d256b303ec869ec4"
+        },
+        "worker/table/hand.wasm.test.mts": {
+          "content_hash": "3acc4c99c97c689cd0205b8aadf9d14a4754636ba7cd4c0431a7bc0074a40c22"
+        }
+      }
+    },
+    "constraint.acceptance_index": {
+      "verifier_files": {
+        ".mise/tasks/spec": {
+          "content_hash": "6f0ffa2b5c7b1a99c1d1d90b49526f91c28e16fad0f709c2dbd4fd9039028e34"
+        }
+      }
+    },
+    "constraint.free_plan": {
+      "verifier_files": {
+        "worker/accounts/admission.test.ts": {
+          "content_hash": "1095be89eb8d73d67113e40284caabd5a24a282e5fd087c088e2e3b32f67f60f"
+        },
+        "worker/accounts/capacity.test.ts": {
+          "content_hash": "309bc75d2bae0e17f1493cba99b9268cd70d62adf8b64d9739268473a002583c"
+        },
+        "worker/accounts/deletion.test.ts": {
+          "content_hash": "6274ac200df3bfa3282bb608448465ca136767f7c4b6292496655de250f721b4"
+        },
+        "worker/accounts/rematch.test.ts": {
+          "content_hash": "e794211671c925f28e02c8decc0cdebd3b6fdc97afe6b8f073bb11e35b8f2b00"
+        },
+        "worker/accounts/trial-budget.test.ts": {
+          "content_hash": "2d803b9936cd9c0e16f1ef150ad548f4f8d1a198922c51eab6a01a7fcf50aaba"
+        }
+      }
+    },
+    "invariant.commit_before_send": {
+      "verifier_files": {
+        "worker/table/hand-storage.test.ts": {
+          "content_hash": "f11ea8483306a37a809f2fc967e5616cc3ebbfaeb7a8eb06d256b303ec869ec4"
+        }
+      }
+    },
+    "invariant.no_hints": {
+      "verifier_files": {
+        "src/board/Board.test.tsx": {
+          "content_hash": "9e2608220b586980f80efd2ea5db683d68d3d2d5e10e7c6a189c7b4d99037235"
+        },
+        "src/board/Draw.test.tsx": {
+          "content_hash": "b66313b8f3b31723ddb36cde20e1969dc7b7ebf656df636e1064b426e5ea9e02"
+        },
+        "src/board/channel.test.tsx": {
+          "content_hash": "11af22e77d5f05a79b52f22b92d102bb22f0a08f3212e6c5588abcb20153f896"
+        },
+        "worker/table/seat-view.test.ts": {
+          "content_hash": "88fa0d31ae7b4a837e093fe66a22169ab3fc97361b4ef0d7b3ff4828ab1d04ae"
+        }
+      }
+    },
+    "invariant.result_once": {
+      "verifier_files": {
+        "tests/table.test.mjs": {
+          "content_hash": "0ce1fe478bf44762e2e246c283e9d4a79ffa0c7f091c0b17df01bc1c3cbb71f6"
+        },
+        "worker/accounts/deletion.test.ts": {
+          "content_hash": "6274ac200df3bfa3282bb608448465ca136767f7c4b6292496655de250f721b4"
+        },
+        "worker/accounts/finished.test.ts": {
+          "content_hash": "b32b29d67057f22acc1b7ab8c2e1d2d1baae615b4f065c7c23a957711340a140"
+        },
+        "worker/accounts/results.test.ts": {
+          "content_hash": "9de5d32bce9697102babf10b07aabbe20c7041fc2fd70a3cc8cb93db698739b1"
+        }
+      }
+    },
+    "component.accounts": {
+      "signatures": {
+        "worker::accounts::admission::admitStart": {
+          "file": "worker/accounts/admission.ts",
+          "signature_hash": "5917f1f22a2f17f79815f8cd61f32a5928b249fcca1d7458bc92540ab1f3e59d"
+        },
+        "worker::accounts::admission::hasCapacity": {
+          "file": "worker/accounts/admission.ts",
+          "signature_hash": "0bb0a805c9262769d5b31b4623108de0c16d329580b95e6a191053c1b79f4a22"
+        },
+        "worker::accounts::admission::reserveNextHand": {
+          "file": "worker/accounts/admission.ts",
+          "signature_hash": "c839ca7b7a8d19fbf6b9f1e94ac06c8d449b781604d3def9b523d69b8b696cd9"
+        },
+        "worker::accounts::finished::finishedNotice": {
+          "file": "worker/accounts/finished.ts",
+          "signature_hash": "b6be723ac5e653da609218dfef2375f4c597cbc9c5617df65550522b8b99e339"
+        },
+        "worker::accounts::invalid::invalidNotice": {
+          "file": "worker/accounts/invalid.ts",
+          "signature_hash": "4fd0b7c1779166369578c30b4eb19ec274e2b8bc077208cb8a37965f66f0798d"
+        },
+        "worker::accounts::invalid::releaseInvalid": {
+          "file": "worker/accounts/invalid.ts",
+          "signature_hash": "e0cf54d8bdaefea9b0ad4f02a6f4e7793cfbe8838327287e9c52e01ac54de9fa"
+        },
+        "worker::accounts::recovery::nextRecoveryBatch": {
+          "file": "worker/accounts/recovery.ts",
+          "signature_hash": "4be2ecd31ba06237917112fffb21ce83cc171997c2b886e490cdea83db0ab384"
+        },
+        "worker::accounts::rematch::rematchPair": {
+          "file": "worker/accounts/rematch.ts",
+          "signature_hash": "ca08428322015b0ec3ff5ca0556e6fed95c8f952b041dba1156a2ad9b5e14474"
+        },
+        "worker::accounts::rematch::rematchState": {
+          "file": "worker/accounts/rematch.ts",
+          "signature_hash": "73fbab53450fe27a7838c56950fc2cde14c05c8920023a645f16ab14f221262a"
+        },
+        "worker::accounts::rematch::respondToRematch": {
+          "file": "worker/accounts/rematch.ts",
+          "signature_hash": "39ab438d10c9897dc25177be5ac98beed9f69057fc8eab28cce173d36d8e79c1"
+        },
+        "worker::accounts::retention::purgeExpired": {
+          "file": "worker/accounts/retention.ts",
+          "signature_hash": "0c02f330e026bed3c0fbcedd20767400324691fe4a4effb3a71a14d2857dd61f"
+        },
+        "worker::accounts::seats::roomHasSeats": {
+          "file": "worker/accounts/seats.ts",
+          "signature_hash": "6518d76567e872d2bd19a3b2a2a5dd17c4082979cfc645bebb31e4c20eabc712"
+        },
+        "worker::accounts::trial-budget::rollTrialBudget": {
+          "file": "worker/accounts/trial-budget.ts",
+          "signature_hash": "c39bc1bc81896a3812358c753ccfb877b97b2343a17d940b4658108d3cf89284"
+        }
+      },
+      "verifier_files": {
+        "tests/table.test.mjs": {
+          "content_hash": "0ce1fe478bf44762e2e246c283e9d4a79ffa0c7f091c0b17df01bc1c3cbb71f6"
+        },
+        "worker/accounts/deletion.test.ts": {
+          "content_hash": "6274ac200df3bfa3282bb608448465ca136767f7c4b6292496655de250f721b4"
+        },
+        "worker/accounts/finished.test.ts": {
+          "content_hash": "b32b29d67057f22acc1b7ab8c2e1d2d1baae615b4f065c7c23a957711340a140"
+        },
+        "worker/accounts/invalid.test.ts": {
+          "content_hash": "5247253c789327e1fdf0bb8c0a450abaaf1a650fc59c94a2c7a50b0a1fa8fb9f"
+        },
+        "worker/accounts/recovery.test.ts": {
+          "content_hash": "6a563ca10aad2b071840440791a52e9f4d9fd6e2590b8327e34e34e04f86de1e"
+        }
+      }
+    },
+    "component.client": {
+      "signatures": {
+        "src::board::Board::Board": {
+          "file": "src/board/Board.tsx",
+          "signature_hash": "c45c21e966a4676dd7879f4c3e6ae9a966fbe2ae8d23ae3e174da3bf51c7eee8"
+        },
+        "src::board::SurrenderBoard::SurrenderBoard": {
+          "file": "src/board/SurrenderBoard.tsx",
+          "signature_hash": "aceee5f6b75e06075309c45a4f3f009f0d3637adecbabb15ace08682fc0819d1"
+        },
+        "src::board::channel::createBoardChannel": {
+          "file": "src/board/channel.ts",
+          "signature_hash": "53cefb32f8de2239df5135d617924eb14be17f884fa1fa618d8f1747116910f8"
+        },
+        "src::board::surrender::surrenderTransition": {
+          "file": "src/board/surrender.ts",
+          "signature_hash": "e70c745030e7f20b1032fb897953d42845642a5a131893761cfb5e46191578ff"
+        },
+        "src::client::createClient": {
+          "file": "src/client.ts",
+          "signature_hash": "e5ca473eaa339ab7023e1027d93c1e7fd69fdcfa111170c111ba20d3f1116f1e"
+        },
+        "src::lobby::Lobby::AccountDeletionForm": {
+          "file": "src/lobby/Lobby.tsx",
+          "signature_hash": "262ab31db48af27301519e0fc735aea00981bfebe29def998e8d903f2d470191"
+        },
+        "src::lobby::Lobby::Lobby": {
+          "file": "src/lobby/Lobby.tsx",
+          "signature_hash": "17c204abeebc838d24cd7aaad544668a9e0f8f35c7f75883b19d7de2798f4c61"
+        },
+        "src::lobby::Lobby::PasskeyConfirmationForm": {
+          "file": "src/lobby/Lobby.tsx",
+          "signature_hash": "546a5879664b816f1fed3b54d09e23068890dc00a139ca87bbcb23267b9ae775"
+        },
+        "src::lobby::Lobby::PasskeyManagementPanel": {
+          "file": "src/lobby/Lobby.tsx",
+          "signature_hash": "04e49da861c48b3f5642b2486cfbccbac2ecbc95381ce6147e79967ab8761a82"
+        },
+        "src::lobby::Lobby::RenameForm": {
+          "file": "src/lobby/Lobby.tsx",
+          "signature_hash": "57ffde280c9ff92ae8d25eb9f31af42df0cae8f431a09bd692dfb5cc9c4f9a55"
+        },
+        "src::lobby::StatisticsPanel::Statistics": {
+          "file": "src/lobby/StatisticsPanel.tsx",
+          "signature_hash": "500b77c70ae1720713ba538c49ff52aa14be16d9e27a25653de149557547c677"
+        },
+        "src::lobby::statistics::isStatistics": {
+          "file": "src/lobby/statistics.ts",
+          "signature_hash": "b83320173f8353e852cc7fa616496593f9a74080a04612cb095d3fee59a113fc"
+        },
+        "src::lobby::statistics::summarize": {
+          "file": "src/lobby/statistics.ts",
+          "signature_hash": "0b6943b381e20c1b8d16336de69ad82445229f283108eb007b2f721452bf4e02"
+        },
+        "src::passkeys::passkeysAvailable": {
+          "file": "src/passkeys.ts",
+          "signature_hash": "567ad35906a34ad80c6cc2bb50abb003aedb9606d6f8c4e5ada644670b4186cc"
+        },
+        "src::passkeys::usePasskey": {
+          "file": "src/passkeys.ts",
+          "signature_hash": "1da4fe4ede71fd9576b1cbe31180feaea46b2022f102599e22a3582569de5964"
+        },
+        "src::result::Rematch::Rematch": {
+          "file": "src/result/Rematch.tsx",
+          "signature_hash": "8445e1e61a81e15c17e0e041ee4d38a1d7130056be6b220ad03aa7ec456b77d6"
+        },
+        "src::result::Result::Result": {
+          "file": "src/result/Result.tsx",
+          "signature_hash": "e7c560573838ac52e10169a834165c8cd8c2e1ad58c3624e9ad045fde7f5637d"
+        },
+        "src::result::Result::resultDeletionTransition": {
+          "file": "src/result/Result.tsx",
+          "signature_hash": "e81d0021ecf4d99184f974c6b2afe22ac89d44c259cd8e4f192d47ce5e010513"
+        },
+        "src::result::protocol::isMatchResult": {
+          "file": "src/result/protocol.ts",
+          "signature_hash": "5af0f6704941e385bd87b974b3459a29d1d7a5121a2c1e26c54dc2e92d964088"
+        },
+        "src::result::rematch-state::createRematch": {
+          "file": "src/result/rematch-state.ts",
+          "signature_hash": "0a9db2f88efefae9352987a82fdd2b829e77b6e42b05af18af4e1bb7b5d769d9"
+        },
+        "src::result::rematch-state::readOffer": {
+          "file": "src/result/rematch-state.ts",
+          "signature_hash": "ef3a2af5f891472a29dbf056f501f810c591488a9b33222972f2abafdf245f17"
+        }
+      },
+      "verifier_files": {
+        "src/App.test.tsx": {
+          "content_hash": "d7025d0dac2f964c2bd74b16e5f4716e09b48218d4192c3c9558eecb0b45e519"
+        },
+        "src/board/Board.test.tsx": {
+          "content_hash": "9e2608220b586980f80efd2ea5db683d68d3d2d5e10e7c6a189c7b4d99037235"
+        },
+        "src/board/Draw.test.tsx": {
+          "content_hash": "b66313b8f3b31723ddb36cde20e1969dc7b7ebf656df636e1064b426e5ea9e02"
+        },
+        "src/board/Surrender.test.tsx": {
+          "content_hash": "55e9c2b527af0124aab8d1c95acf130509f717fbc3467f8657618b6dfd6eeb73"
+        },
+        "src/board/channel.test.tsx": {
+          "content_hash": "11af22e77d5f05a79b52f22b92d102bb22f0a08f3212e6c5588abcb20153f896"
+        },
+        "src/board/gesture.test.tsx": {
+          "content_hash": "156c5794500fc47d783a167dad76a573c8af2719c20414ac98adc2a053cfb27d"
+        },
+        "src/board/surrender-channel.test.tsx": {
+          "content_hash": "ae0d2b1b39432a4b8e786f03b3bfa73b33d2dc5caeec831c5c29444181042fa8"
+        },
+        "src/client.test.tsx": {
+          "content_hash": "930bb321142ef1eca8bda222a1e108705106a6069a03405e3998323985519ff6"
+        },
+        "src/lobby/AccountDeletion.test.tsx": {
+          "content_hash": "e178041bae7839035516761dc275fe3e37d4fd5112b4cb5cda658f1979376c6a"
+        },
+        "src/lobby/Appearance.test.tsx": {
+          "content_hash": "cc30776808454702c15d27fc6e803d19b32a2bd1a39b5631a08526ae88cec607"
+        },
+        "src/lobby/InputSettings.test.tsx": {
+          "content_hash": "1d996b8231902019912e6c692edefd96ef06881d9a6c21d00a2c97b5c65615c5"
+        },
+        "src/lobby/Lobby.test.tsx": {
+          "content_hash": "0d7a036b788bc8798a50efcf0b11d261ee9a49992d22b6f4d86fb8fc543d490a"
+        },
+        "src/lobby/Passkey.test.tsx": {
+          "content_hash": "03bff0ede5a89ccdaa03fb1106f62260b7a95b73a3072751504d708446cd9f4c"
+        },
+        "src/lobby/PasskeyManagement.test.tsx": {
+          "content_hash": "173935955811ff67e67d5a44c56171b54c20b4205cec2d0b45e22cd709aa531c"
+        },
+        "src/pwa.test.tsx": {
+          "content_hash": "fcf7ec223ca64a302a8f6830332e6cc2f807e66d4851e44be7c1050c8d1b67d3"
+        },
+        "src/result/Appearance.test.tsx": {
+          "content_hash": "c2ecfcf4f0dbe01f56d9139801cf36cca19ce1fede83204b5578843b14c32e6a"
+        },
+        "src/result/Result.test.tsx": {
+          "content_hash": "c0a780ae3b33b8910a4eed428c2237356c6794812d18dfa74fecb60dc433da8b"
+        }
+      }
+    },
+    "component.gateway": {
+      "signatures": {
+        "worker::gateway::session": {
+          "file": "worker/gateway.ts",
+          "signature_hash": "1614b36503d5893c6357b43cfa85704503e037b65f55ba0d84a4d777f8a34bd6"
+        },
+        "worker::gateway::statistics": {
+          "file": "worker/gateway.ts",
+          "signature_hash": "ca837449f4561804267d5dc6552087b986642412ead68dbe803c9cc4605dd31b"
+        },
+        "worker::passkey-gateway::passkey": {
+          "file": "worker/passkey-gateway.ts",
+          "signature_hash": "22d7af71c0db8c6bdc5cf4568a0474f0efccb588a9be2f67bd2648eedd89040e"
+        },
+        "worker::passkey-gateway::pendingDeletion": {
+          "file": "worker/passkey-gateway.ts",
+          "signature_hash": "d4b6857660bc02035d99bc537645d1cc7d228465666cb7bd9b0d727dab784d54"
+        },
+        "worker::room-gateway::connect": {
+          "file": "worker/room-gateway.ts",
+          "signature_hash": "72c63acef1f33435266ad5d2d968613450426c0e59b6abe7c22d67cbc9109364"
+        },
+        "worker::room-gateway::roomCommand": {
+          "file": "worker/room-gateway.ts",
+          "signature_hash": "b4faeac1253ae50fc345375f92eeef03624ab13f71e6986283131de2bda091bd"
+        },
+        "worker::trial-access::allowsTrial": {
+          "file": "worker/trial-access.ts",
+          "signature_hash": "a393bc83b7e2e83d11a561654a15f993c61139e3d28dbc17d93770dc71d29135"
+        }
+      },
+      "verifier_files": {
+        "tests/table.test.mjs": {
+          "content_hash": "0ce1fe478bf44762e2e246c283e9d4a79ffa0c7f091c0b17df01bc1c3cbb71f6"
+        },
+        "worker/gateway.test.ts": {
+          "content_hash": "4f51066361273c08c4d1c0b7d6a42bf309f09a0b3abe9a8d39a3c3cf443476c5"
+        },
+        "worker/index.test.ts": {
+          "content_hash": "f1680ac1727b42ef6a49f1864472e726709a99e4b5662cb49554923df8a07229"
+        },
+        "worker/passkey-gateway.test.ts": {
+          "content_hash": "45fed24bc789813954eed889f0d6498fd4a5240b07a29427ad9be160418d2387"
+        },
+        "worker/room-gateway.test.ts": {
+          "content_hash": "c634c3f368267e7a70a38da4bc67484766eae598bd015c25cec63605d4fc5859"
+        },
+        "worker/trial-access.test.ts": {
+          "content_hash": "60a8c55887933a5a723e015c17ba8947119acd14e66a43b1a9d9714cec4dc366"
+        },
+        "worker/trial.test.ts": {
+          "content_hash": "b04f78200264dede39be6de3daf01711fad96e0415ba95397064c5451a172228"
+        }
+      }
+    },
+    "component.rules": {
+      "signatures": {
+        "engine-wasm::src::bridge::createRoundEngine": {
+          "file": "engine-wasm/src/bridge.ts",
+          "signature_hash": "8b02ec525687e4dfb8dbfc04e3705ee383acc76f0b83d3ecbde3146ebe2afe8c"
+        },
+        "engine-wasm::src::bridge::encodeRequest": {
+          "file": "engine-wasm/src/bridge.ts",
+          "signature_hash": "92517b723a290169f50560d99fe708417f8e6b1d60141cc75ab0894b74b4b0e8"
+        },
+        "engine-wasm::src::lib::evaluate": {
+          "file": "engine-wasm/src/lib.rs",
+          "signature_hash": "d0fce99bf29594ef48ad6efa541b5e2d12e8ae1d6c6cc0ffe4a3e8f6e1c24de7"
+        },
+        "engine::src::hand::any_decomposition": {
+          "file": "engine/src/hand.rs",
+          "signature_hash": "2dde8d82875e4edb76e328357fec79ccf3a551d247506c321c58d041894f6870"
+        },
+        "engine::src::hand::is_complete": {
+          "file": "engine/src/hand.rs",
+          "signature_hash": "9cbad125981332ed99f06124f4f90f68e0e3fb821a113c27d8b548be4f0d377e"
+        },
+        "engine::src::hand::waits": {
+          "file": "engine/src/hand.rs",
+          "signature_hash": "63bbae4e0579e3515fc52d01b9b2f5f5959b41dd23e3d5487f8a804f33cc6fe3"
+        },
+        "engine::src::round::Round": {
+          "file": "engine/src/round.rs",
+          "signature_hash": "ccc8294caedc3b69138d6dacf0a8a9ab1c6821b66fa777f766f3988d27b05dbc"
+        },
+        "engine::src::tiles::Deal": {
+          "file": "engine/src/tiles.rs",
+          "signature_hash": "0435b2594601771f8d7645edd25f06362dd846501951e7c22732f529610b71d1"
+        }
+      },
+      "verifier_files": {
+        "engine-wasm/tests/boundary.rs": {
+          "content_hash": "1b963cbf1174167b22c00042a581f973941a2c6ce1358a76fd27676b36dfd156"
+        },
+        "engine-wasm/tests/wasm.test.mjs": {
+          "content_hash": "6f67f6b595e4a83237828ffe47cf2e1c8f7ee46505cbfc65d956fcbdead3808a"
+        },
+        "engine/tests/exhaustive.rs": {
+          "content_hash": "fac19f1b20443b1e53dd7b6e0784a060f53c8e70e66f84a81e064c93c8fac72c"
+        },
+        "engine/tests/round.rs": {
+          "content_hash": "e7e4e9bccd01120f15a0a38f9c02dd8189734b93742cf04ec01d993acc652fee"
+        },
+        "engine/tests/round/scoring.rs": {
+          "content_hash": "9f2ad823bc316b558c5909acc0b31dc92982db3a1f4d88bff903ba8a23ed67db"
+        }
+      }
+    },
+    "component.table": {
+      "signatures": {
+        "worker::table::hand-storage::createHandStorage": {
+          "file": "worker/table/hand-storage.ts",
+          "signature_hash": "65a2ef0eecd5f1852a7917bbe0a370d23eeb6d7618475da0afdd560976941e05"
+        },
+        "worker::table::hand::createHandFlow": {
+          "file": "worker/table/hand.ts",
+          "signature_hash": "93e8416bea764993a2649ec4328206a2845f68af52c985f47c7b0c92ff1eb10c"
+        },
+        "worker::table::lobby::createLobby": {
+          "file": "worker/table/lobby.ts",
+          "signature_hash": "db772beb82b0eb0a4d9c4308c77f475b80342edf30b4e4040b57df3ff46727f2"
+        },
+        "worker::table::lobby::lobbyView": {
+          "file": "worker/table/lobby.ts",
+          "signature_hash": "24fdce181bbabd9b73f59fdbe174c4e7dc0c01f75e0d6025ff3a32e43a4bc819"
+        },
+        "worker::table::lobby::stepLobby": {
+          "file": "worker/table/lobby.ts",
+          "signature_hash": "ce8ece6f7dd9456a17b929a1ff812ab5e24551d385b8a8c73cb2c271c1707f03"
+        },
+        "worker::table::random::chooseRandom": {
+          "file": "worker/table/random.ts",
+          "signature_hash": "33f173d4f48c08c38adce8c7b9d817de43144201ddf753ccd92f468556339925"
+        },
+        "worker::table::random::createHandRandomness": {
+          "file": "worker/table/random.ts",
+          "signature_hash": "9a38f557b54d8e2f87683611b089e5eff8c0f284a9d89087258dc121d5a1a9e7"
+        },
+        "worker::table::transport::acceptsMessage": {
+          "file": "worker/table/transport.ts",
+          "signature_hash": "60e7d5ec189c35ced46fa3b0b5fc8ed43dc3e78835feec22d64748e802cc919e"
+        },
+        "worker::table::transport::endedSocket": {
+          "file": "worker/table/transport.ts",
+          "signature_hash": "dff55f005d3a5e84ded8e09ddc4429449a47a0095ce2aaf6f1088b528490c38a"
+        },
+        "worker::table::transport::isCurrent": {
+          "file": "worker/table/transport.ts",
+          "signature_hash": "aaaf6e122b1193bd0b9d2a45565ae050b7ded22f6dfcefd6f3f1f23ba37afaa3"
+        },
+        "worker::table::transport::socketIntent": {
+          "file": "worker/table/transport.ts",
+          "signature_hash": "337b8f3b28e0a7adc801c2aafd981e30d9a6076d17b6c978f1bc23ced5a51bc8"
+        }
+      },
+      "verifier_files": {
+        "tests/table.test.mjs": {
+          "content_hash": "0ce1fe478bf44762e2e246c283e9d4a79ffa0c7f091c0b17df01bc1c3cbb71f6"
+        },
+        "worker/table/hand-storage.test.ts": {
+          "content_hash": "f11ea8483306a37a809f2fc967e5616cc3ebbfaeb7a8eb06d256b303ec869ec4"
+        },
+        "worker/table/hand.wasm.test.mts": {
+          "content_hash": "3acc4c99c97c689cd0205b8aadf9d14a4754636ba7cd4c0431a7bc0074a40c22"
+        },
+        "worker/table/lobby.test.ts": {
+          "content_hash": "63adbe6bb421405c6e6e084f5fb652174c2e243e1a3d79cfd62678289eea128b"
+        },
+        "worker/table/random.test.ts": {
+          "content_hash": "119349811f562a6765ec91344988abe1e28bcea42b1c9be9b1d15c26ebc2433a"
+        },
+        "worker/table/transport.test.ts": {
+          "content_hash": "604f1ed02d50d6fa3b54ca365ff66eba603d6566905fa0f81a0ddeefcd3834c6"
+        }
+      }
+    },
+    "operation.accounts::authorize": {
+      "signatures": {
+        "worker::accounts::admission::admit": {
+          "file": "worker/accounts/admission.ts",
+          "signature_hash": "4d72cc4f599f10a3f4f274c2321fbde87b401a39c979112d04fc8a53c7aecb66"
+        },
+        "worker::accounts::challenges::consumeChallenge": {
+          "file": "worker/accounts/challenges.ts",
+          "signature_hash": "cd0aed3e53b1344888353bec4ed80e48bac781bdabd25dcf7d8bf15a319ee07a"
+        },
+        "worker::accounts::challenges::issueChallenge": {
+          "file": "worker/accounts/challenges.ts",
+          "signature_hash": "6fc8909e03a2e456a68d6533e10ca8a5e9cffad75947ebc394c311e0585f69a7"
+        },
+        "worker::accounts::deletion::consumeDeletionChallenge": {
+          "file": "worker/accounts/deletion.ts",
+          "signature_hash": "d4b552a1dfa53d6c2021f578f4d05741047814c14c487f3dc598cb0c82b7cb80"
+        },
+        "worker::accounts::deletion::deleteAccount": {
+          "file": "worker/accounts/deletion.ts",
+          "signature_hash": "66827caab117fde48fc50375284d66c498b6428cd639a0facbea3ac8ee528bc8"
+        },
+        "worker::accounts::deletion::deletionKeys": {
+          "file": "worker/accounts/deletion.ts",
+          "signature_hash": "db5c41c36ed1ea2a52bc5a2fdd19a47500a8bc5e81241730a251408ea9fb5788"
+        },
+        "worker::accounts::deletion::issueDeletionChallenge": {
+          "file": "worker/accounts/deletion.ts",
+          "signature_hash": "5a75deb916d8cdf01c0db38b7f2e022fff3c175fa4afd2a18b612d6a7afdc69d"
+        },
+        "worker::accounts::deletion::requestDeletion": {
+          "file": "worker/accounts/deletion.ts",
+          "signature_hash": "a5db830addc5005c703177b6b73f3e2b26e780422cf12f330e899cb5f9f900df"
+        },
+        "worker::accounts::guests::authenticateGuest": {
+          "file": "worker/accounts/guests.ts",
+          "signature_hash": "48385a291c217038ff86088abd2c5a9232f4a5045db08103ac22268575aad1b5"
+        },
+        "worker::accounts::guests::createGuest": {
+          "file": "worker/accounts/guests.ts",
+          "signature_hash": "b73743133d93678dcfacda086df2590cdcef3c8b760d4240913d70de52b8cd41"
+        },
+        "worker::accounts::guests::newSession": {
+          "file": "worker/accounts/guests.ts",
+          "signature_hash": "06f7c577d6213411d8c4dea0d00aa325665112254576582b134a7bd86d1b5276"
+        },
+        "worker::accounts::guests::renameGuest": {
+          "file": "worker/accounts/guests.ts",
+          "signature_hash": "9d540d5bd23b27787488d2b4e9767bae86a3c6410883f50c6718809791a1250f"
+        },
+        "worker::accounts::key-management::addKey": {
+          "file": "worker/accounts/key-management.ts",
+          "signature_hash": "a113e63d8b88ac8bece9c3e65408e580203b6768eefb9464c9af786fe67667c4"
+        },
+        "worker::accounts::key-management::consumeAddition": {
+          "file": "worker/accounts/key-management.ts",
+          "signature_hash": "b23039b4e7a2c4adf9c0ca9aaceaccbf6067a3c44c25ea0ae6c20d3390c16934"
+        },
+        "worker::accounts::key-management::consumeKeyChallenge": {
+          "file": "worker/accounts/key-management.ts",
+          "signature_hash": "c7676499f8aa7ce2f2ffdb10bf965939f7c8279a2356768945b61471dfb898d5"
+        },
+        "worker::accounts::key-management::issueKeyChallenge": {
+          "file": "worker/accounts/key-management.ts",
+          "signature_hash": "3257fcb43242ce52a9c1ea77f666e30b601a7fd82ef33e8afa07d4a7b757f18d"
+        },
+        "worker::accounts::key-management::listKeys": {
+          "file": "worker/accounts/key-management.ts",
+          "signature_hash": "d6b5b4b00dd933bc4276e818e5d04e5536e549665024618e532239f9b4b29dee"
+        },
+        "worker::accounts::key-management::reauthenticateKey": {
+          "file": "worker/accounts/key-management.ts",
+          "signature_hash": "d9f8668cb28094dfb9c20b2ae222ec7da64ea58da4d6e8676766534daa53208f"
+        },
+        "worker::accounts::passkeys::activeSeatSession": {
+          "file": "worker/accounts/passkeys.ts",
+          "signature_hash": "5b98c7023c3227dc74ac9bd96cd7c7f1b7e1b92578d06b0947217a9ee6918f2f"
+        },
+        "worker::accounts::passkeys::commitSeatLogin": {
+          "file": "worker/accounts/passkeys.ts",
+          "signature_hash": "5f5a24a4b1db30cd8df341b226c3ead642fcb5b7ad83dbc617efd601a8518fd5"
+        },
+        "worker::accounts::passkeys::findPasskey": {
+          "file": "worker/accounts/passkeys.ts",
+          "signature_hash": "2d97967189c61231e77660c5da9c44c9bc6413c61cbbb2ad3164af3c3f081cf3"
+        },
+        "worker::accounts::passkeys::hasPasskey": {
+          "file": "worker/accounts/passkeys.ts",
+          "signature_hash": "5cf449e58d5f81221733647fbe844c7c7665f2c1fa240284127a2c85fe60d847"
+        },
+        "worker::accounts::passkeys::loginWithPasskey": {
+          "file": "worker/accounts/passkeys.ts",
+          "signature_hash": "6485ada0df064e2b1ad9218496733a978615752d50c5250eb02520e42b8813d7"
+        },
+        "worker::accounts::passkeys::prepareSeatLogin": {
+          "file": "worker/accounts/passkeys.ts",
+          "signature_hash": "98065c51260b27765ca42694d00ad638a2d1e0a90599d7f6ee6f953b64bb0123"
+        },
+        "worker::accounts::passkeys::reconcileSeatLogin": {
+          "file": "worker/accounts/passkeys.ts",
+          "signature_hash": "2c5560ba88db3b3964ef8eea01118b4811e6010ec3273b9f4d7daf05432fa1ca"
+        },
+        "worker::accounts::passkeys::registerPasskey": {
+          "file": "worker/accounts/passkeys.ts",
+          "signature_hash": "41c2d04efad4d35e1bc7d79b4b9950154eaab8315ce0c776902cdcede0e68722"
+        },
+        "worker::accounts::seats::confirmSeat": {
+          "file": "worker/accounts/seats.ts",
+          "signature_hash": "54b576407bf02c31e8157d3d4ffd2045409ba6e37597a27d8da116442baab4e9"
+        },
+        "worker::accounts::seats::createRoom": {
+          "file": "worker/accounts/seats.ts",
+          "signature_hash": "3fea7f503de161840953d66992d5064a2a471d5de409616e4659f3054ca34666"
+        },
+        "worker::accounts::seats::currentHostCode": {
+          "file": "worker/accounts/seats.ts",
+          "signature_hash": "921a0337589e8d9dc7f6b8f87a65a94af6e00c2056d9fee2c5c941d5659692ff"
+        },
+        "worker::accounts::seats::currentSeat": {
+          "file": "worker/accounts/seats.ts",
+          "signature_hash": "b388f216b2e4d6119f1cf802e32188243619be5cbaee9fd785c9f8213ab050c2"
+        },
+        "worker::accounts::seats::previewRoom": {
+          "file": "worker/accounts/seats.ts",
+          "signature_hash": "14b52066339383d00af11af70fd766a37a6ff0411bbdf7cc7d8cd3d74385c937"
+        },
+        "worker::accounts::seats::releaseSeat": {
+          "file": "worker/accounts/seats.ts",
+          "signature_hash": "82ca765f8d1435964f2b192a6ce9a0ecf0d0ba07f27b8d2357983838c3acb919"
+        },
+        "worker::accounts::seats::reserveSeat": {
+          "file": "worker/accounts/seats.ts",
+          "signature_hash": "283cea1e01b2b80dced0b4c6c67e7b642fc4e35dbe444ae6c224177acde2452e"
+        },
+        "worker::accounts::statistics::playerStatistics": {
+          "file": "worker/accounts/statistics.ts",
+          "signature_hash": "a0fd0cb6da60c77acc63c5a02f5067b2037f2c46b0f6acc87c0f4cac34d9007c"
+        }
+      },
+      "verifier_files": {
+        "worker/accounts/admission.test.ts": {
+          "content_hash": "1095be89eb8d73d67113e40284caabd5a24a282e5fd087c088e2e3b32f67f60f"
+        },
+        "worker/accounts/challenges.test.ts": {
+          "content_hash": "da36588923c56731ffeb73fbf37542027562ae3ce02fe6e4cd5690fed0e6f88f"
+        },
+        "worker/accounts/deletion.test.ts": {
+          "content_hash": "6274ac200df3bfa3282bb608448465ca136767f7c4b6292496655de250f721b4"
+        },
+        "worker/accounts/finished.test.ts": {
+          "content_hash": "b32b29d67057f22acc1b7ab8c2e1d2d1baae615b4f065c7c23a957711340a140"
+        },
+        "worker/accounts/guests.test.ts": {
+          "content_hash": "abf8b41b2fbe2bfc77b06f7650f9673d5f644290375f2454e214c37446182608"
+        },
+        "worker/accounts/key-management.test.ts": {
+          "content_hash": "543103a52846f53b50449bda35e476b7dddce180d9cb7c8ac8c9258e3004f434"
+        },
+        "worker/accounts/passkeys.test.ts": {
+          "content_hash": "7554d83737aecceba08e34477ca1a96cf471c0c51f0cd582326f08da8470fc4c"
+        },
+        "worker/accounts/seats.test.ts": {
+          "content_hash": "d9a1fdc97861c401e54b664750d8b8a71141aea51f29540b9bd356ee7e007b01"
+        }
+      }
+    },
+    "operation.accounts::record_result": {
+      "signatures": {
+        "worker::accounts::finished::finishMatch": {
+          "file": "worker/accounts/finished.ts",
+          "signature_hash": "7e2d4c41acb92cd34a9ddd0c7e5e31452f6d70bcaeb81b5c9e10555696f3c7cb"
+        },
+        "worker::accounts::results::recordResult": {
+          "file": "worker/accounts/results.ts",
+          "signature_hash": "4bc6f53593aca2ccf77a5ec85d6e6dc0d1cbc83bba1fa3f9ff1bfd6afd6aee58"
+        }
+      },
+      "verifier_files": {
+        "worker/accounts/finished.test.ts": {
+          "content_hash": "b32b29d67057f22acc1b7ab8c2e1d2d1baae615b4f065c7c23a957711340a140"
+        },
+        "worker/accounts/results.test.ts": {
+          "content_hash": "9de5d32bce9697102babf10b07aabbe20c7041fc2fd70a3cc8cb93db698739b1"
+        }
+      }
+    },
+    "operation.gateway::admit": {
+      "signatures": {
+        "worker::gateway::session": {
+          "file": "worker/gateway.ts",
+          "signature_hash": "1614b36503d5893c6357b43cfa85704503e037b65f55ba0d84a4d777f8a34bd6"
+        },
+        "worker::room-gateway::connect": {
+          "file": "worker/room-gateway.ts",
+          "signature_hash": "72c63acef1f33435266ad5d2d968613450426c0e59b6abe7c22d67cbc9109364"
+        },
+        "worker::room-gateway::roomCommand": {
+          "file": "worker/room-gateway.ts",
+          "signature_hash": "b4faeac1253ae50fc345375f92eeef03624ab13f71e6986283131de2bda091bd"
+        }
+      },
+      "verifier_files": {
+        "tests/table.test.mjs": {
+          "content_hash": "0ce1fe478bf44762e2e246c283e9d4a79ffa0c7f091c0b17df01bc1c3cbb71f6"
+        },
+        "worker/gateway.test.ts": {
+          "content_hash": "4f51066361273c08c4d1c0b7d6a42bf309f09a0b3abe9a8d39a3c3cf443476c5"
+        },
+        "worker/room-gateway.test.ts": {
+          "content_hash": "c634c3f368267e7a70a38da4bc67484766eae598bd015c25cec63605d4fc5859"
+        }
+      }
+    },
+    "operation.rules::judge": {
+      "signatures": {
+        "engine::src::round::Player::miss_ron": {
+          "file": "engine/src/round.rs",
+          "signature_hash": "074fb96c3645ae9690729c6c66d68a006e872bbb58dbff8c61a4d5d49b6d0be2"
+        },
+        "engine::src::round::Round::apply": {
+          "file": "engine/src/round.rs",
+          "signature_hash": "72702654e82659beaa5e28a81b485caa961c83711e07dde423e09c0ffbd293c9"
+        },
+        "engine::src::round::Round::claim": {
+          "file": "engine/src/round.rs",
+          "signature_hash": "a2bef51286423ef66318d6bd42595a0662d164ffceddfe0a2892f5044c45481c"
+        },
+        "engine::src::round::Round::respond": {
+          "file": "engine/src/round.rs",
+          "signature_hash": "aeb9e5f78470268a753cd66a71355b64cd6aa13765bbbc7eebe4588fa7c53f97"
+        },
+        "engine::src::round::kan::Player::fixed_triplet": {
+          "file": "engine/src/round/kan.rs",
+          "signature_hash": "c8e93f267d7070747cd8732027329a03ce003eb8dedba2e54f2f58461b8a08af"
+        },
+        "engine::src::round::kan::Round::closed_kan": {
+          "file": "engine/src/round/kan.rs",
+          "signature_hash": "0f6c1d98c4db1047a774b63126809c7c963aaddb84fd3a78bdbb8821f899e075"
+        },
+        "engine::src::round::kan::Round::complete_added_kan": {
+          "file": "engine/src/round/kan.rs",
+          "signature_hash": "28c8ba647cb2cf76aaa0850f3101b639165b845b74c6ee0bdc1c85764d64bc10"
+        },
+        "engine::src::round::kan::Round::declare_added_kan": {
+          "file": "engine/src/round/kan.rs",
+          "signature_hash": "92bff3226c8a6ae7eb9d920ce7a5537783f0dfcabea40c09d618e047939e7cc7"
+        },
+        "engine::src::round::kan::Round::open_kan": {
+          "file": "engine/src/round/kan.rs",
+          "signature_hash": "b05052e402b9d4493bf69c3ffe4785517de70274f52e3af83bb133e61b8395f3"
+        }
+      },
+      "verifier_files": {
+        "engine/tests/round.rs": {
+          "content_hash": "e7e4e9bccd01120f15a0a38f9c02dd8189734b93742cf04ec01d993acc652fee"
+        },
+        "engine/tests/round/kan.rs": {
+          "content_hash": "bdb511dd59ae5c586a9f76644aa214f2f60be95ebc11a04e262fc684fe6bd72c"
+        }
+      }
+    },
+    "operation.rules::settle": {
+      "signatures": {
+        "engine-wasm::src::lib::evaluate_finalization": {
+          "file": "engine-wasm/src/lib.rs",
+          "signature_hash": "f4af23de862495d9142662db1a6334ff52b448f9f89f8bed721fa3ebf919c9c5"
+        },
+        "engine::src::match_play::advance": {
+          "file": "engine/src/match_play.rs",
+          "signature_hash": "4aa6e67efdb400725a86d82bb1ab34b33702d0346588c6ae06c05162703cbf5e"
+        },
+        "engine::src::match_play::settle_exhaustive_draw": {
+          "file": "engine/src/match_play.rs",
+          "signature_hash": "da1c801ec6baab96bb2bb9877048a1d2e78889e223403e89f6f3450ddd15d0da"
+        },
+        "engine::src::match_play::settlement_from_round": {
+          "file": "engine/src/match_play.rs",
+          "signature_hash": "b093cbdf99e043cf194b0cdc6025bae9257226564e1c30450f35f847c58f4cc2"
+        },
+        "engine::src::round::Round::chombo_balances": {
+          "file": "engine/src/round.rs",
+          "signature_hash": "d382a317bde2a7bc2916552061241491a05ddfc12865de5ae63783014933f8fd"
+        },
+        "engine::src::round::Round::win": {
+          "file": "engine/src/round.rs",
+          "signature_hash": "b55ee50fcb8a14662db49b8fb3093c7fbeccf01d1b59438b7522ae241efeb8d8"
+        },
+        "engine::src::round::finalize": {
+          "file": "engine/src/round.rs",
+          "signature_hash": "6f35194b47d0f12ce3c08ffb5278102532cfbe492be68d5bd8815298856cc2d4"
+        },
+        "engine::src::round::scoring::Round::score": {
+          "file": "engine/src/round/scoring.rs",
+          "signature_hash": "8f1f274797013a69c457a9a3a1327199eb30b3eb1364b540a27532fdaecee13b"
+        },
+        "engine::src::round::scoring::Round::score_shape": {
+          "file": "engine/src/round/scoring.rs",
+          "signature_hash": "9652ab321e6b2c8ba87dc7bbfa91f41fb1149c4125e174261ed31a355e0d8a7e"
+        },
+        "engine::src::round::scoring::WinningShape::add_yaku": {
+          "file": "engine/src/round/scoring.rs",
+          "signature_hash": "bc632a3135e31c436a41a53f844bdbfcf73b2799ce25de8c410bd46e8ac66437"
+        }
+      },
+      "verifier_files": {
+        "engine-wasm/tests/finalization.rs": {
+          "content_hash": "d647decd04459dfed35b7d3f5159924967a7e855f6969817562f8858f2cf6a69"
+        },
+        "engine-wasm/tests/wasm.test.mjs": {
+          "content_hash": "6f67f6b595e4a83237828ffe47cf2e1c8f7ee46505cbfc65d956fcbdead3808a"
+        },
+        "engine/tests/finalization.rs": {
+          "content_hash": "6c8c786e7682784a817314ef254944016195d143138a89a93eed4dc54bd636d3"
+        },
+        "engine/tests/match_play.rs": {
+          "content_hash": "2876d686af0b89f22ac04b0485f359c5ca6a385b7b9a721cd46464400636a11f"
+        },
+        "engine/tests/round.rs": {
+          "content_hash": "e7e4e9bccd01120f15a0a38f9c02dd8189734b93742cf04ec01d993acc652fee"
+        },
+        "engine/tests/round/kan.rs": {
+          "content_hash": "bdb511dd59ae5c586a9f76644aa214f2f60be95ebc11a04e262fc684fe6bd72c"
+        },
+        "engine/tests/round/scoring.rs": {
+          "content_hash": "9f2ad823bc316b558c5909acc0b31dc92982db3a1f4d88bff903ba8a23ed67db"
+        }
+      }
+    },
+    "operation.table::accept": {
+      "signatures": {
+        "worker::table::deadlines::adjudicate": {
+          "file": "worker/table/deadlines.ts",
+          "signature_hash": "e2727ca0456aaeb4a558b3e9de2a8fe5646cf5e1435e46fcd7a28d33f70d135f"
+        },
+        "worker::table::receipts::acceptAction": {
+          "file": "worker/table/receipts.ts",
+          "signature_hash": "5c572d086874f802215675f36652e41dd46d13884deb5307d17f47001035fa94"
+        },
+        "worker::table::round-actions::roundDecision": {
+          "file": "worker/table/round-actions.ts",
+          "signature_hash": "44161dd80c233045b4fdcb7045ee3b5209226876579ee4280f4eaff56ce745b1"
+        },
+        "worker::table::round-actions::toReplayAction": {
+          "file": "worker/table/round-actions.ts",
+          "signature_hash": "74880186b65e4e7f9e527526f9c1199b07edf7f2374183f7c2e54e849f1b7459"
+        }
+      },
+      "verifier_files": {
+        "worker/table/deadlines.test.ts": {
+          "content_hash": "a0a42b94e1aabc6bdb8c1c65048c760979e3b972b040af736052d13d2d0099e1"
+        },
+        "worker/table/receipts.test.ts": {
+          "content_hash": "751fbcb9c080f157f92560505b814c28125bca0586872f7ef50ecd4f83c61729"
+        },
+        "worker/table/round-actions.test.ts": {
+          "content_hash": "fa7aebf0ba22e0aed6df5368ce537389d04c190fb43aecc7810d2374b1e4ea36"
+        }
+      }
+    },
+    "operation.table::commit": {
+      "signatures": {
+        "worker::table::hand-storage::createHandStorage": {
+          "file": "worker/table/hand-storage.ts",
+          "signature_hash": "65a2ef0eecd5f1852a7917bbe0a370d23eeb6d7618475da0afdd560976941e05"
+        },
+        "worker::table::hand::createHandFlow": {
+          "file": "worker/table/hand.ts",
+          "signature_hash": "93e8416bea764993a2649ec4328206a2845f68af52c985f47c7b0c92ff1eb10c"
+        }
+      },
+      "verifier_files": {
+        "worker/table/hand-storage.test.ts": {
+          "content_hash": "f11ea8483306a37a809f2fc967e5616cc3ebbfaeb7a8eb06d256b303ec869ec4"
+        },
+        "worker/table/hand.wasm.test.mts": {
+          "content_hash": "3acc4c99c97c689cd0205b8aadf9d14a4754636ba7cd4c0431a7bc0074a40c22"
+        }
+      }
+    },
+    "operation.table::expire": {
+      "signatures": {
+        "worker::table::deadlines::adjudicate": {
+          "file": "worker/table/deadlines.ts",
+          "signature_hash": "e2727ca0456aaeb4a558b3e9de2a8fe5646cf5e1435e46fcd7a28d33f70d135f"
+        },
+        "worker::table::deadlines::markSettled": {
+          "file": "worker/table/deadlines.ts",
+          "signature_hash": "88adabfc7154170347ab7bfd3d37e69e645ecee7a30b84cfd89a54b8660ed106"
+        },
+        "worker::table::deadlines::nextDeadline": {
+          "file": "worker/table/deadlines.ts",
+          "signature_hash": "febdf52f8720938e11a928114ee539ced2317dd10b62bca4f83f948d9bb72a6e"
+        },
+        "worker::table::hand::createHandFlow": {
+          "file": "worker/table/hand.ts",
+          "signature_hash": "93e8416bea764993a2649ec4328206a2845f68af52c985f47c7b0c92ff1eb10c"
+        },
+        "worker::table::round-actions::timeoutAction": {
+          "file": "worker/table/round-actions.ts",
+          "signature_hash": "d73c9d76232ad3c0c96b2b2217f59097a5bf904b5aad934d7d4b07dcaf9d66a0"
+        }
+      },
+      "verifier_files": {
+        "worker/table/deadlines.test.ts": {
+          "content_hash": "a0a42b94e1aabc6bdb8c1c65048c760979e3b972b040af736052d13d2d0099e1"
+        },
+        "worker/table/hand.wasm.test.mts": {
+          "content_hash": "3acc4c99c97c689cd0205b8aadf9d14a4754636ba7cd4c0431a7bc0074a40c22"
+        },
+        "worker/table/round-actions.test.ts": {
+          "content_hash": "fa7aebf0ba22e0aed6df5368ce537389d04c190fb43aecc7810d2374b1e4ea36"
+        }
+      }
+    },
+    "operation.table::presence_changed": {
+      "signatures": {
+        "worker::table::deadlines::adjudicate": {
+          "file": "worker/table/deadlines.ts",
+          "signature_hash": "e2727ca0456aaeb4a558b3e9de2a8fe5646cf5e1435e46fcd7a28d33f70d135f"
+        },
+        "worker::table::hand::createHandFlow": {
+          "file": "worker/table/hand.ts",
+          "signature_hash": "93e8416bea764993a2649ec4328206a2845f68af52c985f47c7b0c92ff1eb10c"
+        },
+        "worker::table::transport::isCurrent": {
+          "file": "worker/table/transport.ts",
+          "signature_hash": "aaaf6e122b1193bd0b9d2a45565ae050b7ded22f6dfcefd6f3f1f23ba37afaa3"
+        }
+      },
+      "verifier_files": {
+        "tests/table.test.mjs": {
+          "content_hash": "0ce1fe478bf44762e2e246c283e9d4a79ffa0c7f091c0b17df01bc1c3cbb71f6"
+        },
+        "worker/table/deadlines.test.ts": {
+          "content_hash": "a0a42b94e1aabc6bdb8c1c65048c760979e3b972b040af736052d13d2d0099e1"
+        },
+        "worker/table/hand.wasm.test.mts": {
+          "content_hash": "3acc4c99c97c689cd0205b8aadf9d14a4754636ba7cd4c0431a7bc0074a40c22"
+        }
+      }
+    },
+    "operation.table::render_seat": {
+      "signatures": {
+        "worker::table::lobby::lobbyView": {
+          "file": "worker/table/lobby.ts",
+          "signature_hash": "24fdce181bbabd9b73f59fdbe174c4e7dc0c01f75e0d6025ff3a32e43a4bc819"
+        },
+        "worker::table::seat-view::seatView": {
+          "file": "worker/table/seat-view.ts",
+          "signature_hash": "bdb5594d38d240271856f8c954bf0cb1ae2387dc4b7ce4588c945066933acc4f"
+        }
+      },
+      "verifier_files": {
+        "worker/table/lobby.test.ts": {
+          "content_hash": "63adbe6bb421405c6e6e084f5fb652174c2e243e1a3d79cfd62678289eea128b"
+        },
+        "worker/table/seat-view.test.ts": {
+          "content_hash": "88fa0d31ae7b4a837e093fe66a22169ab3fc97361b4ef0d7b3ff4828ab1d04ae"
+        }
+      }
+    },
+    "flow.recovery": {
+      "verifier_files": {
+        "tests/table.test.mjs": {
+          "content_hash": "0ce1fe478bf44762e2e246c283e9d4a79ffa0c7f091c0b17df01bc1c3cbb71f6"
+        },
+        "worker/room-gateway.test.ts": {
+          "content_hash": "c634c3f368267e7a70a38da4bc67484766eae598bd015c25cec63605d4fc5859"
+        },
+        "worker/table/hand-storage.test.ts": {
+          "content_hash": "f11ea8483306a37a809f2fc967e5616cc3ebbfaeb7a8eb06d256b303ec869ec4"
+        }
+      }
+    }
+  }
+}

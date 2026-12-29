@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="一時的なローカルD1・卓・WebSocketに独立した2クライアントを接続"
+set -euo pipefail
+./.mise/tasks/build-wasm
+node --test tests/table.test.mjs

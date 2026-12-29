@@ -1,0 +1,58 @@
+import { nextRecoveryBatch } from "./accounts/recovery.ts";
+import { purgeExpired } from "./accounts/retention.ts";
+import { reply, session, statistics } from "./gateway.ts";
+import { passkey, pendingDeletion } from "./passkey-gateway.ts";
+import { connect, roomCommand } from "./room-gateway.ts";
+
+type Env = { DB: D1Database };
+
+async function recoverSeats(db: D1Database, ctx: ExecutionContext) {
+  const batch = await nextRecoveryBatch(db);
+  const results = await Promise.allSettled(
+    batch.map(async (seat) => {
+      const table = ctx.exports.GameTable.getByName(seat.roomId);
+      return table.fetch(
+        new Request("https://table.invalid/recover", {
+          method: "POST",
+          body: JSON.stringify(seat),
+        }),
+      );
+    }),
+  );
+  if (results.some((r) => r.status === "rejected" || !r.value.ok))
+    throw Error("Seat recovery incomplete");
+}
+
+export default {
+  async scheduled(_controller, env, ctx) {
+    const [recovery, cleanup] = await Promise.allSettled([
+      recoverSeats(env.DB, ctx),
+      purgeExpired(env.DB, Date.now()),
+    ]);
+    if (recovery.status === "rejected") throw recovery.reason;
+    if (cleanup.status === "rejected") throw Error("Expired data cleanup incomplete");
+  },
+
+  fetch(request: Request, env?: Env, ctx?: ExecutionContext): Response | Promise<Response> {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/session") return session(request, env?.DB);
+    if (path === "/api/passkey") return passkey(request, env?.DB, ctx).catch(() => reply(503));
+    if (path === "/api/deletion")
+      return pendingDeletion(request, env?.DB, ctx).catch(() => reply(503));
+    if (path === "/api/statistics") return statistics(request, env?.DB).catch(() => reply(503));
+    if (path === "/api/room" || path === "/api/socket") {
+      if (!env?.DB || !ctx) return reply(503);
+      const handle = path === "/api/room" ? roomCommand : connect;
+      return handle(request, env.DB, ctx).catch(() => reply(503));
+    }
+    if (path !== "/api/health") {
+      return new Response("Not Found", { status: 404 });
+    }
+
+    if (request.method !== "GET") {
+      return new Response("Method Not Allowed", { status: 405, headers: { Allow: "GET" } });
+    }
+
+    return Response.json({ status: "ok" }, { headers: { "Cache-Control": "no-store" } });
+  },
+} satisfies ExportedHandler<Env>;

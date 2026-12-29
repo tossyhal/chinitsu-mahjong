@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+#MISE description="AELの契約と仕様書の受け入れ条件を検査する"
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+./scripts/ael check --strict </dev/null
+
+# AEL resolves typed references, but cannot see the acceptance table in Markdown.
+node --input-type=module <<'NODE'
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+
+const text = readFileSync('docs/specification.md', 'utf8');
+const section = text.split(/^## 10\. /m)[1]?.split(/^## /m)[0];
+assert(section, 'Missing section 10 in docs/specification.md');
+const rows = [...section.matchAll(/^\|[ \t]*(T\d+)[ \t]*\|[ \t]*([^|\n]+)\|/gm)];
+const expected = rows.map(([, id, title]) => `${id} ${title.trim()}`);
+assert(expected.length > 0, 'Missing acceptance criteria in docs/specification.md');
+assert.equal(new Set(rows.map(row => row[1])).size, rows.length, 'Duplicate acceptance ID');
+const report = execFileSync('./scripts/ael', ['inspect', '--kind', 'requirement', '--json'], { encoding: 'utf8' });
+const actual = JSON.parse(report).entities.map(({ key, title }) => {
+  assert.match(key.id, /^t\d{2,}$/);
+  return `${key.id.toUpperCase()} ${title}`;
+});
+assert.deepEqual(actual.sort(), expected.sort(), 'AEL requirements and the Markdown acceptance table differ');
+console.log(`Matched ${expected.length} acceptance IDs and titles.`);
+NODE

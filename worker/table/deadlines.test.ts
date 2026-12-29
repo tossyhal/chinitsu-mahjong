@@ -1,0 +1,308 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  adjudicate,
+  createClock,
+  markSettled,
+  nextDeadline,
+  type Clock,
+  type ClockEvent,
+  type Seat,
+} from "./deadlines.ts";
+
+const initial = createClock("match", { A: 1, B: 1 });
+const receipt = { handId: "hand", receiptId: 1, version: 7 };
+const response = {
+  type: "offer",
+  matchId: "match",
+  ...receipt,
+  phase: "response",
+  seat: "A",
+} as const;
+const confirm = {
+  type: "confirm",
+  matchId: "match",
+  ...receipt,
+  seat: "A",
+  generation: 1,
+} as const;
+
+test("T09 応答27秒で本人だけ残り33秒。摸牌後は53秒、基本時間を貯蓄せず再局で回復", () => {
+  const opened = adjudicate(initial, 0, response).clock;
+  assert.equal(opened.decision?.deadline, 60_000);
+  const answered = adjudicate(opened, 27_000, confirm).clock;
+  assert.deepEqual(answered.reserveMs, { A: 33_000, B: 40_000 });
+  const discard = adjudicate(answered, 30_000, {
+    ...response,
+    receiptId: 2,
+    phase: "discard",
+  }).clock;
+  assert.equal(discard.decision?.deadline, 83_000);
+  const early = adjudicate(discard, 30_001, { ...confirm, receiptId: 2 }).clock;
+  assert.deepEqual(early.reserveMs, answered.reserveMs);
+  const next = adjudicate(early, 31_000, { ...response, handId: "replay", receiptId: 3 }).clock;
+  assert.equal(next.decision?.deadline, 91_000);
+  assert.deepEqual(next.reserveMs, initial.reserveMs);
+});
+
+const alarm = { type: "alarm" } as const;
+
+function connection(type: "disconnect" | "reconnect" | "surrender", seat: Seat, generation = 1) {
+  return { type, matchId: "match", seat, generation };
+}
+
+function send(clock: Clock, at: number, event: ClockEvent = alarm) {
+  return adjudicate(JSON.parse(JSON.stringify(clock)), at, event);
+}
+
+function timeout(clock: Clock, at: number, event: ClockEvent = alarm) {
+  const step = send(clock, at, event);
+  assert.equal(step.kind, "timeout");
+  return step;
+}
+
+const exhausted = { ...initial, handId: receipt.handId, reserveMs: { A: 0, B: 40_000 } };
+const missingA = send(initial, 0, connection("disconnect", "A")).clock;
+const reconnectA = connection("reconnect", "A");
+const disconnectB = connection("disconnect", "B");
+const reconnectB = connection("reconnect", "B");
+const lostA = { kind: "disconnect", loser: "A", at: 60_000 };
+const invalid = { kind: "invalid", reason: "bothMissing" };
+
+test("T09 未確定の判断は一度だけ自動操作へ渡す。接続中の無操作で敗北・無効にしない", () => {
+  for (const phase of ["response", "discard", "afterCall", "robKan", "lastDiscard"] as const) {
+    const active = send(initial, 0, { ...response, phase }).clock;
+    const late = timeout(active, 100_000, confirm);
+    assert.deepEqual(late, timeout(active, 100_000));
+    assert.equal(late.expired.phase, phase);
+    assert.deepEqual(late.expired.pending, ["A"]);
+    assert.equal(late.expired.deadline, 60_000);
+    assert.equal(late.clock.result, null);
+    assert.deepEqual(late.clock.reserveMs, { A: 0, B: 40_000 });
+    for (const event of [alarm, confirm, response]) {
+      assert.deepEqual(send(late.clock, 100_000, event), { kind: "ignored", clock: late.clock });
+    }
+  }
+});
+
+test("T09 流局申告は共通の10秒・席ごとに一度。考慮時間を消費しない", () => {
+  const open = send(exhausted, 0, { ...response, phase: "declaration", pending: ["A", "B"] }).clock;
+  const first = send(open, 1_000, confirm).clock;
+  assert.deepEqual(first.decision, { ...open.decision, pending: ["B"] });
+  assert.equal(send(first, 2_000, confirm).kind, "ignored");
+  const second = { ...confirm, seat: "B" } as const;
+  assert.equal(send(first, 9_999, second).clock.decision, null);
+  for (const at of [10_000, 10_001]) {
+    const late = timeout(first, at, second);
+    assert.deepEqual(late.expired.pending, ["B"]);
+    assert.deepEqual(late.clock.reserveMs, exhausted.reserveMs);
+  }
+});
+
+test("T09/T16 局間の引き分け承認は期限直前まで。20秒ちょうどから自動進行", () => {
+  const interval = send(exhausted, 0, { ...response, phase: "interval" }).clock;
+  const approveDraw = confirm;
+  const early = send(interval, 19_999, approveDraw);
+  assert.equal(early.kind, "accepted");
+  const agreed = markSettled(early.clock, 19_999);
+  assert.deepEqual(send(agreed, 20_000).clock.result, { kind: "settled", at: 19_999 });
+  for (const at of [20_000, 20_001]) {
+    const late = timeout(interval, at, approveDraw);
+    assert.equal(late.expired.phase, "interval");
+    assert.equal(send(late.clock, at, approveDraw).kind, "ignored");
+    assert.deepEqual(late.clock.reserveMs, exhausted.reserveMs);
+  }
+});
+
+test("T16 20秒期限を50秒で処理しても応答だけが失効。打牌は提示から70秒まで、切断は60秒のまま", () => {
+  const open = send(exhausted, 0, response).clock;
+  const offline = send(open, 0, disconnectB).clock;
+  const automatic = timeout(offline, 50_000);
+  assert.equal(automatic.expired.phase, "response");
+  assert.equal(automatic.expired.deadline, 20_000);
+  assert.equal(automatic.clock.decision, null);
+  const after = send(automatic.clock, 50_000).clock;
+  const discard = send(after, 50_000, { ...response, phase: "discard", receiptId: 2 }).clock;
+  assert.equal(discard.decision?.openedAt, 50_000);
+  assert.equal(discard.decision?.deadline, 70_000);
+  assert.equal(send(discard, 50_000).kind, "ignored");
+  assert.equal(nextDeadline(discard)?.at, 60_000);
+  assert.deepEqual(send(discard, 80_000).clock.result, {
+    kind: "disconnect",
+    loser: "B",
+    at: 60_000,
+  });
+});
+
+test("T16 開始以上・期限未満を入口で確定し、保存後の時刻で覆さない", () => {
+  const active = send(exhausted, 0, response).clock;
+  assert.equal(send(active, -1, confirm).kind, "ignored");
+  assert.equal(send(active, 0, confirm).kind, "accepted");
+  const timely = send(active, 19_999, confirm);
+  assert.equal(timely.kind, "accepted");
+  assert.deepEqual(send(timely.clock, 21_000), { kind: "ignored", clock: timely.clock });
+  for (const at of [20_000, 20_001]) {
+    const late = timeout(active, at, confirm);
+    assert.equal(send(late.clock, at, confirm).kind, "ignored");
+  }
+});
+
+test("T11/T22 相手の現世代の接続が確認できないときは片側の期限で敗北を付けない", () => {
+  const missing = { ...disconnectB, type: "missingSocket" } as const;
+  const before = send(missingA, 59_999, missing).clock;
+  assert.equal(before.connections.B.disconnectedAt, 59_999);
+  assert.deepEqual(nextDeadline(before), { ...invalid, at: 69_999 });
+  for (const at of [60_000, 60_001]) {
+    assert.deepEqual(send(missingA, at, missing).clock.result, {
+      kind: "invalid",
+      reason: "serviceFailure",
+      at: 60_000,
+    });
+    assert.deepEqual(send(missingA, at, disconnectB).clock.result, lostA);
+    assert.deepEqual(send(missingA, at, { ...missing, generation: 0 }).clock.result, lostA);
+    assert.deepEqual(send(missingA, at, { ...missing, seat: "A" }).clock.result, lostA);
+  }
+});
+
+test("T11 59秒・59.999秒なら復帰。重複切断・旧世代通知では元の60秒期限を変えない", () => {
+  const open = send(missingA, 1_000, response).clock;
+  const duplicate = send(open, 2_000, connection("disconnect", "A"));
+  assert.deepEqual(duplicate, { kind: "ignored", clock: open });
+  assert.equal(send(open, 2_000, confirm).kind, "ignored");
+  assert.equal(send(open, 2_000, connection("surrender", "A")).kind, "ignored");
+  for (const at of [59_000, 59_999]) {
+    const back = send(open, at, reconnectA).clock;
+    assert.deepEqual(back.decision, open.decision);
+    assert.equal(nextDeadline(back)?.at, 61_000);
+    assert.deepEqual(send(back, 60_000, connection("disconnect", "A")).clock, back);
+  }
+  for (const at of [60_000, 60_001]) {
+    assert.deepEqual(send(open, at, reconnectA).clock.result, lostA);
+    assert.deepEqual(send(open, at, disconnectB).clock.result, lostA);
+  }
+  const lastMoment = send(open, 59_999, disconnectB).clock;
+  const first = timeout(lastMoment, 69_999);
+  assert.equal(first.expired.deadline, 61_000);
+  assert.deepEqual(send(first.clock, 69_999).clock.result, { ...invalid, at: 69_999 });
+});
+
+test("T17 同じ局面で引き継ぎ。旧世代の誤宣言・降参・切断・自動復帰は棄却", () => {
+  const active = send(initial, 0, response).clock;
+  const mobile = send(active, 1_000, reconnectA).clock;
+  assert.deepEqual(mobile.decision, active.decision);
+  assert.deepEqual(mobile.connections.A, { generation: 2, disconnectedAt: null });
+  assert.deepEqual(mobile.connections.B, initial.connections.B);
+  for (const event of [
+    confirm,
+    connection("surrender", "A"),
+    connection("disconnect", "A"),
+    reconnectA,
+  ]) {
+    assert.deepEqual(send(mobile, 2_000, event), { kind: "ignored", clock: mobile });
+  }
+  const current = { ...confirm, generation: 2 };
+  assert.equal(send(mobile, 3_000, { ...confirm, seat: "B" }).kind, "ignored");
+  for (const wrong of [{ version: 6 }, { receiptId: 0 }, { handId: "old" }, { matchId: "old" }]) {
+    assert.equal(send(mobile, 3_000, { ...current, ...wrong }).kind, "ignored");
+  }
+  const accepted = send(mobile, 3_000, current);
+  assert.equal(accepted.kind, "accepted");
+  assert.equal(send(accepted.clock, 3_000, current).kind, "ignored");
+  assert.equal(send(accepted.clock, 3_000, connection("reconnect", "A", 2)).clock.decision, null);
+  const replay = send(accepted.clock, 4_000, { ...response, handId: "replay", receiptId: 2 }).clock;
+  assert.equal(send(replay, 5_000, current).kind, "ignored");
+  const fresh = createClock("rematch", { A: 2, B: 1 });
+  const rematch = send(fresh, 5_000, { ...response, matchId: "rematch" }).clock;
+  assert.equal(send(rematch, 5_000, current).kind, "ignored");
+  assert.deepEqual(timeout(mobile, 60_000, confirm), timeout(mobile, 60_000));
+});
+
+test("T23 同時切断と時差切断。アラームが遅れても連続10秒の期限は不変", () => {
+  for (const at of [0, 20_000]) {
+    const both = send(missingA, at, disconnectB).clock;
+    const deadline = at + 10_000;
+    assert.equal(nextDeadline(both)?.at, deadline);
+    assert.deepEqual(send(both, deadline - 1, disconnectB).clock, both);
+    const back = send(both, deadline - 1, reconnectB).clock;
+    assert.equal(back.result, null);
+    assert.deepEqual(nextDeadline(back), lostA);
+    for (const time of [deadline, deadline + 1, 100_000]) {
+      assert.deepEqual(send(both, time, reconnectB).clock.result, { ...invalid, at: deadline });
+      assert.deepEqual(send(both, time).clock.result, { ...invalid, at: deadline });
+    }
+  }
+});
+
+test("T23 A復帰25秒、再切断27秒なら旧30秒アラームは無効。37秒で無効試合", () => {
+  const both = send(missingA, 20_000, disconnectB).clock;
+  const back = send(both, 25_000, reconnectA).clock;
+  const again = send(back, 27_000, connection("disconnect", "A", 2)).clock;
+  assert.deepEqual(send(again, 30_000), { kind: "ignored", clock: again });
+  assert.deepEqual(send(again, 37_000).clock.result, { ...invalid, at: 37_000 });
+});
+
+test("T23 双方不在中は60秒を保留し、復帰席によって元の個人期限を再判定", () => {
+  const both = send(missingA, 55_000, disconnectB).clock;
+  assert.equal(send(both, 60_000).clock.result, null);
+  assert.deepEqual(send(both, 65_000).clock.result, { ...invalid, at: 65_000 });
+  assert.deepEqual(nextDeadline(send(both, 59_999, reconnectB).clock), lostA);
+  for (const at of [60_000, 60_001, 62_000]) {
+    assert.deepEqual(send(both, at, reconnectB).clock.result, { ...lostA, at });
+  }
+  const aBack = send(both, 62_000, reconnectA).clock;
+  assert.equal(aBack.result, null);
+  assert.deepEqual(send(aBack, 115_000).clock.result, {
+    kind: "disconnect",
+    loser: "B",
+    at: 115_000,
+  });
+});
+
+test("T11/T16/T23 前後1msは時刻順、同時は切断先行。早い自動操作での終局を再確認", () => {
+  for (const delta of [-1, 0, 1]) {
+    const hand = send(initial, 0, response).clock;
+    const single =
+      delta < 0
+        ? send(missingA, 1, response).clock
+        : send(hand, delta, connection("disconnect", "A")).clock;
+    const turn = send(exhausted, 0, response).clock;
+    const one = send(turn, 0, connection("disconnect", "A")).clock;
+    const both = send(one, 10_000 + delta, disconnectB).clock;
+    if (delta > 0) {
+      const first = timeout(single, 60_001, reconnectA);
+      assert.equal(first.expired.deadline, 60_000);
+      assert.deepEqual(send(first.clock, 60_001, reconnectA).clock.result, {
+        ...lostA,
+        at: 60_001,
+      });
+    } else {
+      assert.deepEqual(send(single, 60_001).clock.result, lostA);
+    }
+    if (delta <= 0) {
+      assert.deepEqual(send(both, 70_000).clock.result, { ...invalid, at: 20_000 + delta });
+    } else {
+      const earlier = timeout(both, 70_000);
+      const settled = markSettled(earlier.clock, earlier.expired.deadline);
+      assert.deepEqual(send(settled, 70_000).clock, settled);
+      assert.deepEqual(send(earlier.clock, 70_000).clock.result, { ...invalid, at: 20_001 });
+    }
+  }
+});
+
+test("T23 局間にも切断期限が進む。同時刻の外部入力は受付順、終了後は変更なし", () => {
+  const interval = send(missingA, 0, { ...response, phase: "interval" }).clock;
+  const both = send(interval, 10_000, disconnectB).clock;
+  const ended = send(both, 20_000, reconnectA).clock;
+  assert.deepEqual(ended.result, { ...invalid, at: 20_000 });
+  assert.deepEqual(markSettled(ended, 21_000), ended);
+  const surrender = connection("surrender", "B");
+  const conceded = send(interval, 10_000, surrender).clock;
+  assert.deepEqual(conceded.result, { kind: "surrender", loser: "B", at: 10_000 });
+  assert.deepEqual(send(both, 10_000, surrender).clock, both);
+  for (const clock of [ended, conceded, markSettled(interval, 9_999)]) {
+    assert.equal(nextDeadline(clock), null);
+    for (const event of [disconnectB, surrender, reconnectA, response, alarm]) {
+      assert.deepEqual(send(clock, 100_000, event), { kind: "ignored", clock });
+    }
+  }
+});
