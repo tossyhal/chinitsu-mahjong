@@ -19,17 +19,19 @@ export async function purgeExpired<Statement>(
       )`)
       .bind(now - noticeLifetimeMs),
   );
-  const auth = [
+  const expiring = [
     "passkey_challenges",
     "key_change_challenges",
     "deletion_challenges",
     "seat_logins",
+    "rematch_offers",
   ].map((table) =>
     db
       .prepare(`DELETE FROM ${table} WHERE rowid IN (
         SELECT rowid FROM ${table} WHERE expires_at <= ? ORDER BY expires_at LIMIT 32
       )`)
-      .bind(now),
+      // 期限直前に受け付けて容量照会中の同意を消さない。新規の受付期限は延ばさない。
+      .bind(table === "rematch_offers" ? now - 60_000 : now),
   );
-  await db.batch([...notices, ...auth]);
+  await db.batch([...notices, ...expiring]);
 }
