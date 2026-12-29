@@ -103,7 +103,7 @@ export function PasskeyConfirmationForm(props: {
         <Switch>
           <Match when={props.type === "registerPasskey"}>
             <p>
-              すべてのパスキーを失うとログインや再認証ができません。予備のパスキーも登録してください。
+              すべてのパスキーを失うとログインや再認証ができません。予備のパスキーも登録できるよう、今後対応する予定です。
             </p>
           </Match>
           <Match when={props.type === "loginPasskey"}>

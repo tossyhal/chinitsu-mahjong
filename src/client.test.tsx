@@ -202,6 +202,32 @@ it("T21 確定応答消失時は自動再送せず、セッションが交代し
   expect(app.requests).toHaveLength(8);
 });
 
+it("T13 招待からのログインで確定応答が失われても、再試行や更新で招待に戻れる", async () => {
+  for (const committed of [false, true]) {
+    const app = setup();
+    virtualBrowser();
+    vi.stubGlobal("location", new URL(`http://localhost:8787/#invite=${token}`));
+    app.reply({}, 401);
+    await app.client.start();
+    app.reply({ challenge: "one" });
+    app.reply({}, 503);
+    const current = { ...session, registered: true };
+    app.reply(committed ? current : {}, committed ? 200 : 401);
+    if (committed) app.reply({ preview });
+    await app.client.run({ type: "loginPasskey" });
+    if (!committed) {
+      expect(app.state.session).toBeNull();
+      expect(app.state.error).not.toBe("");
+      app.reply({ challenge: "two" });
+      app.reply(current);
+      app.reply({ preview });
+      await app.client.run({ type: "loginPasskey" });
+    }
+    expect(app.state.session).toEqual(current);
+    expect(app.state.preview).toEqual(preview);
+  }
+});
+
 it("T13 未ログインからの認証で新規ゲストを作らず招待を引き継ぐ", async () => {
   const app = setup(`#invite=${token}`);
   const credentials = virtualBrowser();

@@ -383,9 +383,12 @@ export function createClient(onState: (state: State) => void) {
     } catch (error) {
       if (signal.aborted) return;
       const status = error instanceof Response ? error.status : 0;
+      const uncertain = submitted && (!status || status >= 500);
       if (status === 401) {
         reset({ session: null, error: "セッションが変わりました。更新してください。" });
-      } else if (submitted && (!status || status >= 500)) {
+        return;
+      }
+      if (uncertain && session) {
         // 確定後に応答だけを失った場合、失効したセッションで操作を続けない。
         try {
           const current = readSession(
@@ -402,18 +405,30 @@ export function createClient(onState: (state: State) => void) {
           session: null,
           error: "結果を確認できませんでした。更新し、必要ならパスキーでログインしてください。",
         });
-      } else if (status === 429) update({ error: "少し待ってからもう一度お試しください。" });
-      else if (status === 409)
-        update({ error: "着席中、または状態が変わったため手続きできません。更新してください。" });
-      else update({ error: "パスキーの手続きを完了できませんでした。" });
-      return;
+        return;
+      }
+      if (!uncertain) {
+        if (status === 429) update({ error: "少し待ってからもう一度お試しください。" });
+        else if (register && submitted && (status === 400 || status === 409))
+          update({
+            error:
+              "登録できませんでした。端末に保存されたパスキーは使えない場合があります。登録状況を確認してください。",
+          });
+        else if (status === 409)
+          update({ error: "着席中、または状態が変わったため手続きできません。更新してください。" });
+        else update({ error: "パスキーの手続きを完了できませんでした。" });
+        return;
+      }
     } finally {
       if (!signal.aborted) {
         request = null;
         update({ busy: false });
       }
     }
+    // 未ログイン時の応答消失でも、招待は残して初期表示をやり直す。認証自体は再送しない。
     await run({ type: "refresh" });
+    if (!state.session && !state.error)
+      update({ error: "ログインを確認できません。もう一度お試しください。" });
   }
 
   async function run(command: LobbyCommand): Promise<void> {
