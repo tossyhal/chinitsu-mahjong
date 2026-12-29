@@ -150,7 +150,7 @@
     "requirement.t10": {
       "verifier_files": {
         "src/client.test.tsx": {
-          "content_hash": "359426faa04351c77feeff80cf411c6524494a185fe9151f8e957b2e73efe8af"
+          "content_hash": "930bb321142ef1eca8bda222a1e108705106a6069a03405e3998323985519ff6"
         },
         "src/lobby/Lobby.test.tsx": {
           "content_hash": "0d7a036b788bc8798a50efcf0b11d261ee9a49992d22b6f4d86fb8fc543d490a"
@@ -178,7 +178,7 @@
     "requirement.t11": {
       "verifier_files": {
         "src/client.test.tsx": {
-          "content_hash": "359426faa04351c77feeff80cf411c6524494a185fe9151f8e957b2e73efe8af"
+          "content_hash": "930bb321142ef1eca8bda222a1e108705106a6069a03405e3998323985519ff6"
         },
         "tests/table.test.mjs": {
           "content_hash": "0ce1fe478bf44762e2e246c283e9d4a79ffa0c7f091c0b17df01bc1c3cbb71f6"
@@ -225,7 +225,7 @@
     "requirement.t13": {
       "verifier_files": {
         "src/client.test.tsx": {
-          "content_hash": "359426faa04351c77feeff80cf411c6524494a185fe9151f8e957b2e73efe8af"
+          "content_hash": "930bb321142ef1eca8bda222a1e108705106a6069a03405e3998323985519ff6"
         },
         "src/lobby/Lobby.test.tsx": {
           "content_hash": "0d7a036b788bc8798a50efcf0b11d261ee9a49992d22b6f4d86fb8fc543d490a"
@@ -276,6 +276,9 @@
         "src/board/gesture.test.tsx": {
           "content_hash": "156c5794500fc47d783a167dad76a573c8af2719c20414ac98adc2a053cfb27d"
         },
+        "src/client.test.tsx": {
+          "content_hash": "930bb321142ef1eca8bda222a1e108705106a6069a03405e3998323985519ff6"
+        },
         "src/lobby/InputSettings.test.tsx": {
           "content_hash": "1d996b8231902019912e6c692edefd96ef06881d9a6c21d00a2c97b5c65615c5"
         },
@@ -316,7 +319,7 @@
           "content_hash": "ae0d2b1b39432a4b8e786f03b3bfa73b33d2dc5caeec831c5c29444181042fa8"
         },
         "src/client.test.tsx": {
-          "content_hash": "359426faa04351c77feeff80cf411c6524494a185fe9151f8e957b2e73efe8af"
+          "content_hash": "930bb321142ef1eca8bda222a1e108705106a6069a03405e3998323985519ff6"
         },
         "tests/table.test.mjs": {
           "content_hash": "0ce1fe478bf44762e2e246c283e9d4a79ffa0c7f091c0b17df01bc1c3cbb71f6"
@@ -385,7 +388,7 @@
     "requirement.t20": {
       "verifier_files": {
         "src/client.test.tsx": {
-          "content_hash": "359426faa04351c77feeff80cf411c6524494a185fe9151f8e957b2e73efe8af"
+          "content_hash": "930bb321142ef1eca8bda222a1e108705106a6069a03405e3998323985519ff6"
         },
         "tests/table.test.mjs": {
           "content_hash": "0ce1fe478bf44762e2e246c283e9d4a79ffa0c7f091c0b17df01bc1c3cbb71f6"
@@ -410,7 +413,7 @@
     "requirement.t21": {
       "verifier_files": {
         "src/client.test.tsx": {
-          "content_hash": "359426faa04351c77feeff80cf411c6524494a185fe9151f8e957b2e73efe8af"
+          "content_hash": "930bb321142ef1eca8bda222a1e108705106a6069a03405e3998323985519ff6"
         },
         "src/lobby/AccountDeletion.test.tsx": {
           "content_hash": "e178041bae7839035516761dc275fe3e37d4fd5112b4cb5cda658f1979376c6a"
@@ -450,7 +453,7 @@
     "requirement.t22": {
       "verifier_files": {
         "src/client.test.tsx": {
-          "content_hash": "359426faa04351c77feeff80cf411c6524494a185fe9151f8e957b2e73efe8af"
+          "content_hash": "930bb321142ef1eca8bda222a1e108705106a6069a03405e3998323985519ff6"
         },
         "src/result/Result.test.tsx": {
           "content_hash": "c0a780ae3b33b8910a4eed428c2237356c6794812d18dfa74fecb60dc433da8b"
@@ -493,7 +496,7 @@
     "requirement.t23": {
       "verifier_files": {
         "src/client.test.tsx": {
-          "content_hash": "359426faa04351c77feeff80cf411c6524494a185fe9151f8e957b2e73efe8af"
+          "content_hash": "930bb321142ef1eca8bda222a1e108705106a6069a03405e3998323985519ff6"
         },
         "tests/table.test.mjs": {
           "content_hash": "0ce1fe478bf44762e2e246c283e9d4a79ffa0c7f091c0b17df01bc1c3cbb71f6"
@@ -750,7 +753,7 @@
           "content_hash": "ae0d2b1b39432a4b8e786f03b3bfa73b33d2dc5caeec831c5c29444181042fa8"
         },
         "src/client.test.tsx": {
-          "content_hash": "359426faa04351c77feeff80cf411c6524494a185fe9151f8e957b2e73efe8af"
+          "content_hash": "930bb321142ef1eca8bda222a1e108705106a6069a03405e3998323985519ff6"
         },
         "src/lobby/AccountDeletion.test.tsx": {
           "content_hash": "e178041bae7839035516761dc275fe3e37d4fd5112b4cb5cda658f1979376c6a"
