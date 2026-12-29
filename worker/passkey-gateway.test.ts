@@ -26,3 +26,21 @@ it("T13/T21 パスキーは指定の開発元と同一サイトのJSON要求に�
   expect((await send({ ...login, response: "x".repeat(32_768) })).status).toBe(413);
   expect((await send(login)).status).toBe(503);
 });
+
+it("T21 鍵管理は本人のセッションと用途ごとの項目だけを受け付ける", async () => {
+  const sessionId = crypto.randomUUID();
+  const proof = { challenge: "a".repeat(43), response: {} };
+  for (const type of ["list", "add", "remove", "finishAdd"]) {
+    const fields = type === "remove" ? { slot: 1 } : {};
+    const start = { type, sessionId, ...fields };
+    expect((await send(start)).status).toBe(type === "finishAdd" ? 400 : 503);
+    expect((await send({ ...start, ...proof })).status).toBe(type === "list" ? 400 : 503);
+    expect((await send({ ...start, sessionId: null })).status).toBe(400);
+    expect((await send({ ...start, playerId: "other" })).status).toBe(400);
+    expect((await send({ ...start, ...proof, challenge: 1 })).status).toBe(400);
+    expect((await send(start, { Origin: "https://other.example" })).status).toBe(403);
+  }
+  for (const slot of [null, "1", true, 0, -1, 1.2, Number.MAX_SAFE_INTEGER + 1]) {
+    expect((await send({ type: "remove", sessionId, slot })).status).toBe(400);
+  }
+});

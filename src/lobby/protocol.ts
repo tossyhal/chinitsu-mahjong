@@ -19,6 +19,8 @@ export type LobbyCommand =
   | { type: "guest"; nickname: string }
   | { type: "rename"; nickname: string }
   | { type: "registerPasskey" | "loginPasskey" }
+  | { type: "listPasskeys" | "closePasskeys" | "addPasskey" }
+  | { type: "removePasskey"; slot: number }
   | { type: "preview"; code: string }
   | { type: "create"; mode?: GameMode }
   | { type: "join" | "ready" | "leave" | "refresh" | "cancelPreview" };
@@ -26,6 +28,7 @@ export type LobbyCommand =
 export type LobbyProps = {
   session: { nickname: string; registered?: boolean } | null;
   passkeysAvailable?: boolean;
+  keySlots?: readonly number[] | null;
   room: RoomView | null;
   invitation: { token: string; code: string } | null;
   preview: RoomPreview | null;

@@ -1,4 +1,4 @@
-import { createComputed, createSignal, Match, Show, Switch } from "solid-js";
+import { createComputed, createSignal, For, Match, Show, Switch } from "solid-js";
 import {
   initialInteraction,
   previewKey,
@@ -7,6 +7,7 @@ import {
   validNickname,
   type LobbyContext,
   type LobbyEvent,
+  type ManagedPasskeyConfirmation,
 } from "./interaction";
 import type { GameMode, LobbyProps } from "./protocol";
 import { Statistics } from "./StatisticsPanel";
@@ -103,7 +104,7 @@ export function PasskeyConfirmationForm(props: {
         <Switch>
           <Match when={props.type === "registerPasskey"}>
             <p>
-              すべてのパスキーを失うとログインや再認証ができません。予備のパスキーも登録できるよう、今後対応する予定です。
+              すべてのパスキーを失うとログインや再認証ができません。予備のパスキーも登録しておいてください。
             </p>
           </Match>
           <Match when={props.type === "loginPasskey"}>
@@ -131,6 +132,88 @@ export function PasskeyConfirmationForm(props: {
   );
 }
 
+export function PasskeyManagementPanel(props: {
+  slots: readonly number[];
+  confirmation: ManagedPasskeyConfirmation | null;
+  disabled: boolean;
+  onAdd: () => void;
+  onRemove: (slot: number) => void;
+  onConfirm: (key: object) => void;
+  onCancel: (key: object) => void;
+  onClose: () => void;
+}) {
+  const blocked = () => props.disabled || props.confirmation !== null;
+  return (
+    <section class="lobby-section" aria-labelledby="passkey-management-heading">
+      <h2 id="passkey-management-heading">パスキーの管理</h2>
+      <p>登録済み {props.slots.length}本（最大8本）</p>
+      <Show when={props.slots.length > 0} fallback={<p>登録済みのパスキーがありません。</p>}>
+        <ul class="lobby-players" aria-label="登録済みのパスキー">
+          <For each={props.slots}>
+            {(slot) => (
+              <li>
+                <span>登録番号 {slot}</span>
+                <button
+                  type="button"
+                  disabled={blocked() || props.slots.length <= 1}
+                  onClick={() => props.onRemove(slot)}
+                >
+                  登録番号{slot}を削除
+                </button>
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
+      <p class="lobby-hint">最後の1本は削除できません。</p>
+      <div class="lobby-actions">
+        <button
+          type="button"
+          disabled={blocked() || props.slots.length < 1 || props.slots.length >= 8}
+          onClick={props.onAdd}
+        >
+          予備のパスキーを追加
+        </button>
+        <button type="button" disabled={blocked()} onClick={props.onClose}>
+          閉じる
+        </button>
+      </div>
+      <Show when={props.confirmation} keyed>
+        {(confirmation) => (
+          <div class="lobby-confirm" role="group" aria-label="操作の確認">
+            <Show
+              when={confirmation.type === "removePasskey"}
+              fallback={<p>既存のパスキーで再認証してから、予備のパスキーを登録します。</p>}
+            >
+              <p>
+                登録番号 {confirmation.type === "removePasskey" ? confirmation.slot : ""}
+                をサービスから削除します。端末のパスキーは削除されません。
+              </p>
+              <p>残すパスキーのうち1本で再認証します。</p>
+            </Show>
+            <div class="lobby-actions">
+              <button
+                type="button"
+                disabled={props.disabled}
+                onClick={() => props.onCancel(confirmation.key)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={props.disabled}
+                onClick={() => props.onConfirm(confirmation.key)}
+              >
+                {confirmation.type === "addPasskey" ? "追加を確定" : "削除を確定"}
+              </button>
+            </div>
+          </div>
+        )}
+      </Show>
+    </section>
+  );
+}
+
 export function Lobby(props: LobbyProps) {
   const [state, setState] = createSignal(initialInteraction);
   const [nickname, setNickname] = createSignal("");
@@ -144,6 +227,8 @@ export function Lobby(props: LobbyProps) {
   const context = (): LobbyContext => ({
     session: props.session,
     passkeysAvailable: props.passkeysAvailable,
+    keySlots: props.keySlots,
+    connected: props.connected,
     room: props.room,
     preview: props.preview,
     busy: props.busy,
@@ -194,6 +279,7 @@ export function Lobby(props: LobbyProps) {
       !disabled() &&
       !state().rename &&
       !state().confirmation &&
+      !state().management &&
       props.session &&
       !props.room &&
       !props.preview &&
@@ -204,7 +290,15 @@ export function Lobby(props: LobbyProps) {
 
   const passkeyConfirmation = () => {
     const confirmation = state().confirmation;
-    return confirmation && "key" in confirmation ? confirmation : null;
+    return confirmation?.type === "registerPasskey" || confirmation?.type === "loginPasskey"
+      ? confirmation
+      : null;
+  };
+  const managedConfirmation = (): ManagedPasskeyConfirmation | null => {
+    const confirmation = state().confirmation;
+    return confirmation?.type === "addPasskey" || confirmation?.type === "removePasskey"
+      ? confirmation
+      : null;
   };
 
   async function copyInvitation() {
@@ -529,6 +623,44 @@ export function Lobby(props: LobbyProps) {
             );
           }}
         </Match>
+        <Match when={state().management} keyed>
+          {(management) => (
+            <PasskeyManagementPanel
+              slots={management.slots}
+              confirmation={managedConfirmation()}
+              disabled={disabled()}
+              onAdd={() =>
+                dispatch({
+                  type: "managePasskey",
+                  key: management.key,
+                  command: { type: "addPasskey" },
+                })
+              }
+              onRemove={(slot) =>
+                dispatch({
+                  type: "managePasskey",
+                  key: management.key,
+                  command: { type: "removePasskey", slot },
+                })
+              }
+              onConfirm={(key) => {
+                if (state().management?.key === management.key)
+                  dispatch({ type: "confirmPasskey", key });
+              }}
+              onCancel={(key) => {
+                if (state().management?.key === management.key)
+                  dispatch({ type: "cancelPasskey", key });
+              }}
+              onClose={() =>
+                dispatch({
+                  type: "managePasskey",
+                  key: management.key,
+                  command: { type: "closePasskeys" },
+                })
+              }
+            />
+          )}
+        </Match>
         <Match when={passkeyConfirmation()} keyed>
           {(confirmation) => {
             const key = confirmation.key;
@@ -648,6 +780,15 @@ export function Lobby(props: LobbyProps) {
                     }
                   >
                     <span>パスキー登録済み</span>
+                    <button
+                      type="button"
+                      disabled={disabled()}
+                      onClick={() =>
+                        dispatch({ type: "request", command: { type: "listPasskeys" } })
+                      }
+                    >
+                      パスキーを管理
+                    </button>
                   </Show>
                   <button
                     type="button"

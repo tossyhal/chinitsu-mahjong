@@ -43,6 +43,7 @@ export default function App() {
                     <Lobby
                       session={current().session}
                       passkeysAvailable={passkeysAvailable()}
+                      keySlots={current().keySlots}
                       room={current().room}
                       invitation={current().invitation}
                       preview={current().preview}

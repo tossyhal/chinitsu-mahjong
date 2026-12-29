@@ -7,7 +7,17 @@ import {
   type RegistrationResponseJSON,
 } from "@simplewebauthn/server";
 import { challengeLifetime, consumeChallenge, issueChallenge } from "./accounts/challenges.ts";
-import { authenticateGuest } from "./accounts/guests.ts";
+import { isoBase64URL } from "@simplewebauthn/server/helpers";
+import { authenticateGuest, type Guest } from "./accounts/guests.ts";
+import {
+  addKey,
+  consumeAddition,
+  consumeKeyChallenge,
+  issueKeyChallenge,
+  listKeys,
+  reauthenticateKey,
+  type KeyChange,
+} from "./accounts/key-management.ts";
 import {
   findPasskey,
   hasPasskey,
@@ -56,8 +66,134 @@ function credential(
     (typeof value.response.attestationObject === "string" ||
       (typeof value.response.authenticatorData === "string" &&
         typeof value.response.signature === "string" &&
-        typeof value.response.userHandle === "string"))
+        (value.response.userHandle == null || typeof value.response.userHandle === "string")))
   );
+}
+
+function registrationOptions(guest: Guest, existing?: { id: string; userHandle: string }[]) {
+  return generateRegistrationOptions({
+    rpID,
+    rpName: "Chinitsu Mahjong",
+    userName: `${guest.nickname} (${crypto.randomUUID().slice(0, 8)})`,
+    userDisplayName: guest.nickname,
+    userID: existing && isoBase64URL.toBuffer(existing[0].userHandle),
+    excludeCredentials: existing?.map(({ id }) => ({ id })),
+    authenticatorSelection: { residentKey: "required", userVerification: "required" },
+    attestationType: "none",
+    timeout: challengeLifetime,
+  });
+}
+
+function expected(challenge: string) {
+  return {
+    expectedChallenge: challenge,
+    expectedOrigin: passkeyOrigin,
+    expectedRPID: rpID,
+    requireUserVerification: true,
+  };
+}
+
+async function verifyNewKey(response: unknown, challenge: string, userHandle: string) {
+  if (!credential(response) || !("attestationObject" in response.response)) return null;
+  const verified = await verifyRegistrationResponse({
+    ...expected(challenge),
+    response: response as RegistrationResponseJSON,
+  }).catch(() => null);
+  if (!verified?.verified || verified.registrationInfo.credential.id !== response.id) return null;
+  return { ...verified.registrationInfo.credential, userHandle };
+}
+
+async function verifyKey(db: D1Database, response: unknown, challenge: string, owner?: Guest) {
+  if (!credential(response) || !("signature" in response.response)) return null;
+  const key = await findPasskey(db, response.id);
+  if (!key || (owner && (key.playerId !== owner.playerId || key.generation !== owner.generation)))
+    return null;
+  // 鍵を指定した本人の再認証だけは認証器が userHandle を省略できる。
+  if (
+    (!owner || response.response.userHandle != null) &&
+    key.userHandle !== response.response.userHandle
+  )
+    return null;
+  const verified = await verifyAuthenticationResponse({
+    ...expected(challenge),
+    response: response as AuthenticationResponseJSON,
+    credential: { id: key.id, publicKey: new Uint8Array(key.publicKey), counter: key.counter },
+  }).catch(() => null);
+  return verified?.verified ? { key, newCounter: verified.authenticationInfo.newCounter } : null;
+}
+
+function validChallenge(value: unknown): value is string {
+  return typeof value === "string" && /^[a-zA-Z0-9_-]{43}$/.test(value);
+}
+
+async function manageKeys(
+  input: Record<string, unknown>,
+  db: D1Database | undefined,
+  header: string | null,
+) {
+  const { type, sessionId, slot, challenge, response } = input;
+  if (typeof sessionId !== "string") return reply(400);
+  const size = Object.keys(input).length;
+  const removing = type === "remove";
+  if (removing && (typeof slot !== "number" || !Number.isSafeInteger(slot) || slot < 1))
+    return reply(400);
+  const start = size === (removing ? 3 : 2);
+  if (start && type === "finishAdd") return reply(400);
+  if (
+    !start &&
+    (type === "list" ||
+      size !== (removing ? 5 : 4) ||
+      !validChallenge(challenge) ||
+      !("response" in input))
+  )
+    return reply(400);
+  if (!db) return reply(503);
+  const guest = await authenticateGuest(db, header, Date.now());
+  if (!guest || guest.sessionId !== sessionId) return reply(401);
+  const keys = await listKeys(db, guest, Date.now());
+  if (!keys?.length) return reply(409);
+  if (type === "list") return reply(200, { slots: keys.map(({ slot }) => slot) });
+  const change: KeyChange =
+    removing && typeof slot === "number" ? { type: "remove", slot } : { type: "add" };
+  if (start) {
+    const allowed = keys.filter((key) => key.slot !== slot);
+    if (removing && (!allowed.length || allowed.length === keys.length)) return reply(409);
+    if (!removing && keys.length >= 8) return reply(409);
+    const options = await generateAuthenticationOptions({
+      rpID,
+      userVerification: "required",
+      timeout: challengeLifetime,
+      allowCredentials: allowed.map(({ id }) => ({ id })),
+    });
+    if (!(await issueKeyChallenge(db, guest, change, options.challenge, Date.now())))
+      return reply(429);
+    return reply(200, options);
+  }
+  if (typeof challenge !== "string") return reply(400);
+  if (type === "finishAdd") {
+    if (!(await consumeAddition(db, guest, challenge, Date.now()))) return reply(400);
+    const key = await verifyNewKey(response, challenge, keys[0].userHandle);
+    if (!key) return reply(400);
+    const result = await addKey(db, guest, key, Date.now());
+    return result ? reply(200, sessionView(result.guest, true), result.cookie) : reply(409);
+  }
+  if (!(await consumeKeyChallenge(db, guest, change, challenge, Date.now()))) return reply(400);
+  const verified = await verifyKey(db, response, challenge, guest);
+  if (!verified || !keys.some((key) => key.id === verified.key.id && key.slot !== slot))
+    return reply(400);
+  const options = removing ? null : await registrationOptions(guest, keys);
+  const result = await reauthenticateKey(
+    db,
+    guest,
+    verified.key,
+    verified.newCounter,
+    { ...change, challenge },
+    options?.challenge ?? null,
+    Date.now(),
+  );
+  if (!result) return reply(409);
+  const session = sessionView(result.guest, true);
+  return reply(200, options ? { session, options } : session, result.cookie);
 }
 
 export async function passkey(
@@ -69,6 +205,8 @@ export async function passkey(
   const input = await command(request, 32_768);
   if (input instanceof Response) return input;
   const { type, sessionId, challenge, response } = input;
+  if (type === "list" || type === "add" || type === "remove" || type === "finishAdd")
+    return manageKeys(input, db, request.headers.get("Cookie"));
   const size = Object.keys(input).length;
   const start = size === 2;
   if (
@@ -90,15 +228,7 @@ export async function passkey(
     if (type === "register" && (!guest || (await hasPasskey(db, guest)))) return reply(409);
     const options =
       type === "register" && guest
-        ? await generateRegistrationOptions({
-            rpID,
-            rpName: "Chinitsu Mahjong",
-            userName: `${guest.nickname} (${crypto.randomUUID().slice(0, 8)})`,
-            userDisplayName: guest.nickname,
-            authenticatorSelection: { residentKey: "required", userVerification: "required" },
-            attestationType: "none",
-            timeout: challengeLifetime,
-          })
+        ? await registrationOptions(guest)
         : await generateAuthenticationOptions({
             rpID,
             userVerification: "required",
@@ -109,45 +239,19 @@ export async function passkey(
   }
 
   // 別タブが新しく発行した値を遅着した応答で消費しない。署名内の値は検証器で別途照合する。
-  if (typeof challenge !== "string" || !/^[a-zA-Z0-9_-]{43}$/.test(challenge)) return reply(400);
+  if (!validChallenge(challenge)) return reply(400);
   const issued = await consumeChallenge(db, owner, type, challenge, Date.now());
-  if (!issued || !credential(response)) return reply(400);
-  const expected = {
-    expectedChallenge: challenge,
-    expectedOrigin: passkeyOrigin,
-    expectedRPID: rpID,
-    requireUserVerification: true,
-  };
+  if (!issued) return reply(400);
   if (type === "register") {
-    if (!guest || !issued.userHandle || !("attestationObject" in response.response))
-      return reply(400);
-    const verified = await verifyRegistrationResponse({
-      ...expected,
-      response: response as RegistrationResponseJSON,
-    }).catch(() => null);
-    if (!verified?.verified || verified.registrationInfo.credential.id !== response.id)
-      return reply(400);
-    const result = await registerPasskey(
-      db,
-      guest,
-      {
-        ...verified.registrationInfo.credential,
-        userHandle: issued.userHandle,
-      },
-      Date.now(),
-    );
+    if (!guest || !issued.userHandle) return reply(400);
+    const key = await verifyNewKey(response, challenge, issued.userHandle);
+    if (!key) return reply(400);
+    const result = await registerPasskey(db, guest, key, Date.now());
     return result ? reply(200, sessionView(result.guest, true), result.cookie) : reply(409);
   }
-  if (!("userHandle" in response.response)) return reply(400);
-  const key = await findPasskey(db, response.id);
-  if (!key || key.userHandle !== response.response.userHandle) return reply(400);
-  const verified = await verifyAuthenticationResponse({
-    ...expected,
-    response: response as AuthenticationResponseJSON,
-    credential: { id: key.id, publicKey: new Uint8Array(key.publicKey), counter: key.counter },
-  }).catch(() => null);
-  if (!verified?.verified) return reply(400);
-  const { newCounter } = verified.authenticationInfo;
+  const verified = await verifyKey(db, response, challenge);
+  if (!verified) return reply(400);
+  const { key, newCounter } = verified;
   const seat = await currentSeat(db, key.playerId);
   if (seat) {
     if (!seat.confirmed) return reply(409);

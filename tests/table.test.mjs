@@ -252,8 +252,108 @@ async function passkeyPlayer(nickname) {
     if (status === 200) return player(response);
     assert.equal(response.headers.has("Set-Cookie"), false);
   }
-  return { original: await player(result), login };
+  return { original: await player(result), login, key, cookie: pair(result) };
 }
+
+test("T13/T21 既存鍵で認証して予備鍵を追加し、残す鍵でのみ削除できる", async () => {
+  const { original, key, cookie, login } = await passkeyPlayer("予備");
+  const list = { type: "list", sessionId: original.sessionId };
+  await pass(list, "", 401);
+  await pass({ ...list, playerId: "other" }, cookie, 400);
+  assert.deepEqual(await (await pass(list, cookie)).json(), { slots: [1] });
+  await pass({ ...list, type: "remove", slot: 1 }, cookie, 409);
+  const add = { ...list, type: "add" };
+  const { challenge, allowCredentials } = await (await pass(add, cookie)).json();
+  assert.equal(allowCredentials.length, 1);
+  const proof = { ...add, challenge, response: key.get(challenge) };
+  await pass({ ...proof, type: "login" }, cookie, 400);
+  await pass({ ...proof, type: "finishAdd" }, cookie, 400);
+  const authorized = await pass(proof, cookie);
+  const { session: second, options } = await authorized.json();
+  assert.ok(second.registered && second.sessionId !== original.sessionId);
+  assert.equal(options.excludeCredentials.length, 1);
+  assert.ok(options.user.id === proof.response.response.userHandle);
+  await pass(list, cookie, 401);
+  await pass(proof, pair(authorized), 401);
+  const spare = device(options.user.id);
+  const register = {
+    type: "finishAdd",
+    sessionId: second.sessionId,
+    challenge: options.challenge,
+    response: spare.create(options.challenge),
+  };
+  const added = await pass(register, pair(authorized));
+  await pass(register, pair(authorized), 401);
+  const third = await added.json();
+  const current = pair(added);
+  assert.ok(third.registered && third.sessionId !== second.sessionId);
+  const keys = await (await pass({ type: "list", sessionId: third.sessionId }, current)).json();
+  assert.equal(keys.slots.length, 2);
+  assert.equal(keys.slots[0], 1);
+  const remove = { type: "remove", sessionId: third.sessionId, slot: 1 };
+  const request = await (await pass(remove, current)).json();
+  assert.equal(request.allowCredentials.length, 1);
+  const signed = spare.get(request.challenge);
+  assert.ok(request.allowCredentials[0].id === signed.id);
+  const deletion = { ...remove, challenge: request.challenge, response: signed };
+  await pass({ ...deletion, slot: keys.slots[1] }, current, 400);
+  // allowCredentials で特定された鍵の場合、認証器から userHandle が返らないことがある。
+  signed.response.userHandle = null;
+  const removed = await pass(deletion, current);
+  const fourth = await removed.json();
+  await pass(deletion, current, 401);
+  await pass(
+    { type: "remove", sessionId: fourth.sessionId, slot: keys.slots[1] },
+    pair(removed),
+    409,
+  );
+  await login(400);
+  const fresh = await pass({ type: "login", sessionId: null });
+  const last = await fresh.json();
+  const restored = await pass(
+    {
+      type: "login",
+      sessionId: null,
+      challenge: last.challenge,
+      response: spare.get(last.challenge),
+    },
+    pair(fresh),
+  );
+  assert.equal((await restored.json()).nickname, "予備");
+});
+
+test("T21 追加用の登録に失敗したら同じチャレンジを再利用できず既存鍵は残る", async () => {
+  const { original, key, cookie } = await passkeyPlayer("中断");
+  const add = { type: "add", sessionId: original.sessionId };
+  const { challenge } = await (await pass(add, cookie)).json();
+  const verified = await pass({ ...add, challenge, response: key.get(challenge) }, cookie);
+  const {
+    session: { sessionId },
+    options,
+  } = await verified.json();
+  const spare = device(options.user.id);
+  const proof = { type: "finishAdd", sessionId, challenge: options.challenge };
+  await pass({ ...proof, response: spare.create(challenge) }, pair(verified), 400);
+  await pass({ ...proof, response: spare.create(options.challenge) }, pair(verified), 400);
+  const keys = await pass({ type: "list", sessionId }, pair(verified));
+  assert.deepEqual(await keys.json(), { slots: [1] });
+});
+
+test("T21 別人の鍵や再利用した認証応答では追加用の登録を始められない", async () => {
+  const { original, key, cookie } = await passkeyPlayer("本人");
+  const other = await passkeyPlayer("別人");
+  const add = { type: "add", sessionId: original.sessionId };
+  const { challenge } = await (await pass(add, cookie)).json();
+  await pass({ ...add, challenge, response: other.key.get(challenge) }, cookie, 400);
+  await pass({ ...add, challenge, response: key.get(challenge) }, cookie, 400);
+  const { room } = await original.call("create");
+  await pass({ ...add, type: "list" }, cookie, 409);
+  await pass(add, cookie, 409);
+  const ws = original.connect(room.roomId);
+  const { connectionId } = await ws.next("lobby");
+  await original.call("leave", { roomId: room.roomId, revision: room.revision, connectionId });
+  ws.close();
+});
 
 test("T13/T21 パスキー交代の保存失敗時は旧端末の席を保ち、再認証でのみ交代する", async () => {
   const { original, login } = await passkeyPlayer("交代待ち");
