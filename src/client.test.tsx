@@ -970,6 +970,170 @@ async function resume() {
   return app;
 }
 
+function tabStorage() {
+  const storage = new Map<string, string>();
+  vi.stubGlobal("sessionStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key),
+  });
+  return storage;
+}
+
+it.each(["本人照会", "席照合", "最初の局面受信前"])(
+  "T11/T17 再読込時の一時障害（%s）後は、このタブで確認した世代だけで復帰する",
+  async (failure) => {
+    tabStorage();
+    const before = await resume();
+    sockets[0].message({ type: "snapshot", generation: 4, snapshot });
+    before.client.dispose();
+    const app = setup(`#invite=${token}`);
+    if (failure === "本人照会") app.fetch.mockRejectedValueOnce(new TypeError());
+    app.reply(session);
+    if (failure === "席照合") app.reply({}, 503);
+    app.reply({ room: { ...room, status: "starting" } });
+    await app.client.start();
+    if (failure === "最初の局面受信前") sockets[1].close();
+    await vi.advanceTimersByTimeAsync(1000);
+    const attempts = sockets.slice(1).map((ws) => ws.protocols.at(-1));
+    expect(attempts).toEqual(failure === "最初の局面受信前" ? ["g.4", "g.4"] : ["g.4"]);
+    for (const { body } of app.requests) expect(body).not.toMatchObject({ type: "preview" });
+    const current = sockets.at(-1)!;
+    current.message({ type: "snapshot", generation: 5, snapshot });
+    expect(app.state.board.connection).toBe("connected");
+    expect(app.state.board.snapshot).toEqual(snapshot);
+    expect(current.send).not.toHaveBeenCalled();
+    expect(app.state.error).toBe("");
+  },
+);
+
+it("T17 交代後の再読込でも前の世代を使い、拒否されたら本人の操作を待つ", async () => {
+  const storage = tabStorage();
+  const before = await resume();
+  sockets[0].message({ type: "lobby", room, generation: 4, connectionId });
+  sockets[0].message({ type: "replaced" });
+  before.client.dispose();
+  expect([...storage.values()].map((value) => JSON.parse(value))).toEqual([
+    { roomId: room.roomId, seat: room.seat, generation: 4 },
+  ]);
+  const app = await resume();
+  expect(sockets[1].protocols.at(-1)).toBe("g.4");
+  sockets[1].close(4001);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(sockets).toHaveLength(2);
+  app.reply({ room });
+  await app.client.run({ type: "refresh" });
+  expect(sockets[2].protocols.at(-1)).toBe("open");
+  sockets[2].message({ type: "snapshot", generation: 9, snapshot });
+  sockets[2].message({ type: "ended", result: { kind: "invalid", reason: "bothMissing" } });
+  expect(storage.size).toBe(0);
+});
+
+it.each(["保存不可", "別卓", "別席", "破損"])(
+  "T17 照会をやり直してもこの席の世代を確認できなければ初回専用で接続する（%s）",
+  async (kind) => {
+    vi.useFakeTimers();
+    if (kind !== "保存不可") {
+      const storage = tabStorage();
+      const saved = {
+        roomId: kind === "別卓" ? crypto.randomUUID() : room.roomId,
+        seat: kind === "別席" ? "A" : room.seat,
+        generation: 7,
+      };
+      storage.set("chinitsu:connection", kind === "破損" ? "{" : JSON.stringify(saved));
+    }
+    const app = setup();
+    app.reply(session);
+    app.reply({}, 503);
+    app.reply({ room });
+    await app.client.start();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sockets[0].protocols.at(-1)).toBe("first");
+    sockets[0].message({ type: "replaced" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sockets).toHaveLength(1);
+  },
+);
+
+it("T11 復帰中の通信断が続いても同じ世代だけで再試行し、2回で打ち切る", async () => {
+  const app = await resume();
+  sockets[0].message({ type: "snapshot", generation: 4, snapshot });
+  for (let i = 0; i < 4; i++) {
+    sockets[i].close();
+    await vi.advanceTimersByTimeAsync(1000);
+  }
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(sockets.slice(1).map((ws) => ws.protocols.at(-1))).toEqual(["g.4", "g.4", "g.4"]);
+  expect(app.state.error).toContain("更新");
+});
+
+it.each([401, 403, 429, 503])(
+  "T11 初回照会の再試行は一時障害だけ最大2回まで（%i）",
+  async (status) => {
+    vi.useFakeTimers();
+    const app = setup();
+    for (let i = 0; i < 4; i++) app.reply({}, status);
+    await app.client.start();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(app.requests).toHaveLength(status === 503 ? 3 : 1);
+    expect(app.state.busy).toBe(false);
+    expect(sockets).toHaveLength(0);
+  },
+);
+
+it.each(["破棄", "明示更新", "別操作"])("T11 初回の再照会待ちを取り消す（%s）", async (action) => {
+  vi.useFakeTimers();
+  const app = setup();
+  app.reply(session);
+  app.reply({}, 503);
+  await app.client.start();
+  if (action === "破棄") app.client.dispose();
+  else if (action === "明示更新") {
+    app.reply({ room: null });
+    await app.client.run({ type: "refresh" });
+  } else {
+    app.reply(statistics);
+    await app.client.openStatistics();
+  }
+  const before = app.state;
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(app.state).toBe(before);
+  expect(app.requests).toHaveLength(action === "破棄" ? 2 : 3);
+});
+
+it("T10 席の照合後に招待の確認で失敗しても自動再試行しない", async () => {
+  vi.useFakeTimers();
+  const app = setup(`#invite=${token}`);
+  app.reply(session);
+  app.reply({ room: null });
+  app.reply({}, 503);
+  await app.client.start();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(app.requests).toHaveLength(3);
+  expect(app.requests[2].body).toMatchObject({ type: "preview" });
+  expect(app.state.error).toContain("更新");
+  expect(sockets).toHaveLength(0);
+});
+
+it("T10 復帰の再照会で未着席なら元の招待を一度だけ確認し、自動参加しない", async () => {
+  vi.useFakeTimers();
+  const app = setup(`#invite=${token}`);
+  app.reply(session);
+  app.reply({}, 503);
+  app.reply({ room: null });
+  app.reply({ preview });
+  await app.client.start();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(app.requests.map(({ body }) => body)).toEqual([
+    { type: "resume" },
+    { type: "refresh", sessionId: session.sessionId },
+    { type: "refresh", sessionId: session.sessionId },
+    { type: "preview", sessionId: session.sessionId, invite: { token } },
+  ]);
+  expect(app.state.preview).toEqual(preview);
+  expect(sockets).toHaveLength(0);
+});
+
 it("待機中に確定した世代で復帰し、同じ接続で対局へ移り、未達の入力だけを再送する", async () => {
   const app = await resume();
   const first = sockets[0];
@@ -1523,6 +1687,26 @@ it("T10 成立がロビー復帰より先なら結果を閉じて再戦へ移り
   app.client.dispose();
 });
 
+it.each(["pending", "held"])(
+  "T17 再戦直後の%sで切断したら戦績反映待ちだけ再試行する",
+  async (type) => {
+    const app = await recorded("offered");
+    app.reply(startedRematch);
+    await app.client.rematch("accept");
+    sockets[0].message(type === "pending" ? { type, result } : { type });
+    sockets[0].close();
+    await vi.advanceTimersByTimeAsync(5000);
+    if (type === "pending") {
+      expect(app.state.finished?.status).toBe("pending");
+      expect(sockets.map((ws) => ws.protocols.at(-1))).toEqual(["first", "first"]);
+    } else {
+      expect(app.state.board.connection).toBe("held");
+      expect(sockets).toHaveLength(1);
+    }
+    app.client.dispose();
+  },
+);
+
 it("T17 最初の再戦接続を確認できない場合、初回専用の再試行を打ち切り明示更新を待つ", async () => {
   const app = await recorded("offered");
   app.reply(startedRematch);
@@ -1563,6 +1747,7 @@ it("T10 席なし更新と再戦の成立が競合したら更新だけを1回�
   app.reply({ room: nextRoom });
   await app.client.start();
   expect(app.requests[2]).toEqual(app.requests[1]);
+  expect(sockets[0].protocols.at(-1)).toBe("first");
   expect(app.state.room?.roomId).toBe(nextRoom.roomId);
   app.client.dispose();
 });
