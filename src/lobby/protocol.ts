@@ -21,12 +21,13 @@ export type LobbyCommand =
   | { type: "registerPasskey" | "loginPasskey" }
   | { type: "listPasskeys" | "closePasskeys" | "addPasskey" }
   | { type: "removePasskey"; slot: number }
+  | { type: "deleteAccount" }
   | { type: "preview"; code: string }
   | { type: "create"; mode?: GameMode }
   | { type: "join" | "ready" | "leave" | "refresh" | "cancelPreview" };
 
 export type LobbyProps = {
-  session: { nickname: string; registered?: boolean } | null;
+  session: { nickname: string; registered?: boolean; sessionId?: string } | null;
   passkeysAvailable?: boolean;
   keySlots?: readonly number[] | null;
   room: RoomView | null;

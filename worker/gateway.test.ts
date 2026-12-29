@@ -79,6 +79,31 @@ describe("ゲストセッションの入口", () => {
     expect(createGuest).toHaveBeenCalledTimes(1);
   });
 
+  it("T21 退会には本人の現セッションと明示的な再確認が必要", async () => {
+    const remove = (fields = {}, headers = {}) =>
+      gateway.fetch(
+        request(
+          JSON.stringify({
+            type: "deleteAccount",
+            sessionId: guest.sessionId,
+            confirmed: true,
+            ...fields,
+          }),
+          headers,
+        ),
+        env,
+      );
+    expect((await remove({}, { Origin: "https://other.example" })).status).toBe(403);
+    expect((await remove({}, { "X-Chinitsu": "" })).status).toBe(403);
+    expect((await remove({ playerId: "other" })).status).toBe(400);
+    expect((await remove({ confirmed: undefined })).status).toBe(400);
+    expect((await remove({ confirmed: "true" })).status).toBe(400);
+    expect(authenticateGuest).not.toHaveBeenCalled();
+    expect((await remove()).status).toBe(401);
+    vi.mocked(authenticateGuest).mockResolvedValue(guest);
+    expect((await remove({ sessionId: "old" })).status).toBe(401);
+  });
+
   it("T13/T21 名前変更には本人の現セッションが必要で、Cookieも識別子も変更しない", async () => {
     const change = {
       type: "rename",

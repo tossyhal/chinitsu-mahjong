@@ -12,13 +12,13 @@ export type LobbyContext = Pick<
   | "statistics"
 > &
   Partial<Pick<LobbyProps, "connected">>;
-type PasskeyOwner = {
+type ConfirmationOwner = {
   key: object;
   session: NonNullable<LobbyContext["session"]>;
   nickname: string;
   registered: boolean | undefined;
 };
-type PasskeyConfirmation = PasskeyOwner &
+type PasskeyConfirmation = ConfirmationOwner &
   (
     | { type: "registerPasskey" | "loginPasskey" }
     | { type: "addPasskey"; managementKey: object }
@@ -37,7 +37,17 @@ type PasskeyManagement = {
   busy: boolean;
   connected: boolean | undefined;
 };
-type Confirmation = { type: "ready" | "leave"; roomKey: string } | PasskeyConfirmation;
+type DeleteAccountConfirmation = ConfirmationOwner & {
+  type: "deleteAccount";
+  sessionId: string | undefined;
+  connected: LobbyContext["connected"];
+  passkeysAvailable: LobbyContext["passkeysAvailable"];
+  error: string;
+};
+type Confirmation =
+  | { type: "ready" | "leave"; roomKey: string }
+  | PasskeyConfirmation
+  | DeleteAccountConfirmation;
 type Pending = { type: LobbyCommand["type"]; snapshot: string; error: string; sawBusy: boolean };
 type Rename = {
   key: object;
@@ -61,6 +71,8 @@ export type LobbyEvent =
   | { type: "registerInstead"; key: object }
   | { type: "confirmPasskey"; key: object }
   | { type: "cancelPasskey"; key: object }
+  | { type: "confirmDelete"; key: object }
+  | { type: "cancelDelete"; key: object }
   | {
       type: "managePasskey";
       key: object;
@@ -112,30 +124,43 @@ function canReady(room: RoomView): boolean {
   return room.status === "waiting" && room.names.B !== null && !room.ready[room.seat];
 }
 
-function isPasskeyConfirmation(
+function isOwnedConfirmation(
   confirmation: Confirmation | null,
-): confirmation is PasskeyConfirmation {
+): confirmation is PasskeyConfirmation | DeleteAccountConfirmation {
   return confirmation !== null && "key" in confirmation;
 }
 
+function canUseAccount(context: LobbyContext): boolean {
+  return !context.room && !context.preview && context.statistics.status === "closed";
+}
+
 function canUsePasskeys(context: LobbyContext): boolean {
+  return context.passkeysAvailable === true && canUseAccount(context);
+}
+
+function sameConfirmationContext(
+  confirmation: PasskeyConfirmation | DeleteAccountConfirmation,
+  context: LobbyContext,
+): boolean {
+  if (confirmation.type !== "deleteAccount") return canUsePasskeys(context);
   return (
-    context.passkeysAvailable === true &&
-    !context.room &&
-    !context.preview &&
-    context.statistics.status === "closed"
+    canUseAccount(context) &&
+    context.session?.sessionId === confirmation.sessionId &&
+    context.connected === confirmation.connected &&
+    context.passkeysAvailable === confirmation.passkeysAvailable &&
+    context.error === confirmation.error
   );
 }
 
-function passkeyOwner(session: PasskeyOwner["session"]): PasskeyOwner {
+function confirmationOwner(session: ConfirmationOwner["session"]): ConfirmationOwner {
   return { key: {}, session, nickname: session.nickname, registered: session.registered };
 }
 
 function passkeyConfirmation(
   type: "registerPasskey" | "loginPasskey",
-  session: PasskeyOwner["session"],
+  session: ConfirmationOwner["session"],
 ): PasskeyConfirmation {
-  return { type, ...passkeyOwner(session) };
+  return { type, ...confirmationOwner(session) };
 }
 
 export function transition(
@@ -178,8 +203,8 @@ export function transition(
   }
   const confirmation = state.confirmation;
   if (
-    isPasskeyConfirmation(confirmation) &&
-    (!canUsePasskeys(context) ||
+    isOwnedConfirmation(confirmation) &&
+    (!sameConfirmationContext(confirmation, context) ||
       context.busy ||
       context.session !== confirmation.session ||
       context.session.nickname !== confirmation.nickname ||
@@ -209,7 +234,7 @@ export function transition(
   if (event.type === "sync") {
     const confirmation =
       !state.confirmation ||
-      isPasskeyConfirmation(state.confirmation) ||
+      isOwnedConfirmation(state.confirmation) ||
       state.confirmation.roomKey === roomKey(context.room)
         ? state.confirmation
         : null;
@@ -229,22 +254,27 @@ export function transition(
   if (event.type === "failed") return { state: { ...state, pending: null, confirmation: null } };
   if (context.busy || state.pending) return { state };
   if (event.type === "cancel") return { state: { ...state, confirmation: null, rename: null } };
-  if (event.type === "cancelPasskey") {
-    if (!isPasskeyConfirmation(state.confirmation) || state.confirmation.key !== event.key)
+  if (event.type === "cancelPasskey" || event.type === "cancelDelete") {
+    if (
+      !isOwnedConfirmation(state.confirmation) ||
+      (state.confirmation.type === "deleteAccount") !== (event.type === "cancelDelete") ||
+      state.confirmation.key !== event.key
+    )
       return { state };
     return { state: { ...state, confirmation: null } };
   }
   if (state.management && event.type !== "managePasskey" && event.type !== "confirmPasskey")
     return { state };
   if (
-    isPasskeyConfirmation(state.confirmation) &&
+    isOwnedConfirmation(state.confirmation) &&
     event.type !== "confirmPasskey" &&
+    event.type !== "confirmDelete" &&
     event.type !== "registerInstead"
   )
     return { state };
   if (event.type === "registerInstead") {
     if (
-      !isPasskeyConfirmation(state.confirmation) ||
+      !isOwnedConfirmation(state.confirmation) ||
       state.confirmation.type !== "loginPasskey" ||
       state.confirmation.key !== event.key ||
       !context.session ||
@@ -290,13 +320,25 @@ export function transition(
 
   let command: LobbyCommand | undefined;
   if (event.type === "confirmPasskey") {
-    if (!isPasskeyConfirmation(state.confirmation) || state.confirmation.key !== event.key) {
+    if (
+      !isOwnedConfirmation(state.confirmation) ||
+      state.confirmation.type === "deleteAccount" ||
+      state.confirmation.key !== event.key
+    ) {
       return { state };
     }
     command =
       state.confirmation.type === "removePasskey"
         ? { type: "removePasskey", slot: state.confirmation.slot }
         : { type: state.confirmation.type };
+  } else if (event.type === "confirmDelete") {
+    if (
+      state.confirmation?.type !== "deleteAccount" ||
+      state.confirmation.key !== event.key ||
+      (state.confirmation.registered && context.passkeysAvailable !== true)
+    )
+      return { state };
+    command = { type: "deleteAccount" };
   } else if (event.type === "managePasskey") {
     const current = state.management;
     if (!current || current.key !== event.key || state.confirmation) return { state };
@@ -308,7 +350,7 @@ export function transition(
           confirmation: {
             type: "addPasskey",
             managementKey: current.key,
-            ...passkeyOwner(current.session),
+            ...confirmationOwner(current.session),
           },
         },
       };
@@ -324,7 +366,7 @@ export function transition(
             type: "removePasskey",
             slot,
             managementKey: current.key,
-            ...passkeyOwner(current.session),
+            ...confirmationOwner(current.session),
           },
         },
       };
@@ -338,7 +380,7 @@ export function transition(
       !room ||
       room.status !== "waiting" ||
       !confirmation ||
-      isPasskeyConfirmation(confirmation) ||
+      isOwnedConfirmation(confirmation) ||
       event.key !== roomKey(room) ||
       confirmation.roomKey !== event.key ||
       (confirmation.type === "ready" && !canReady(room))
@@ -363,6 +405,23 @@ export function transition(
             state: {
               ...state,
               confirmation: passkeyConfirmation(request.type, context.session),
+            },
+          };
+        }
+        break;
+      case "deleteAccount":
+        if (canUseAccount(context) && context.session) {
+          return {
+            state: {
+              ...state,
+              confirmation: {
+                type: "deleteAccount",
+                ...confirmationOwner(context.session),
+                sessionId: context.session.sessionId,
+                connected: context.connected,
+                passkeysAvailable: context.passkeysAvailable,
+                error: context.error,
+              },
             },
           };
         }

@@ -1,4 +1,5 @@
 import { authenticateGuest, createGuest, renameGuest, type Guest } from "./accounts/guests.ts";
+import { deleteAccount } from "./accounts/deletion.ts";
 import { hasPasskey } from "./accounts/passkeys.ts";
 import { playerStatistics } from "./accounts/statistics.ts";
 
@@ -99,7 +100,12 @@ export async function session(request: Request, db: D1Database | undefined): Pro
     Number.isSafeInteger(input.nicknameVersion) &&
     typeof nickname === "string" &&
     typeof sessionId === "string";
-  if (!register && !rename && !(type === "resume" && size === 1)) return reply(400);
+  const deleting =
+    type === "deleteAccount" &&
+    size === 3 &&
+    input.confirmed === true &&
+    typeof sessionId === "string";
+  if (!register && !rename && !deleting && !(type === "resume" && size === 1)) return reply(400);
   if (!db) return reply(503);
   try {
     const now = Date.now();
@@ -109,7 +115,13 @@ export async function session(request: Request, db: D1Database | undefined): Pro
       const result = await createGuest(db, nickname, now);
       return result ? reply(201, sessionView(result.guest), result.cookie) : reply(400);
     }
-    if (!current || (rename && current.sessionId !== sessionId)) return reply(401);
+    if (!current || ((rename || deleting) && current.sessionId !== sessionId)) return reply(401);
+    if (deleting) {
+      // 別タブが交代済みでも、遅れた応答で新しいCookieを消さない。
+      return (await deleteAccount(db, current, null, Date.now()))
+        ? reply(200, { deleted: true })
+        : reply(409);
+    }
     if (rename && input.nicknameVersion !== current.nicknameVersion) return reply(409);
     const registered = await hasPasskey(db, current);
     if (!rename || nickname === current.nickname)

@@ -255,6 +255,68 @@ async function passkeyPlayer(nickname) {
   return { original: await player(result), login, key, cookie: pair(result) };
 }
 
+test("T13/T21 ゲストの退会は本人の再確認と未着席が必要で、旧要求は別の本人に作用しない", async () => {
+  const issued = await post("session", { type: "guest", nickname: "退会" }, "", 201);
+  const cookie = pair(issued);
+  const { sessionId } = await issued.json();
+  const actor = client(cookie, sessionId, origin);
+  const remove = { type: "deleteAccount", sessionId, confirmed: true };
+  await post("session", { ...remove, confirmed: false }, cookie, 400);
+  await post("session", remove, "", 401);
+  const { room } = await actor.call("create");
+  await post("session", remove, cookie, 409);
+  const ws = actor.connect(room.roomId);
+  const { connectionId } = await ws.next("lobby");
+  await actor.call("leave", { roomId: room.roomId, revision: room.revision, connectionId });
+  ws.close();
+  const deleted = await post("session", remove, cookie);
+  assert.equal(deleted.headers.has("Set-Cookie"), false);
+  assert.deepEqual(await deleted.json(), { deleted: true });
+  await actor.session("resume", {}, 401);
+  await actor.statistics({}, 401);
+  const fresh = await post("session", { type: "guest", nickname: "退会" }, cookie, 201);
+  await post("session", remove, pair(fresh), 401);
+  await post("session", { type: "resume" }, pair(fresh));
+});
+
+test("T13/T21 登録済みの退会は本人の専用再認証が必要で、相手の戦績は残る", async () => {
+  const { original, key, cookie, login } = await passkeyPlayer("退会");
+  const remove = { type: "deleteAccount", sessionId: original.sessionId };
+  await session({ ...remove, confirmed: true }, cookie, 409);
+  const { a, b, initial, host } = await start("退会", "east", original);
+  await pass(remove, cookie, 409);
+  const { matchId, handId, version } = initial.snapshot;
+  a.send({ type: "surrender", matchId, handId, version });
+  await Promise.all([a.next("ended"), b.next("ended")]);
+  assert.equal((await original.statistics()).overall.wins, 1);
+  const before = await host.statistics();
+  assert.equal(before.overall.losses, 1);
+  const { challenge, allowCredentials } = await (await pass(remove, cookie)).json();
+  assert.equal(allowCredentials.length, 1);
+  const proof = { ...remove, challenge, response: key.get(challenge) };
+  await pass({ ...proof, type: "add" }, cookie, 400);
+  await pass({ ...proof, type: "login" }, cookie, 400);
+  const result = await pass(proof, cookie);
+  assert.equal(result.headers.has("Set-Cookie"), false);
+  assert.deepEqual(await result.json(), { deleted: true });
+  await pass(proof, cookie, 401);
+  await original.session("resume", {}, 401);
+  await original.statistics({}, 401);
+  await login(400);
+  assert.deepEqual(await host.statistics(), before);
+});
+
+test("T21 退会用の再認証で他人の鍵を拒否し、失敗したチャレンジを再利用させない", async () => {
+  const { original, key, cookie } = await passkeyPlayer("本人");
+  const other = await passkeyPlayer("別人");
+  const remove = { type: "deleteAccount", sessionId: original.sessionId };
+  const { challenge } = await (await pass(remove, cookie)).json();
+  await pass({ ...remove, challenge, response: other.key.get(challenge) }, cookie, 400);
+  await pass({ ...remove, challenge, response: key.get(challenge) }, cookie, 400);
+  await original.session("resume");
+  await other.original.session("resume");
+});
+
 test("T13/T21 既存鍵で認証して予備鍵を追加し、残す鍵でのみ削除できる", async () => {
   const { original, key, cookie, login } = await passkeyPlayer("予備");
   const list = { type: "list", sessionId: original.sessionId };
@@ -267,6 +329,7 @@ test("T13/T21 既存鍵で認証して予備鍵を追加し、残す鍵でのみ
   assert.equal(allowCredentials.length, 1);
   const proof = { ...add, challenge, response: key.get(challenge) };
   await pass({ ...proof, type: "login" }, cookie, 400);
+  await pass({ ...proof, type: "deleteAccount" }, cookie, 400);
   await pass({ ...proof, type: "finishAdd" }, cookie, 400);
   const authorized = await pass(proof, cookie);
   const { session: second, options } = await authorized.json();

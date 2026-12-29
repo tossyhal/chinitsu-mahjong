@@ -1,0 +1,649 @@
+import assert from "node:assert/strict";
+import { mkdtempDisposableSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { test } from "node:test";
+import { URL } from "node:url";
+import { consumeChallenge, issueChallenge } from "./challenges.ts";
+import { consumeDeletionChallenge, deleteAccount, issueDeletionChallenge } from "./deletion.ts";
+import { finishMatch, finishedNotice, type FinishedResult } from "./finished.ts";
+import { authenticateGuest, createGuest, type Guest } from "./guests.ts";
+import { consumeKeyChallenge, issueKeyChallenge } from "./key-management.ts";
+import {
+  commitSeatLogin,
+  findPasskey,
+  prepareSeatLogin,
+  registerPasskey,
+  type StoredPasskey,
+} from "./passkeys.ts";
+import { recordResult } from "./results.ts";
+import { confirmSeat, createRoom, reserveSeat } from "./seats.ts";
+import { playerStatistics } from "./statistics.ts";
+
+const now = 1_800_000_000_000;
+
+function migrate(db: DatabaseSync) {
+  db.exec(readFileSync(new URL("./deletion.sql", import.meta.url), "utf8"));
+}
+
+function setup(path = ":memory:", includeDeletion = true) {
+  const db = new DatabaseSync(path);
+  for (const name of [
+    "results",
+    "guests",
+    "seats",
+    "admission",
+    "invalid",
+    "finished",
+    "room-mode",
+    "statistics",
+    "recovery",
+    "invalid-reason",
+    "nickname-version",
+    "passkeys",
+    "challenges",
+    "seat-login",
+    "key-management",
+  ]) {
+    db.exec(readFileSync(new URL(`./${name}.sql`, import.meta.url), "utf8"));
+  }
+  if (includeDeletion) migrate(db);
+  return db;
+}
+
+function sqlite(db: DatabaseSync) {
+  return {
+    prepare(sql: string) {
+      const statement = db.prepare(sql);
+      return {
+        bind(...values: SQLInputValue[]) {
+          return {
+            async run() {
+              statement.run(...values);
+            },
+            async first<T>() {
+              const row = statement.get(...values);
+              return row ? ({ ...row } as T) : null;
+            },
+            async all<T>() {
+              return { results: statement.all(...values).map((row) => ({ ...row }) as T) };
+            },
+          };
+        },
+      };
+    },
+  };
+}
+
+type Store = ReturnType<typeof sqlite>;
+
+async function guest(store: Store, name = "雀") {
+  const account = await createGuest(store, name, now);
+  assert.ok(account);
+  return account;
+}
+
+async function enrolled(store: Store, id = "first", counter = 0) {
+  const original = await guest(store);
+  const account = await registerPasskey(
+    store,
+    original.guest,
+    { id, publicKey: new Uint8Array([0, 128, 255]), userHandle: `handle-${id}`, counter },
+    now,
+  );
+  assert.ok(account);
+  const key = await findPasskey(store, id);
+  assert.ok(key);
+  return { ...account, key, original };
+}
+
+async function consumed(store: Store, owner: Guest, challenge = "deletion", time = now) {
+  assert.equal(await issueDeletionChallenge(store, owner, challenge, time), true);
+  assert.equal(await consumeDeletionChallenge(store, owner, challenge, time), true);
+}
+
+function proof(key: StoredPasskey, challenge = "deletion", newCounter = key.counter + 1) {
+  return { key, challenge, newCounter };
+}
+
+function count(db: DatabaseSync, table: string, column: string, value: string) {
+  return db.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${column} = ?`).get(value)?.n;
+}
+
+test("T13 未登録の未着席本人を削除し旧セッションを拒否する", async () => {
+  using db = setup();
+  const store = sqlite(db);
+  const account = await guest(store);
+  assert.equal(await issueDeletionChallenge(store, account.guest, "x", now), false);
+  assert.equal(await deleteAccount(store, account.guest, null, now), true);
+  assert.equal(await authenticateGuest(store, account.cookie.split(";")[0], now), null);
+  assert.equal(count(db, "player_stats", "player_id", account.guest.playerId), 0);
+  assert.equal(await deleteAccount(store, account.guest, null, now), false);
+  assert.equal(db.prepare("PRAGMA foreign_key_check").all().length, 0);
+});
+
+test("T13 0016移行は既存の鍵と戦績を維持し、以降の削除でのみ消す", async () => {
+  using db = setup(":memory:", false);
+  const store = sqlite(db);
+  const account = await enrolled(store);
+  db.prepare("UPDATE player_stats SET wins = 3 WHERE player_id = ?").run(account.guest.playerId);
+  migrate(db);
+  assert.equal((await playerStatistics(store, account.guest, now))?.overall.wins, 3);
+  assert.deepEqual(await findPasskey(store, account.key.id), account.key);
+  await consumed(store, account.guest);
+  assert.equal(await deleteAccount(store, account.guest, proof(account.key), now), true);
+  assert.equal(await findPasskey(store, account.key.id), null);
+  assert.equal(count(db, "player_stats", "player_id", account.guest.playerId), 0);
+});
+
+test("T21 退会専用チャレンジは他用途・本人・世代・期限と再発行を区別する", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "deletion-challenge-"));
+  const path = join(dir.path, "accounts.sqlite");
+  using db = setup(path);
+  using secondDb = new DatabaseSync(path);
+  const left = sqlite(db);
+  const right = sqlite(secondDb);
+  const account = await enrolled(left);
+  const other = await enrolled(left, "other");
+  const change = { type: "add" } as const;
+  assert.equal(await issueChallenge(left, account.guest, { challenge: "login" }, now), true);
+  assert.equal(await issueKeyChallenge(left, account.guest, change, "management", now), true);
+  assert.equal(await issueDeletionChallenge(left, account.guest, "", now), false);
+  assert.equal(await issueDeletionChallenge(left, account.original.guest, "old", now), false);
+  assert.equal(await issueDeletionChallenge(left, account.guest, "deletion", now), true);
+  assert.equal(await consumeDeletionChallenge(left, account.guest, "login", now), false);
+  assert.equal(await consumeDeletionChallenge(left, account.guest, "management", now), false);
+  assert.equal(await consumeChallenge(left, account.guest, "login", "deletion", now), null);
+  assert.equal(await consumeKeyChallenge(left, account.guest, change, "deletion", now), false);
+  assert.equal(await consumeDeletionChallenge(left, other.guest, "deletion", now), false);
+  assert.equal(
+    await consumeDeletionChallenge(left, { ...account.guest, generation: 1 }, "deletion", now),
+    false,
+  );
+  assert.equal(
+    await consumeDeletionChallenge(
+      left,
+      { ...account.guest, sessionId: other.guest.sessionId },
+      "deletion",
+      now,
+    ),
+    false,
+  );
+  assert.equal(await consumeDeletionChallenge(left, account.guest, "deletion", now - 1), false);
+  assert.equal(await issueDeletionChallenge(left, account.guest, "next", now + 2_999), false);
+  assert.equal(await issueDeletionChallenge(left, account.guest, "next", now + 3_000), true);
+  assert.equal(await consumeDeletionChallenge(left, account.guest, "deletion", now + 3_000), false);
+  const outcomes = await Promise.all([
+    consumeDeletionChallenge(left, account.guest, "next", now + 3_000),
+    consumeDeletionChallenge(right, account.guest, "next", now + 3_000),
+  ]);
+  assert.equal(outcomes.filter(Boolean).length, 1);
+  assert.equal(await issueDeletionChallenge(left, account.guest, "next", now + 6_000), false);
+  assert.equal(await issueDeletionChallenge(left, account.guest, "expires", now + 6_000), true);
+  assert.equal(
+    await consumeDeletionChallenge(left, account.guest, "expires", now + 126_000),
+    false,
+  );
+  assert.equal(await issueDeletionChallenge(left, account.guest, "valid", now + 126_000), true);
+  assert.equal(await consumeDeletionChallenge(left, account.guest, "valid", now + 245_999), true);
+  assert.ok(await consumeChallenge(left, account.guest, "login", "login", now));
+  assert.equal(await consumeKeyChallenge(left, account.guest, change, "management", now), true);
+});
+
+test("T21 未消費のチャレンジも着席・失効・鍵消失後には消費できない", async () => {
+  for (const revoke of [
+    "unconfirmed-seat",
+    "confirmed-seat",
+    "generation",
+    "session-expired",
+    "key",
+  ] as const) {
+    using db = setup();
+    const store = sqlite(db);
+    const account = await enrolled(store);
+    assert.equal(await issueDeletionChallenge(store, account.guest, "deletion", now), true);
+    if (revoke === "unconfirmed-seat" || revoke === "confirmed-seat") {
+      const room = await createRoom(store, account.guest, now);
+      assert.ok(room);
+      if (revoke === "confirmed-seat") assert.ok(await confirmSeat(store, room.reservation));
+      assert.equal(
+        await issueDeletionChallenge(store, account.guest, "another", now + 3_000),
+        false,
+      );
+    }
+    if (revoke === "generation")
+      db.prepare(
+        "UPDATE players SET session_generation = session_generation + 1 WHERE player_id = ?",
+      ).run(account.guest.playerId);
+    if (revoke === "session-expired")
+      db.prepare("UPDATE sessions SET expires_at = ? WHERE session_id = ?").run(
+        now,
+        account.guest.sessionId,
+      );
+    if (revoke === "key")
+      db.prepare("DELETE FROM passkeys WHERE credential_id = ?").run(account.key.id);
+    assert.equal(
+      await consumeDeletionChallenge(store, account.guest, "deletion", now),
+      false,
+      revoke,
+    );
+    assert.equal(count(db, "deletion_challenges", "player_id", account.guest.playerId), 1);
+  }
+});
+
+test("T21 登録済みの削除は消費済み退会値と本人鍵・カウンタを照合する", async () => {
+  using db = setup();
+  const store = sqlite(db);
+  const account = await enrolled(store, "first", 7);
+  const other = await enrolled(store, "other");
+  const valid = proof(account.key);
+  assert.equal(await deleteAccount(store, account.guest, null, now), false);
+  assert.equal(await deleteAccount(store, account.guest, valid, now), false);
+  assert.equal(await issueDeletionChallenge(store, account.guest, "deletion", now), true);
+  assert.equal(await deleteAccount(store, account.guest, valid, now), false);
+  assert.equal(await consumeDeletionChallenge(store, account.guest, "deletion", now), true);
+  for (const key of [
+    { ...account.key, id: other.key.id },
+    { ...account.key, playerId: other.guest.playerId },
+    { ...account.key, generation: account.key.generation + 1 },
+    { ...account.key, publicKey: new Uint8Array([1, 2, 3]) },
+    { ...account.key, userHandle: other.key.userHandle },
+    { ...account.key, counter: 6 },
+  ]) {
+    assert.equal(await deleteAccount(store, account.guest, proof(key, "deletion", 9), now), false);
+  }
+  for (const newCounter of [-1, 0, 7, 1.5, NaN, 4_294_967_296]) {
+    assert.equal(
+      await deleteAccount(store, account.guest, proof(account.key, "deletion", newCounter), now),
+      false,
+    );
+  }
+  assert.equal(
+    await deleteAccount(store, account.guest, { ...valid, challenge: "other" }, now),
+    false,
+  );
+  assert.equal(await deleteAccount(store, other.guest, valid, now), false);
+  db.prepare(
+    "INSERT INTO passkeys (credential_id, player_id, public_key, counter) VALUES (?, ?, ?, ?)",
+  ).run("backup", account.guest.playerId, new Uint8Array([9]), 0);
+  db.prepare(`INSERT INTO sessions (session_id, player_id, generation, expires_at, token_hash)
+    SELECT 'other-session', player_id, generation, expires_at, randomblob(32)
+    FROM sessions WHERE session_id = ?`).run(account.guest.sessionId);
+  const otherSession = { ...account.guest, sessionId: "other-session" };
+  assert.equal(await issueDeletionChallenge(store, otherSession, "other-tab", now), true);
+  assert.equal(await deleteAccount(store, account.guest, valid, now), true);
+  assert.equal(count(db, "sessions", "player_id", account.guest.playerId), 0);
+  assert.equal(count(db, "deletion_challenges", "player_id", account.guest.playerId), 0);
+  assert.equal(await findPasskey(store, account.key.id), null);
+  assert.equal(await findPasskey(store, "backup"), null);
+  assert.deepEqual(await authenticateGuest(store, other.cookie.split(";")[0], now), other.guest);
+  assert.equal(await authenticateGuest(store, account.cookie.split(";")[0], now), null);
+  assert.equal(await deleteAccount(store, account.guest, valid, now), false);
+  assert.equal(db.prepare("PRAGMA foreign_key_check").all().length, 0);
+});
+
+test("T21 常時0の認証器を許容し、既存が0でないカウンタの逆行は拒否する", async () => {
+  using db = setup();
+  const store = sqlite(db);
+  const account = await enrolled(store);
+  await consumed(store, account.guest);
+  assert.equal(
+    await deleteAccount(store, account.guest, proof(account.key, "deletion", 0), now),
+    true,
+  );
+  const next = await enrolled(store, "next", 1);
+  await consumed(store, next.guest);
+  assert.equal(await deleteAccount(store, next.guest, proof(next.key, "deletion", 0), now), false);
+  assert.equal(await deleteAccount(store, next.guest, proof(next.key, "deletion", 2), now), true);
+});
+
+test("T21 消費後もセッション・席・鍵・チャレンジを削除時に再照合する", async () => {
+  for (const revoke of [
+    "generation",
+    "session",
+    "session-expired",
+    "unconfirmed-seat",
+    "confirmed-seat",
+    "key",
+    "user",
+    "counter",
+    "challenge-reissued",
+    "challenge-expired",
+  ] as const) {
+    using db = setup();
+    const store = sqlite(db);
+    const account = await enrolled(store, "first", 7);
+    await consumed(store, account.guest);
+    let time = now;
+    if (revoke === "generation")
+      db.prepare(
+        "UPDATE players SET session_generation = session_generation + 1 WHERE player_id = ?",
+      ).run(account.guest.playerId);
+    if (revoke === "session")
+      db.prepare("DELETE FROM sessions WHERE session_id = ?").run(account.guest.sessionId);
+    if (revoke === "session-expired")
+      db.prepare("UPDATE sessions SET expires_at = ? WHERE session_id = ?").run(
+        now,
+        account.guest.sessionId,
+      );
+    if (revoke === "unconfirmed-seat" || revoke === "confirmed-seat") {
+      const room = await createRoom(store, account.guest, now);
+      assert.ok(room);
+      if (revoke === "confirmed-seat") assert.ok(await confirmSeat(store, room.reservation));
+      assert.equal(
+        await issueDeletionChallenge(store, account.guest, "seated", now + 3_000),
+        false,
+      );
+      assert.equal(await consumeDeletionChallenge(store, account.guest, "deletion", now), false);
+    }
+    if (revoke === "key")
+      db.prepare("DELETE FROM passkeys WHERE credential_id = ?").run(account.key.id);
+    if (revoke === "user")
+      db.prepare("DELETE FROM passkey_users WHERE player_id = ?").run(account.guest.playerId);
+    if (revoke === "counter")
+      db.prepare("UPDATE passkeys SET counter = 8 WHERE credential_id = ?").run(account.key.id);
+    if (revoke === "challenge-reissued") {
+      time += 3_000;
+      assert.equal(await issueDeletionChallenge(store, account.guest, "replacement", time), true);
+    }
+    if (revoke === "challenge-expired") time += 120_000;
+    assert.equal(
+      await deleteAccount(store, account.guest, proof(account.key), time),
+      false,
+      revoke,
+    );
+    assert.equal(count(db, "players", "player_id", account.guest.playerId), 1, revoke);
+  }
+});
+
+test("T21 期限直前の証明は有効で、別接続の同時削除は一件だけ成功する", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "deletion-concurrent-"));
+  const path = join(dir.path, "accounts.sqlite");
+  using db = setup(path);
+  using secondDb = new DatabaseSync(path);
+  const left = sqlite(db);
+  const right = sqlite(secondDb);
+  const account = await enrolled(left);
+  await consumed(left, account.guest);
+  const outcomes = await Promise.all([
+    deleteAccount(left, account.guest, proof(account.key), now + 119_999),
+    deleteAccount(right, account.guest, proof(account.key), now + 119_999),
+  ]);
+  assert.equal(outcomes.filter(Boolean).length, 1);
+  assert.equal(await authenticateGuest(left, account.cookie.split(";")[0], now), null);
+  assert.equal(db.prepare("PRAGMA foreign_key_check").all().length, 0);
+});
+
+test("T13・T21 未登録の削除も古い本人・期限・未確定を含む席・同時登録を拒否する", async () => {
+  using db = setup();
+  const left = sqlite(db);
+  const account = await guest(left);
+  const other = await guest(left, "西");
+  assert.equal(
+    await deleteAccount(left, { ...account.guest, playerId: other.guest.playerId }, null, now),
+    false,
+  );
+  assert.equal(await deleteAccount(left, { ...account.guest, generation: 2 }, null, now), false);
+  assert.equal(await deleteAccount(left, account.guest, null, account.guest.expiresAt), false);
+  const room = await createRoom(left, account.guest, now);
+  assert.ok(room);
+  assert.equal(await deleteAccount(left, account.guest, null, now), false);
+  assert.ok(await confirmSeat(left, room.reservation));
+  assert.equal(await deleteAccount(left, account.guest, null, now), false);
+  db.prepare("DELETE FROM seat_reservations WHERE player_id = ?").run(account.guest.playerId);
+  db.prepare("INSERT INTO passkey_users (player_id, user_handle) VALUES (?, ?)").run(
+    account.guest.playerId,
+    "registered-handle",
+  );
+  assert.equal(await deleteAccount(left, account.guest, null, now), false);
+  db.prepare("DELETE FROM passkey_users WHERE player_id = ?").run(account.guest.playerId);
+  assert.equal(await deleteAccount(left, account.guest, null, now), true);
+  assert.deepEqual(await authenticateGuest(left, other.cookie.split(";")[0], now), other.guest);
+});
+
+test("T21 別接続の登録と削除の順序で旧要求を拒否する", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "deletion-race-"));
+  const path = join(dir.path, "accounts.sqlite");
+  using db = setup(path);
+  using secondDb = new DatabaseSync(path);
+  const left = sqlite(db);
+  const right = sqlite(secondDb);
+  const key = {
+    id: "first",
+    publicKey: new Uint8Array([1]),
+    counter: 0,
+    userHandle: "handle-first",
+  };
+  const first = await guest(left);
+  const registered = await registerPasskey(right, first.guest, key, now);
+  assert.ok(registered);
+  assert.equal(await deleteAccount(left, first.guest, null, now), false);
+  assert.equal(await deleteAccount(left, registered.guest, null, now), false);
+  assert.deepEqual(await findPasskey(right, key.id), {
+    ...key,
+    playerId: first.guest.playerId,
+    generation: registered.guest.generation,
+  });
+  const second = await guest(left);
+  assert.equal(await deleteAccount(left, second.guest, null, now), true);
+  assert.equal(
+    await registerPasskey(
+      right,
+      second.guest,
+      { ...key, id: "second", userHandle: "handle-second" },
+      now,
+    ),
+    null,
+  );
+  const third = await guest(left);
+  assert.ok(await createRoom(right, third.guest, now));
+  assert.equal(await deleteAccount(left, third.guest, null, now), false);
+  const fourth = await guest(left);
+  assert.equal(await deleteAccount(left, fourth.guest, null, now), true);
+  assert.equal(await createRoom(right, fourth.guest, now), null);
+});
+
+test("T21 終局後の退会は本人だけを消し、結果の遅延再送でも復活させない", async () => {
+  using db = setup();
+  const store = sqlite(db);
+  const alice = await enrolled(store);
+  const bob = await guest(store, "西");
+  const room = await createRoom(store, alice.guest, now);
+  assert.ok(room);
+  assert.ok(await confirmSeat(store, room.reservation));
+  const joined = await reserveSeat(
+    store,
+    bob.guest,
+    room.reservation.roomId,
+    { token: room.token },
+    now,
+  );
+  assert.ok(joined);
+  assert.ok(await confirmSeat(store, joined));
+  const members = {
+    A: { playerId: alice.guest.playerId, reservationId: room.reservation.reservationId },
+    B: { playerId: bob.guest.playerId, reservationId: joined.reservationId },
+  };
+  const result: FinishedResult = {
+    kind: "settled",
+    loser: "B",
+    at: now,
+    points: { A: 120_000, B: 80_000 },
+    wins: { A: 2, B: 1 },
+    chombos: { A: 0, B: 0 },
+    durationMs: 30_000,
+  };
+  await finishMatch(store, room.reservation.roomId, "match", members, result, "east");
+  const bobStats = await playerStatistics(store, bob.guest, now);
+  const bobNotice = await finishedNotice(store, bob.guest.playerId, null, now);
+  assert.ok(bobStats && bobNotice);
+  assert.ok(await finishedNotice(store, alice.guest.playerId, null, now));
+  db.prepare("INSERT INTO admission_windows VALUES (?, 'create', 0, 1), (?, 'create', 0, 1)").run(
+    alice.guest.playerId,
+    bob.guest.playerId,
+  );
+  assert.equal(await issueChallenge(store, alice.guest, { challenge: "login" }, now), true);
+  assert.equal(await issueKeyChallenge(store, alice.guest, { type: "add" }, "manage", now), true);
+  await consumed(store, alice.guest);
+  assert.equal(await deleteAccount(store, alice.guest, proof(alice.key), now), true);
+  for (const table of [
+    "players",
+    "sessions",
+    "player_stats",
+    "mode_stats",
+    "passkey_users",
+    "passkeys",
+    "passkey_slots",
+    "passkey_slot_sequence",
+    "passkey_challenges",
+    "key_change_challenges",
+    "deletion_challenges",
+    "finished_notices",
+    "invalid_notices",
+    "admission_windows",
+  ]) {
+    assert.equal(count(db, table, "player_id", alice.guest.playerId), 0, table);
+  }
+  assert.equal(db.prepare("SELECT count(*) AS n FROM result_receipts").get()?.n, 1);
+  await finishMatch(store, room.reservation.roomId, "match", members, result, "east");
+  assert.equal(await playerStatistics(store, alice.guest, now), null);
+  assert.equal(await finishedNotice(store, alice.guest.playerId, null, now), null);
+  assert.deepEqual(await playerStatistics(store, bob.guest, now), bobStats);
+  assert.deepEqual(await finishedNotice(store, bob.guest.playerId, null, now), bobNotice);
+  assert.equal(count(db, "player_stats", "player_id", alice.guest.playerId), 0);
+  assert.equal(count(db, "mode_stats", "player_id", alice.guest.playerId), 0);
+  await assert.rejects(
+    recordResult(store, {
+      kind: "valid",
+      matchId: "unknown-match",
+      players: { A: alice.guest.playerId, B: bob.guest.playerId },
+      winner: "B",
+      score: { mode: "east", netA: -20_000, bankrupt: null },
+    }),
+    /expected two players/,
+  );
+  assert.equal(count(db, "result_receipts", "match_id", "unknown-match"), 0);
+  assert.deepEqual(await playerStatistics(store, bob.guest, now), bobStats);
+  assert.equal(db.prepare("PRAGMA foreign_key_check").all().length, 0);
+});
+
+test("T21 チャレンジ消費と削除の応答消失は再送で重複確定しない", async () => {
+  using db = setup();
+  const store = sqlite(db);
+  const account = await enrolled(store);
+  function loseResponse(fragment: string) {
+    return {
+      prepare(sql: string) {
+        const statement = store.prepare(sql);
+        return {
+          bind(...values: SQLInputValue[]) {
+            const query = statement.bind(...values);
+            return {
+              async first<T>() {
+                const row = await query.first<T>();
+                if (sql.includes(fragment)) throw new Error("response lost");
+                return row;
+              },
+            };
+          },
+        };
+      },
+    };
+  }
+  assert.equal(await issueDeletionChallenge(store, account.guest, "first", now), true);
+  await assert.rejects(
+    consumeDeletionChallenge(
+      loseResponse("UPDATE deletion_challenges"),
+      account.guest,
+      "first",
+      now,
+    ),
+    /response lost/,
+  );
+  assert.equal(await consumeDeletionChallenge(store, account.guest, "first", now), false);
+  assert.deepEqual(
+    await authenticateGuest(store, account.cookie.split(";")[0], now),
+    account.guest,
+  );
+  await consumed(store, account.guest, "retry", now + 3_000);
+  await assert.rejects(
+    deleteAccount(
+      loseResponse("DELETE FROM players"),
+      account.guest,
+      proof(account.key, "retry"),
+      now + 3_000,
+    ),
+    /response lost/,
+  );
+  assert.equal(
+    await deleteAccount(store, account.guest, proof(account.key, "retry"), now + 3_000),
+    false,
+  );
+  assert.equal(await authenticateGuest(store, account.cookie.split(";")[0], now), null);
+  assert.equal(count(db, "player_stats", "player_id", account.guest.playerId), 0);
+});
+
+test("T21 他席へのログイン準備の送信元も消し、障害なら全削除を戻す", async () => {
+  for (const failTable of ["player_stats", "sessions"] as const) {
+    using db = setup();
+    const store = sqlite(db);
+    const source = await guest(store);
+    const target = await enrolled(store);
+    const room = await createRoom(store, target.guest, now);
+    assert.ok(room);
+    assert.ok(await confirmSeat(store, room.reservation));
+    const pending = await prepareSeatLogin(
+      store,
+      source.guest,
+      target.key,
+      1,
+      { ...room.reservation, confirmed: true },
+      now,
+    );
+    assert.ok(pending);
+    const unrelatedSource = await guest(store, "別");
+    const unrelatedTarget = await enrolled(store, "unrelated");
+    const unrelatedRoom = await createRoom(store, unrelatedTarget.guest, now);
+    assert.ok(unrelatedRoom);
+    assert.ok(await confirmSeat(store, unrelatedRoom.reservation));
+    const unrelatedPending = await prepareSeatLogin(
+      store,
+      unrelatedSource.guest,
+      unrelatedTarget.key,
+      1,
+      { ...unrelatedRoom.reservation, confirmed: true },
+      now,
+    );
+    assert.ok(unrelatedPending);
+    db.prepare("INSERT INTO invalid_notices (player_id, room_id, ended_at) VALUES (?, ?, ?)").run(
+      source.guest.playerId,
+      "old-room",
+      now,
+    );
+    db.exec(
+      `CREATE TRIGGER fail_deletion BEFORE DELETE ON ${failTable} BEGIN SELECT RAISE(ABORT, 'injected failure'); END`,
+    );
+    await assert.rejects(deleteAccount(store, source.guest, null, now), /injected failure/);
+    assert.deepEqual(
+      await authenticateGuest(store, source.cookie.split(";")[0], now),
+      source.guest,
+    );
+    assert.equal(count(db, "player_stats", "player_id", source.guest.playerId), 1);
+    assert.equal(count(db, "seat_logins", "source_player_id", source.guest.playerId), 1);
+    assert.equal(count(db, "invalid_notices", "player_id", source.guest.playerId), 1);
+    db.exec("DROP TRIGGER fail_deletion");
+    assert.equal(await deleteAccount(store, source.guest, null, now), true);
+    assert.equal(count(db, "seat_logins", "source_player_id", source.guest.playerId), 0);
+    assert.equal(count(db, "invalid_notices", "player_id", source.guest.playerId), 0);
+    assert.equal(await commitSeatLogin(store, pending.login, now), null);
+    assert.equal(count(db, "seat_logins", "source_player_id", unrelatedSource.guest.playerId), 1);
+    assert.ok(await commitSeatLogin(store, unrelatedPending.login, now));
+    assert.deepEqual(
+      await authenticateGuest(store, target.cookie.split(";")[0], now),
+      target.guest,
+    );
+    assert.equal(count(db, "seat_reservations", "player_id", target.guest.playerId), 1);
+    assert.equal(db.prepare("PRAGMA foreign_key_check").all().length, 0);
+  }
+});

@@ -30,7 +30,7 @@ it("T13/T21 パスキーは指定の開発元と同一サイトのJSON要求に�
 it("T21 鍵管理は本人のセッションと用途ごとの項目だけを受け付ける", async () => {
   const sessionId = crypto.randomUUID();
   const proof = { challenge: "a".repeat(43), response: {} };
-  for (const type of ["list", "add", "remove", "finishAdd"]) {
+  for (const type of ["list", "add", "remove", "finishAdd", "deleteAccount"]) {
     const fields = type === "remove" ? { slot: 1 } : {};
     const start = { type, sessionId, ...fields };
     expect((await send(start)).status).toBe(type === "finishAdd" ? 400 : 503);
