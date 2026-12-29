@@ -42,5 +42,5 @@ impl.Bind(ref.requirement("t22")) {
         impl.file("tests/table.test.mjs", "模擬予算で部屋の作成と対戦の開始を止め、準備の再試行・進行中の復帰と精算を実通信で確認する。")
         impl.file("src/client.test.tsx", "新規受付の停止を通信障害と区別して案内し、同じ待機室で準備をやり直せる。")
     ]
-    unverified = [impl.Gap { reason = "既存卓の保存障害・戦績回収・続行不能卓の無効化・席解放はこの試験の対象外。" }]
+    unverified = [impl.Gap { reason = "開始受付後に卓の保存前後で停止した場合の再送・巡回復旧は、隔離環境の手動検証のみ。既存卓の保存障害・戦績回収・続行不能卓の無効化・席解放はこの試験の対象外。" }]
 }
