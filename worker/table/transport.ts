@@ -53,10 +53,10 @@ export function isCurrent(
   );
 }
 
-export function endedSocket(result: EndResult) {
+export function endedSocket(result: EndResult, releaseUnconfirmed?: true) {
   const [client, ws] = Object.values(new WebSocketPair());
   ws.accept();
-  ws.send(JSON.stringify({ type: "ended", result }));
+  ws.send(JSON.stringify({ type: "ended", result, releaseUnconfirmed }));
   ws.close(1000, "ended");
   return new Response(null, {
     status: 101,
