@@ -95,6 +95,7 @@ export function Rematch(props: RematchProps) {
       <div class="rematch-actions">
         <Show when={props.view.status === "open" || props.view.status === "offered"}>
           <button
+            class="primary"
             type="button"
             disabled={props.busy || !mayAcceptAt(now())}
             onClick={() => {

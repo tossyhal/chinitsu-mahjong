@@ -1,4 +1,5 @@
 import { createSignal, onCleanup, onMount, Show } from "solid-js";
+import "./app.css";
 import { SurrenderBoard } from "./board/SurrenderBoard";
 import { createClient, type State } from "./client";
 import { Lobby } from "./lobby/Lobby";
@@ -18,9 +19,9 @@ export default function App() {
     <Show
       when={state()}
       fallback={
-        <main>
+        <main class="app-start">
           <h1>CHINITSU</h1>
-          <p role="status">対局機能は開発中です。接続を確認しています。</p>
+          <p role="status">接続を確認しています。</p>
         </main>
       }
     >
@@ -95,9 +96,9 @@ export default function App() {
                 }
               >
                 {(snapshot) => (
-                  <>
+                  <div class="app-table">
                     <Show when={!connected()}>
-                      <div role="status">
+                      <div class="app-reconnect" role="status">
                         {current().error || "卓の状態を確認しています。"}
                         <button
                           type="button"
@@ -115,7 +116,7 @@ export default function App() {
                       onConfirm={(input) => client.confirm(input)}
                       onSurrender={(input) => client.surrender(input)}
                     />
-                  </>
+                  </div>
                 )}
               </Show>
             }

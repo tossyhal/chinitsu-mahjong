@@ -1,5 +1,5 @@
 import { renderToString } from "solid-js/web";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { Result } from "../result/Result";
 import { Board } from "./Board";
 import { createBoardChannel } from "./channel";
@@ -113,6 +113,22 @@ function render(view: BoardSnapshot) {
     <Board snapshot={view} connected={true} onConfirm={() => {}} />
   )).replace(/<!--.*?-->/g, "");
 }
+
+it("流局申告と局間の残り時間には考慮時間を加えない", () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(6001);
+    const pending = render(declaration());
+    expect(pending).toContain("残り 約4秒");
+    expect(pending).not.toContain("考慮");
+    vi.setSystemTime(19020);
+    const between = render(interval());
+    expect(between).toContain("残り 約1秒");
+    expect(between).not.toContain("考慮");
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it("流局申告は手牌の正誤で区別せず、本人の未提出に限って選択・確定できる", () => {
   const view = declaration();
