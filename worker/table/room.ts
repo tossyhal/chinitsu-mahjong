@@ -8,7 +8,7 @@ import {
   roomHasSeats,
   type Reservation,
 } from "../accounts/seats.ts";
-import { admitStart } from "../accounts/admission.ts";
+import { admitStart, reserveNextHand } from "../accounts/admission.ts";
 import type { RecoveryReservation } from "../accounts/recovery.ts";
 import {
   activeSeatSession,
@@ -73,7 +73,28 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
   private store = createHandStorage(this.ctx.storage, Date.now, async () => (hand) => {
     this.publish(hand);
   });
-  private flow = createHandFlow(engine, this.store, Date.now);
+  private flow = createHandFlow(engine, this.store, Date.now, (intervalId, at) => {
+    // 新規受付用の集計を待って、進行卓の配牌や切断判定を遅らせない。
+    this.ctx.waitUntil(
+      this.reserveNext(intervalId, at).catch(() => {
+        console.warn("Next hand reservation unavailable");
+      }),
+    );
+  });
+
+  private async reserveNext(intervalId: number, at: number) {
+    const lobby = this.room()?.lobby;
+    if (!lobby?.members.B) throw Error("Missing seats");
+    const { A, B } = lobby.members;
+    await reserveNextHand(
+      this.env.DB,
+      lobby.roomId,
+      A.reservationId,
+      B.reservationId,
+      intervalId,
+      at,
+    );
+  }
 
   private room() {
     return this.ctx.storage.kv.get<Room>("room");

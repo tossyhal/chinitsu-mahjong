@@ -27,6 +27,7 @@ function setup(path = ":memory:", migrated = true) {
   }
   if (migrated) db.exec(readFileSync(new URL("./room-mode.sql", import.meta.url), "utf8"));
   db.exec(readFileSync(new URL("./capacity.sql", import.meta.url), "utf8"));
+  db.exec(readFileSync(new URL("./next-hand.sql", import.meta.url), "utf8"));
   return db;
 }
 

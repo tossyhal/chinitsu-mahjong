@@ -45,7 +45,11 @@ function memoryStore(writes: Hand[], overrides: Partial<HandStore> = {}): HandSt
 function table() {
   const writes: Hand[] = [];
   let time = 100;
-  const flow = createHandFlow(engine, memoryStore(writes), () => time);
+  const advances: { intervalId: number; at: number }[] = [];
+  function reserveNext(intervalId: number, at: number) {
+    advances.push({ intervalId, at });
+  }
+  const flow = createHandFlow(engine, memoryStore(writes), () => time, reserveNext);
   function current() {
     return structuredClone(writes.at(-1)!);
   }
@@ -109,6 +113,8 @@ function table() {
     flow,
     current,
     writes,
+    advances,
+    reserveNext,
     start,
     view,
     input,
@@ -260,7 +266,7 @@ test("T08/T17 最終打牌後の同時申告は相手に影響せず、親聴牌
   );
 });
 
-test("T11/T16/T20 申告・局間・再局の保存直後に停止しても、再配牌も再精算もしない", async () => {
+test("T11/T16/T20/T22 申告・局間・再局の保存直後に停止しても、再配牌も再精算もしない", async () => {
   const t = table();
   await t.start(B, D, "1567778899");
   await lastDiscard(t);
@@ -272,6 +278,7 @@ test("T11/T16/T20 申告・局間・再局の保存直後に停止しても、�
       },
     }),
     () => 100,
+    t.reserveNext,
   );
   async function resume(seat: Seat, type: "pass" | "tenpai" | "nextHand", at: number) {
     const input = t.input(seat, type);
@@ -301,7 +308,10 @@ test("T11/T16/T20 申告・局間・再局の保存直後に停止しても、�
   assert.equal(t.view("A").board.players.A.points, 84000);
   assert.equal("replay" in t.current(), false);
   await t.send("B", "nextHand");
+  assert.deepEqual(t.advances, []);
+  const intervalId = t.current().clock.lastReceiptId;
   await resume("A", "nextHand", 1110);
+  assert.deepEqual(t.advances, [{ intervalId, at: 1110 }]);
   const next = t.current();
   assert.equal(next.kind, "playing");
   assert.deepEqual(next.match.chombos, { A: 1, B: 1 });
@@ -340,6 +350,7 @@ test("T09/T16 申告・局間の遅延期限は未回答だけを処理し、新
   assert.equal(next.decision?.openedAt, 60000);
   assert.equal(next.decision.deadline, 120000);
   assert.equal(await t.flow.alarm(t.current(), 60000), "ignored");
+  assert.deepEqual(t.advances, [{ intervalId: interval.decision.receiptId, at: 60000 }]);
 });
 
 test("T09/T16 流局申告は期限直前まで有効、期限以降は未回答をノーテンにする", async () => {
@@ -517,6 +528,7 @@ test("T08/T09 局間の合意提案は受付を消費せず、期限直前のみ
     t.setTime(at);
     const status = await t.flow.receive(t.current(), at, { seat: "B", generation: 1 }, accept);
     if (at === 20099) {
+      assert.deepEqual(t.advances, []);
       assert.equal(status, "accepted");
       const result = t.flow.outcome(t.current());
       assert.equal(result.kind, "settled");
@@ -525,9 +537,30 @@ test("T08/T09 局間の合意提案は受付を消費せず、期限直前のみ
       assert.deepEqual(result.chombos, { A: 1, B: 0 });
     } else {
       assert.equal(status, "timeout");
+      assert.deepEqual(t.advances, [{ intervalId: initial.receiptId, at }]);
       assert.equal(t.current().clock.result, null);
       assert.notEqual(t.view("A").handId, "hand");
       assert.equal(t.view("A").board.status, "ongoing");
+    }
+  }
+});
+
+test("T16/T22 局間期限後の復帰で次局へ進むときだけ予備を見直し、切断期限は変えない", async () => {
+  for (const at of [60099, 60100]) {
+    const t = table();
+    await t.start(B, C, "5");
+    await t.send("A", "tsumo");
+    const intervalId = t.current().clock.lastReceiptId;
+    await t.presence(100, "B", "disconnect");
+    const result = await t.presence(at, "B", "reconnect");
+    if (at < 60100) {
+      assert.equal(result, "accepted");
+      assert.deepEqual(t.advances, [{ intervalId, at }]);
+      assert.equal(t.current().clock.decision?.openedAt, at);
+    } else {
+      assert.equal(result, "ended");
+      assert.deepEqual(t.advances, []);
+      assert.deepEqual(t.current().clock.result, { kind: "disconnect", loser: "B", at });
     }
   }
 });
