@@ -71,6 +71,20 @@ before(async () => {
         SELECT 1 FROM players WHERE nickname IN ('申請前', '申請後')
       );
     END;
+    CREATE TRIGGER expire_notices AFTER INSERT ON players WHEN NEW.nickname = '通知期限経過'
+    BEGIN
+      UPDATE finished_notices SET ended_at = 0 WHERE player_id IN
+        (SELECT player_id FROM players WHERE nickname = '通知回収');
+      SELECT RAISE(ABORT, 'missing notice') WHERE changes() <> 1;
+      INSERT INTO invalid_notices (player_id, room_id, ended_at) VALUES (NEW.player_id, 'old', 0);
+    END;
+    CREATE TRIGGER check_notices BEFORE INSERT ON players WHEN NEW.nickname = '通知回収確認'
+    BEGIN
+      SELECT RAISE(ABORT, 'expired notice retained') WHERE EXISTS (
+        SELECT 1 FROM finished_notices WHERE ended_at = 0
+        UNION ALL SELECT 1 FROM invalid_notices WHERE ended_at = 0
+      );
+    END;
     CREATE TRIGGER orphan_reservation AFTER INSERT ON players WHEN NEW.nickname = '未到着'
     BEGIN
       INSERT INTO seat_reservations (player_id, reservation_id, room_id, seat, expires_at, token_hash, code)
@@ -681,6 +695,18 @@ async function scheduled(expected = "ok") {
   assert.equal(response.status, expected === "ok" ? 200 : 500);
   assert.equal((await response.json()).outcome, expected);
 }
+
+test("T20/T22 定期照合で期限切れの終了通知だけを削除し、両者の戦績を残す", async () => {
+  const { host, visitor, a, b, initial } = await start("通知回収");
+  const { matchId, handId, version } = initial.snapshot;
+  a.send({ type: "surrender", matchId, handId, version });
+  await Promise.all([a.next("ended"), b.next("ended")]);
+  await guest("通知期限経過");
+  await scheduled();
+  await guest("通知回収確認");
+  assert.equal((await host.statistics()).overall.losses, 1);
+  assert.equal((await visitor.statistics()).overall.wins, 1);
+});
 
 test("T13/T20/T21/T22 未集計でゲストの退会を受け付け、独立照合で相手の戦績だけ残す", async () => {
   const issued = await post("session", { type: "guest", nickname: "申請前" }, "", 201);

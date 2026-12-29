@@ -1,10 +1,28 @@
 import { describe, expect, it, vi } from "vitest";
 import { nextRecoveryBatch } from "./accounts/recovery.ts";
+import { purgeExpired } from "./accounts/retention.ts";
 import gateway from "./index";
 
 vi.mock("./accounts/recovery.ts", () => ({ nextRecoveryBatch: vi.fn() }));
+vi.mock("./accounts/retention.ts", () => ({ purgeExpired: vi.fn() }));
 
 describe("gateway", () => {
+  it("T22 期限切れ行の削除に失敗しても予約を照合し、次の巡回で削除を再試行する", async () => {
+    const getByName = vi.fn(() => ({ fetch: async () => new Response(null, { status: 204 }) }));
+    const ctx = { exports: { GameTable: { getByName } } } as unknown as ExecutionContext;
+    const db = {} as D1Database;
+    const run = () => gateway.scheduled({} as ScheduledController, { DB: db }, ctx);
+    vi.mocked(nextRecoveryBatch)
+      .mockResolvedValueOnce([{ roomId: "r", reservationId: "s", playerId: "p" }])
+      .mockResolvedValueOnce([]);
+    vi.mocked(purgeExpired).mockClear().mockRejectedValueOnce(Error("private"));
+    await expect(run()).rejects.toThrow(/^Expired data cleanup incomplete$/);
+    expect(getByName).toHaveBeenCalledExactlyOnceWith("r");
+    await run();
+    expect(purgeExpired).toHaveBeenCalledTimes(2);
+    expect(purgeExpired).toHaveBeenLastCalledWith(db, expect.any(Number));
+  });
+
   it("T22 一部の卓が応答不能でも残りを照合し、障害の詳細を出さない", async () => {
     const batch = ["a", "b", "c"].map((id) => ({
       roomId: `room-${id}`,
@@ -38,7 +56,9 @@ describe("gateway", () => {
     vi.mocked(nextRecoveryBatch)
       .mockRejectedValueOnce(Error("D1 unavailable"))
       .mockResolvedValueOnce([{ roomId: "r", reservationId: "s", playerId: "p" }]);
+    vi.mocked(purgeExpired).mockClear();
     await expect(run()).rejects.toThrow("D1 unavailable");
+    expect(purgeExpired).toHaveBeenCalledOnce();
     expect(getByName).not.toHaveBeenCalled();
     await run();
     expect(getByName).toHaveBeenCalledExactlyOnceWith("r");
