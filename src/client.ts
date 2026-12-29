@@ -42,6 +42,37 @@ function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+const connectionKey = "chinitsu:connection";
+
+function rememberConnection(room?: RoomView, generation?: number | null) {
+  try {
+    if (room && generation && isRoomId(room.roomId)) {
+      const { roomId, seat } = room;
+      sessionStorage.setItem(connectionKey, JSON.stringify({ roomId, seat, generation }));
+    } else sessionStorage.removeItem(connectionKey);
+  } catch {
+    // ブラウザが保存を拒否しても、現在の接続は使える。
+  }
+}
+
+function previousGeneration(room: RoomView) {
+  try {
+    const saved: unknown = JSON.parse(sessionStorage.getItem(connectionKey) ?? "null");
+    if (
+      object(saved) &&
+      saved.roomId === room.roomId &&
+      saved.seat === room.seat &&
+      typeof saved.generation === "number" &&
+      Number.isSafeInteger(saved.generation) &&
+      saved.generation > 0
+    )
+      return saved.generation;
+  } catch {
+    // 保存不可や破損時には世代を推測しない。
+  }
+  return null;
+}
+
 function readSession(data: Record<string, unknown>) {
   const { nickname, nicknameVersion, sessionId } = data;
   if (
@@ -135,6 +166,7 @@ export function createClient(onState: (state: State) => void) {
   let statisticsRequest: AbortController | null = null;
   let rematch: ReturnType<typeof createRematch> | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
+  let startupRetry: ReturnType<typeof setTimeout> | undefined;
   let generation: number | null = null;
   let connectionId: string | null = null;
   let invite: Invite | null = null;
@@ -186,6 +218,7 @@ export function createClient(onState: (state: State) => void) {
   }
 
   function reset(change: Partial<State> = {}) {
+    if (!change.room) rememberConnection();
     rematch?.dispose();
     rematch = undefined;
     cancelStatistics();
@@ -277,6 +310,7 @@ export function createClient(onState: (state: State) => void) {
     }
     if (connection === "connected" && state.room) {
       if (request?.type === "ready" || request?.type === "leave") cancelRequest();
+      if (generation !== board.generation) rememberConnection(state.room, board.generation);
       generation = board.generation;
       update({
         board,
@@ -403,6 +437,7 @@ export function createClient(onState: (state: State) => void) {
         ws.close(4000, "resync");
         return;
       }
+      if (generation !== id) rememberConnection(next, id);
       generation = id;
       connectionId = message.connectionId;
       update({
@@ -417,17 +452,18 @@ export function createClient(onState: (state: State) => void) {
       if (socket !== ws) return;
       socket = null;
       connectionId = null;
-      const last = generation ?? (previous === 0 ? 0 : null);
+      const last = generation ?? previous;
       if (
         last === null ||
-        (last === 0 && firstRetries >= 2) ||
+        (generation === null && (firstRetries >= 2 || state.board.connection === "held")) ||
         event.code === 1008 ||
         event.code === 4001
       ) {
         update({ error: offline });
         return;
       }
-      retry = setTimeout(() => connect(last, last === 0 ? firstRetries + 1 : 0), 1000);
+      const retries = generation === null ? firstRetries + 1 : 0;
+      retry = setTimeout(() => connect(last, retries), 1000);
       update({ error: "切断されました。再接続しています。" });
     });
   }
@@ -653,8 +689,9 @@ export function createClient(onState: (state: State) => void) {
     }
   }
 
-  async function run(command: ClientCommand): Promise<void> {
+  async function run(command: ClientCommand, startupAttempt?: number): Promise<void> {
     if (disposed || state.busy) return;
+    clearTimeout(startupRetry);
     const { type } = command;
     const { room, preview, session } = state;
     if (rematch) {
@@ -680,6 +717,8 @@ export function createClient(onState: (state: State) => void) {
     if (type === "rename" && (!session || room || preview || state.finished)) return;
     if (!session && type !== "guest" && type !== "refresh") return;
     if (room && (type === "create" || type === "preview" || type === "join")) return;
+    let checkingSeat = startupAttempt !== undefined;
+    let retried = startupAttempt !== undefined && startupAttempt > 0;
     let target: object = type === "refresh" && room ? { roomId: room.roomId } : {};
     if (type === "create" && command.mode !== undefined) target = { mode: command.mode };
     if (type === "ready" || type === "leave") {
@@ -743,8 +782,10 @@ export function createClient(onState: (state: State) => void) {
             cause instanceof Response &&
             cause.status === 409 &&
             !signal.aborted
-          )
+          ) {
+            retried = true;
             return sendRoom();
+          }
           throw cause;
         }
       };
@@ -752,6 +793,7 @@ export function createClient(onState: (state: State) => void) {
       const existing = invite && type === "refresh" && !preview ? await loadRoom() : null;
       signal.throwIfAborted();
       if (invite && (type === "preview" || type === "guest" || existing?.room === null)) {
+        checkingSeat = false;
         const data = await post("/api/room", { type: "preview", sessionId, invite }, signal);
         signal.throwIfAborted();
         const view = data.preview;
@@ -774,6 +816,7 @@ export function createClient(onState: (state: State) => void) {
         return;
       }
       const data = existing ?? (await loadRoom());
+      checkingSeat = false;
       signal.throwIfAborted();
       if (data.room === null) {
         if (type === "refresh" && data.finished != null) {
@@ -879,10 +922,23 @@ export function createClient(onState: (state: State) => void) {
           finished: sameSeat ? state.finished : null,
         });
       else update({ session: member, room: next, invitation });
-      if (type === "create" || type === "join" || type === "refresh") connect(null);
+      if (startupAttempt !== undefined) {
+        // 自動再照会では、別タブで進んだ世代を無条件に引き継がない。
+        connect(previousGeneration(next) ?? (retried ? 0 : null));
+      } else if (type === "create" || type === "join" || type === "refresh") connect(null);
     } catch (cause) {
       if (signal.aborted) return;
       let status = cause instanceof Response ? cause.status : 0;
+      if (
+        checkingSeat &&
+        startupAttempt !== undefined &&
+        startupAttempt < 2 &&
+        (cause instanceof TypeError || status >= 500)
+      ) {
+        startupRetry = setTimeout(() => void run({ type: "refresh" }, startupAttempt + 1), 1000);
+        update({ error: "通信に失敗しました。本人確認と席の状況を再照会しています。" });
+        return;
+      }
       if (type === "rename" && (status === 409 || status === 0 || status >= 500)) {
         // 保存後に応答だけ失った場合も、編集開始時の名前に戻したと仮定しない。
         try {
@@ -955,6 +1011,7 @@ export function createClient(onState: (state: State) => void) {
       (state.statistics.status !== "closed" && state.statistics.status !== "error")
     )
       return;
+    clearTimeout(startupRetry);
     const controller = new AbortController();
     statisticsRequest = controller;
     const active = () =>
@@ -995,9 +1052,9 @@ export function createClient(onState: (state: State) => void) {
         history.replaceState(null, "", location.pathname + location.search);
         if (tokenPattern.test(token)) invite = { token };
       }
-      await run({ type: "refresh" });
+      await run({ type: "refresh" }, 0);
     },
-    run,
+    run: (command: ClientCommand) => run(command),
     openStatistics,
     closeStatistics,
     confirm(input: ConfirmedInput) {
@@ -1015,6 +1072,7 @@ export function createClient(onState: (state: State) => void) {
     },
     dispose() {
       disposed = true;
+      clearTimeout(startupRetry);
       rematch?.dispose();
       cancelRequest();
       cancelStatistics();
