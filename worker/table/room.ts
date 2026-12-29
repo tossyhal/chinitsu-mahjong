@@ -1,7 +1,13 @@
 import { DurableObject } from "cloudflare:workers";
 import wasm from "../../engine-wasm/target/wasm32-unknown-unknown/release/chinitsu_engine_wasm.wasm";
 import { createRoundEngine } from "../../engine-wasm/src/bridge.ts";
-import { confirmSeat, currentSeat, releaseSeat, type Reservation } from "../accounts/seats.ts";
+import {
+  confirmSeat,
+  currentSeat,
+  releaseSeat,
+  roomHasSeats,
+  type Reservation,
+} from "../accounts/seats.ts";
 import type { RecoveryReservation } from "../accounts/recovery.ts";
 import {
   activeSeatSession,
@@ -106,6 +112,14 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     send(ws, { type: "snapshot", generation, snapshot: this.flow.view(hand, seat) });
   }
 
+  private async ensureCleanupAlarm(endedAt: number) {
+    // D1で最後の席が消えると巡回から外れる。卓の削除が済むまで再試行経路を残す。
+    const now = Date.now();
+    const retryAt = now + Math.min(3_600_000, Math.max(20_000, now - endedAt));
+    const alarm = await this.ctx.storage.getAlarm();
+    if (alarm === null || alarm > retryAt) await this.ctx.storage.setAlarm(retryAt);
+  }
+
   private async finish(
     before: Hand,
     source: "event" | "recovery" = "event",
@@ -133,6 +147,7 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     const { A, B } = lobby.members;
     const result = this.flow.outcome(hand);
     const notice: Notice = { type: "ended", result };
+    await this.ensureCleanupAlarm(result.at);
     try {
       if (result.kind === "invalid") {
         await releaseInvalid(
@@ -156,10 +171,6 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
       // 無効は卓で確定済み。席解放後に応答を失うと次の巡回では拾えない。
       if (result.kind === "invalid") this.publish(hand, notice);
       // 戦績の反映を確認できない間は次戦を許可せず、同じ対戦・予約で再照合する。
-      const now = Date.now();
-      const retryAt = now + Math.min(3_600_000, Math.max(20_000, now - result.at));
-      const alarm = await this.ctx.storage.getAlarm();
-      if (alarm === null || alarm > retryAt) await this.ctx.storage.setAlarm(retryAt);
       if (source === "recovery") throw Error("Result recovery incomplete");
       if (result.kind !== "invalid") {
         notice.type = "pending";
@@ -168,7 +179,7 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
       return notice;
     }
     this.publish(hand, notice);
-    await this.ctx.storage.deleteAlarm();
+    await this.store.deleteTableData();
     return notice;
   }
 
@@ -198,7 +209,7 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     }
   }
 
-  private async expire(room: Room, at: number) {
+  private async expire(room: Room, at: number, arriving?: Reservation) {
     const step = stepLobby(room.lobby, at, { type: "expire" });
     if (step.kind === "expired") {
       room.lobby = step.lobby;
@@ -206,8 +217,13 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     }
     if (room.lobby.status !== "expired" && room.lobby.status !== "deleted") return false;
     this.publish(null);
+    await this.ensureCleanupAlarm(room.lobby.expiresAt);
     await this.clearSeats(room.lobby);
+    // 退出を保存した直後に解放が失敗した席は、すでに members にいない。
+    if (arriving && room.lobby.members[arriving.seat]?.reservationId !== arriving.reservationId)
+      await releaseSeat(this.env.DB, arriving);
     for (const ws of this.ctx.getWebSockets()) ws.close(1000, "closed");
+    if (!(await roomHasSeats(this.env.DB, room.lobby.roomId))) await this.store.deleteTableData();
     return true;
   }
 
@@ -252,10 +268,7 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     if (lobby.roomId !== roomId) throw Error("Unexpected room");
     const member = lobby.members[seat.seat];
     const matches = member?.reservationId === reservationId && member.playerId === playerId;
-    if (await this.expire(room, at)) {
-      if (!matches) await releaseSeat(this.env.DB, seat);
-      return;
-    }
+    if (await this.expire(room, at, seat)) return;
     if (!matches) {
       if (lobby.status !== "waiting") throw Error("Unexpected active seat");
       if (seat.confirmed || at >= seat.expiresAt) await releaseSeat(this.env.DB, seat);
@@ -304,10 +317,7 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     const { seat, type } = command;
     const { playerId, reservationId, roomId } = seat;
     let room = this.room();
-    if (room && (await this.expire(room, at))) {
-      await releaseSeat(this.env.DB, seat);
-      return Response.json(null);
-    }
+    if (room && (await this.expire(room, at, seat))) return Response.json(null);
     if (type === "ready" || type === "leave") {
       if (
         !seat.confirmed ||
@@ -426,10 +436,7 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     } else if (hand) {
       if (unpresented(hand)) return blocked(503);
       const step = await this.flow.alarm(hand, at);
-      if (step !== "ignored") {
-        await this.finish(hand);
-        if (this.store.load()?.clock.result) return blocked();
-      }
+      if (step !== "ignored" && (await this.finish(hand))) return blocked();
     }
     // D1の応答消失・卓の再起動をまたいで、交代の成否が判明するまで両端末を保留する。
     room.login = login;
@@ -486,6 +493,7 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     if (room?.login) {
       const result = await reconcileSeatLogin(this.env.DB, room.login);
       await this.completeLogin(room, room.login, result === "committed", at, true);
+      return this.room();
     }
     return room;
   }

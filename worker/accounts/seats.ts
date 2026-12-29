@@ -194,6 +194,14 @@ export async function currentSeat(db: SeatDatabase, playerId: string): Promise<R
   return row && { ...row, confirmed: row.confirmed === 1 };
 }
 
+export async function roomHasSeats(db: SeatDatabase, roomId: string): Promise<boolean> {
+  const row = await db
+    .prepare("SELECT 1 FROM seat_reservations WHERE room_id = ? LIMIT 1")
+    .bind(roomId)
+    .first();
+  return row !== null;
+}
+
 const sameSeat = "player_id = ? AND room_id = ? AND seat = ? AND reservation_id = ?";
 
 export async function confirmSeat(db: SeatDatabase, reservation: Reservation): Promise<boolean> {
