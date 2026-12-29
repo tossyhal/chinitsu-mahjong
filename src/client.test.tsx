@@ -290,6 +290,26 @@ it("T10/T13 ゲストの席照合が失敗したら招待を照会せず、明�
   expect(sockets).toHaveLength(1);
 });
 
+it("T10/T13 ゲストの席照合が失敗しても、更新で未着席なら元の招待だけを確認する", async () => {
+  const app = setup(`#invite=${token}`);
+  app.reply(session);
+  app.reply({}, 503);
+  await app.client.start();
+  expect(app.state.error).not.toBe("");
+  expect(app.requests).toHaveLength(2);
+  app.reply({ room: null });
+  app.reply({ preview });
+  await app.client.run({ type: "refresh" });
+  const { sessionId } = session;
+  expect(app.requests.slice(1).map(({ body }) => body)).toEqual([
+    { type: "refresh", sessionId },
+    { type: "refresh", sessionId },
+    { type: "preview", sessionId, invite: { token } },
+  ]);
+  expect(app.state.preview).toEqual(preview);
+  expect(sockets).toHaveLength(0);
+});
+
 it("T13/T17 招待経由でもパスキーで元の席に戻り、別卓の招待は照会しない", async () => {
   const app = setup();
   virtualBrowser();
