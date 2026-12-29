@@ -93,6 +93,22 @@ it("保護機能の実地検査でもAccessが必須で、APIとWebSocketはDB�
   }
   expect(limitApi).toHaveBeenCalledTimes(3);
   expect(gateway.fetch).not.toHaveBeenCalled();
+  const blocked = new Response(null, { status: 429 });
+  vi.mocked(gateway.fetch).mockReturnValue(new Response());
+  vi.mocked(limitApi).mockImplementation(async (_, __, recovery) => (recovery ? null : blocked));
+  for (const path of ["/api/session", "/api/room", "/api/socket", "/api/statistics"]) {
+    const req = request(path);
+    req.headers.set("Cookie", "__Host-guest=synthetic");
+    const res = await trial.fetch(req, guarded, ctx);
+    if (path === "/api/statistics") expect(res.status).toBe(429);
+    else
+      expect(gateway.fetch).toHaveBeenLastCalledWith(
+        req,
+        { DB: env.DB, recoveryOnly: blocked },
+        ctx,
+      );
+  }
+  expect(gateway.fetch).toHaveBeenCalledTimes(3);
   vi.mocked(limitApi).mockResolvedValue(null);
   const req = request("/api/session");
   vi.mocked(gateway.fetch).mockImplementation(async (_, bindings) => {

@@ -81,6 +81,16 @@ describe("ゲストセッションの入口", () => {
     expect(createGuest).toHaveBeenCalledOnce();
   });
 
+  it("復帰用の予備枠では本人の再照会だけを許可し、登録・改名・退会は拒否する", async () => {
+    const limited = { ...env, recoveryOnly: new Response(null, { status: 429 }) };
+    for (const body of [register, '{"type":"rename"}', '{"type":"deleteAccount"}'])
+      expect((await gateway.fetch(request(body), limited)).status).toBe(429);
+    expect(authenticateGuest).not.toHaveBeenCalled();
+    expect((await gateway.fetch(request(), limited)).status).toBe(401);
+    vi.mocked(authenticateGuest).mockResolvedValue(guest);
+    expect((await gateway.fetch(request(), limited)).status).toBe(200);
+  });
+
   it("登録時だけCookieを発行し、本人IDと秘密をJSONに含めない", async () => {
     const cookie = "__Host-guest=opaque; Path=/; Secure; HttpOnly; SameSite=Strict";
     vi.mocked(createGuest).mockResolvedValue({ guest, cookie });

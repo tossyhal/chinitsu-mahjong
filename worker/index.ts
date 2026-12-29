@@ -4,7 +4,11 @@ import { reply, session, statistics } from "./gateway.ts";
 import { passkey, pendingDeletion } from "./passkey-gateway.ts";
 import { connect, roomCommand } from "./room-gateway.ts";
 
-type Env = { DB: D1Database; verifyRegistration?: () => Promise<Response | null> };
+type Env = {
+  DB: D1Database;
+  verifyRegistration?: () => Promise<Response | null>;
+  recoveryOnly?: Response;
+};
 
 async function recoverSeats(db: D1Database, ctx: ExecutionContext) {
   const batch = await nextRecoveryBatch(db);
@@ -35,15 +39,21 @@ export default {
 
   fetch(request: Request, env?: Env, ctx?: ExecutionContext): Response | Promise<Response> {
     const path = new URL(request.url).pathname;
-    if (path === "/api/session") return session(request, env?.DB, env?.verifyRegistration);
+    if (path === "/api/session")
+      return session(request, env?.DB, env?.verifyRegistration, env?.recoveryOnly);
+    if (env?.recoveryOnly && path !== "/api/room" && path !== "/api/socket")
+      return env.recoveryOnly;
     if (path === "/api/passkey") return passkey(request, env?.DB, ctx).catch(() => reply(503));
     if (path === "/api/deletion")
       return pendingDeletion(request, env?.DB, ctx).catch(() => reply(503));
     if (path === "/api/statistics") return statistics(request, env?.DB).catch(() => reply(503));
     if (path === "/api/room" || path === "/api/socket") {
       if (!env?.DB || !ctx) return reply(503);
-      const handle = path === "/api/room" ? roomCommand : connect;
-      return handle(request, env.DB, ctx).catch(() => reply(503));
+      const result =
+        path === "/api/room"
+          ? roomCommand(request, env.DB, ctx, env.recoveryOnly)
+          : connect(request, env.DB, ctx);
+      return result.catch(() => reply(503));
     }
     if (path !== "/api/health") {
       return new Response("Not Found", { status: 404 });

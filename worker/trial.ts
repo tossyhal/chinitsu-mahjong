@@ -20,10 +20,21 @@ export default {
       !(await allowsTrial(request, env))
     )
       return new Response(null, { status: 403, headers: { "Cache-Control": "no-store" } });
-    if (new URL(request.url).pathname.startsWith("/api/")) {
+    const path = new URL(request.url).pathname;
+    if (path.startsWith("/api/")) {
       if (env.CHINITSU_TRIAL !== "guarded") return gateway.fetch(request, env, ctx);
       const rejected = await limitApi(request, env);
-      if (rejected) return rejected;
+      if (rejected) {
+        if (
+          rejected.status === 403 ||
+          !request.headers.get("Cookie")?.includes("__Host-guest=") ||
+          (path !== "/api/session" && path !== "/api/room" && path !== "/api/socket")
+        )
+          return rejected;
+        const overReserve = await limitApi(request, env, true);
+        if (overReserve) return overReserve;
+        return gateway.fetch(request, { DB: env.DB, recoveryOnly: rejected }, ctx);
+      }
       return gateway.fetch(
         request,
         { DB: env.DB, verifyRegistration: () => verifyGuest(request, env) },

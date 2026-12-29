@@ -329,6 +329,10 @@ export function Lobby(props: LobbyProps) {
   });
 
   createComputed(() => {
+    if (props.error) setLocalError("");
+  });
+
+  createComputed(() => {
     if (props.session) {
       challenge?.abort();
       challenge = undefined;
@@ -405,7 +409,11 @@ export function Lobby(props: LobbyProps) {
     setCheckingGuest(true);
     try {
       const token = await verifyGuest(sitekey, turnstileContainer, current.signal);
-      if (current.signal.aborted || props.session || props.busy) return;
+      if (current.signal.aborted || props.session) return;
+      if (props.busy) {
+        setLocalError("通信が終わったら、もう一度ゲストで始めてください。");
+        return;
+      }
       challenge = undefined;
       setCheckingGuest(false);
       dispatch({ type: "request", command: { type: "guest", nickname: name } }, token);

@@ -68,14 +68,14 @@ function open(protocol = protocols, from = origin) {
     ctx,
   );
 }
-function post(input: object) {
+function post(input: object, recoveryOnly?: Response) {
   return gateway.fetch(
     new Request(`${origin}/api/room`, {
       method: "POST",
       headers: { Origin: origin, "X-Chinitsu": "1", "Content-Type": "application/json" },
       body: JSON.stringify({ sessionId: guest.sessionId, ...input }),
     }),
-    env,
+    { ...env, recoveryOnly },
     ctx,
   );
 }
@@ -88,6 +88,18 @@ beforeEach(() => {
   vi.mocked(currentSeat).mockResolvedValue(seat);
   vi.mocked(rematchState).mockResolvedValue({ status: "closed" });
   vi.mocked(respondToRematch).mockResolvedValue({ status: "closed" });
+});
+
+it("復帰用の予備枠では認証後の席照会だけを許可し、作成や参加・再戦には使わせない", async () => {
+  const limit = new Response(null, { status: 429 });
+  for (const type of ["create", "preview", "join", "ready", "leave", "rematch"])
+    expect((await post({ type }, limit)).status).toBe(429);
+  expect(authenticateGuest).not.toHaveBeenCalled();
+  vi.mocked(authenticateGuest).mockResolvedValueOnce(null);
+  expect((await post({ type: "refresh" }, limit)).status).toBe(401);
+  send.mockResolvedValueOnce(Response.json({ roomId }));
+  expect((await post({ type: "refresh" }, limit)).status).toBe(200);
+  expect(send).toHaveBeenCalledOnce();
 });
 
 describe("部屋の形式", () => {

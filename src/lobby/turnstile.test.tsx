@@ -35,7 +35,9 @@ function browser() {
   const container = { append: mount } as unknown as HTMLElement;
   let options!: Options;
   const api = {
-    ready: vi.fn((callback: () => void) => callback()),
+    ready: vi.fn(() => {
+      throw Error("ready is unavailable for an async script");
+    }),
     render: vi.fn((_container: HTMLElement, value: Options) => {
       options = value;
       return "widget-id";
@@ -73,6 +75,7 @@ it("要求時だけ公式スクリプトを読み、対話が必要な場合だ�
   );
   expect(page.append).toHaveBeenCalledOnce();
   page.load();
+  expect(page.api.ready).not.toHaveBeenCalled();
   expect(page.api.render).toHaveBeenCalledOnce();
   expect(page.options).toMatchObject({
     sitekey: "public-sitekey",

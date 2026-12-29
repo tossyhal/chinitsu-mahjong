@@ -92,9 +92,11 @@ export async function session(
   request: Request,
   db: D1Database | undefined,
   verifyRegistration?: () => Promise<Response | null>,
+  recoveryOnly?: Response,
 ): Promise<Response> {
   const input = await command(request);
   if (input instanceof Response) return input;
+  if (recoveryOnly && input.type !== "resume") return recoveryOnly;
   const size = Object.keys(input).length;
   const { type, nickname, sessionId } = input;
   const register = type === "guest" && size === 2 && typeof nickname === "string";

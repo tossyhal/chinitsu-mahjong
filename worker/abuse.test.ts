@@ -71,6 +71,16 @@ describe("APIの制限", () => {
     expect(siteverify).not.toHaveBeenCalled();
   });
 
+  it("復帰枠は通常枠から分け、明示的な超過は拒否し、制限機能の障害時は後段の本人確認に委ねる", async () => {
+    const { env, apiLimit } = setup();
+    apiLimit.mockResolvedValueOnce({ success: false });
+    await expectFailure(await limitApi(guestRequest(), env, true), 429);
+    expect(apiLimit).toHaveBeenCalledWith({ key: `recovery:${ip}` });
+    apiLimit.mockRejectedValueOnce(Error("offline"));
+    expect(await limitApi(guestRequest(), env, true)).toBeNull();
+    await expectFailure(await limitApi(request(), env, true), 403);
+  });
+
   it("上限到達と制限機能の障害を区別して閉じる", async () => {
     const { env, apiLimit } = setup();
     apiLimit.mockResolvedValueOnce({ success: false });

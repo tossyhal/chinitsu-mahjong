@@ -48,10 +48,16 @@ async function releasedRoom(db: D1Database, guest: Guest, target: string | null)
   );
 }
 
-export async function roomCommand(request: Request, db: D1Database, ctx: ExecutionContext) {
+export async function roomCommand(
+  request: Request,
+  db: D1Database,
+  ctx: ExecutionContext,
+  recoveryOnly?: Response,
+) {
   const input = await command(request);
   const receivedAt = Date.now();
   if (input instanceof Response) return input;
+  if (recoveryOnly && input.type !== "refresh") return recoveryOnly;
   const { type, sessionId, roomId, revision, connectionId, choice } = input;
   const size = Object.keys(input).length;
   const invite = inviteOf(input.invite);

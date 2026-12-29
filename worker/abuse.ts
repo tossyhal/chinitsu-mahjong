@@ -12,21 +12,29 @@ function failure(status: 403 | 429 | 503): Response {
   );
 }
 
-async function limitRequest(request: Request, limiter: RateLimit): Promise<Response | null> {
+async function limitRequest(
+  request: Request,
+  limiter: RateLimit,
+  recovery = false,
+): Promise<Response | null> {
   const ip = request.headers.get("CF-Connecting-IP");
   if (!ip || /[\s,]/.test(ip)) return failure(403);
   try {
-    const result = await limiter.limit({ key: ip });
+    const result = await limiter.limit({ key: recovery ? `recovery:${ip}` : ip });
     if (result?.success === true) return null;
     if (result?.success === false) return failure(429);
   } catch {
-    return failure(503);
+    // 頻度制限の障害だけで復帰を断つと、接続中だった人の切断負けになる。
   }
-  return failure(503);
+  return recovery ? null : failure(503);
 }
 
-export async function limitApi(request: Request, env: AbuseEnv): Promise<Response | null> {
-  return limitRequest(request, env.API_LIMIT);
+export async function limitApi(
+  request: Request,
+  env: AbuseEnv,
+  recovery = false,
+): Promise<Response | null> {
+  return limitRequest(request, env.API_LIMIT, recovery);
 }
 
 export async function verifyGuest(request: Request, env: AbuseEnv): Promise<Response | null> {

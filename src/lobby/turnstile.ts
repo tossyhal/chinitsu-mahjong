@@ -1,5 +1,4 @@
 type Turnstile = {
-  ready(callback: () => void): void;
   render(
     container: HTMLElement,
     options: {
@@ -76,40 +75,34 @@ export function verifyGuest(
     }
 
     function render(current: Turnstile, target: HTMLElement) {
+      if (finished) return;
       api = current;
+      clearTimeout(timer);
+      timer = setTimeout(fail, 120_000);
       try {
-        current.ready(() => {
-          if (finished) return;
-          clearTimeout(timer);
-          timer = setTimeout(fail, 120_000);
-          try {
-            widget = current.render(target, {
-              sitekey,
-              action: "guest",
-              appearance: "interaction-only",
-              size: "compact",
-              language: "ja",
-              retry: "never",
-              "refresh-expired": "never",
-              "refresh-timeout": "never",
-              "response-field": false,
-              "before-interactive-callback": () => {
-                frame.height = "150";
-              },
-              callback: finish,
-              "error-callback": () => {
-                fail();
-                return true;
-              },
-              "expired-callback": fail,
-              "timeout-callback": fail,
-              "unsupported-callback": fail,
-            });
-            if (finished) removeWidget();
-          } catch {
+        widget = current.render(target, {
+          sitekey,
+          action: "guest",
+          appearance: "interaction-only",
+          size: "compact",
+          language: "ja",
+          retry: "never",
+          "refresh-expired": "never",
+          "refresh-timeout": "never",
+          "response-field": false,
+          "before-interactive-callback": () => {
+            frame.height = "150";
+          },
+          callback: finish,
+          "error-callback": () => {
             fail();
-          }
+            return true;
+          },
+          "expired-callback": fail,
+          "timeout-callback": fail,
+          "unsupported-callback": fail,
         });
+        if (finished) removeWidget();
       } catch {
         fail();
       }
