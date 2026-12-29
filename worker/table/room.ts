@@ -259,6 +259,27 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
       );
   }
 
+  // 復帰の保存後、WebSocket の受け入れ前に停止すると、新世代の切断通知は届かない。
+  private async reconcileSockets(hand: Hand, at: number, closing?: Attachment) {
+    for (const seat of seats) {
+      if (hand.clock.result) break;
+      const { generation, disconnectedAt } = hand.clock.connections[seat];
+      if (disconnectedAt !== null) continue;
+      if (closing?.seat === seat) {
+        await this.flow.presence(hand, at, closing, "disconnect");
+      } else {
+        const sockets = this.ctx.getWebSockets(seat);
+        if (sockets.some((ws) => attachment(ws)?.generation === generation)) continue;
+        // 同期応答を失った場合、読み戻した世代だけを根拠に旧接続を失効させない。
+        await this.ctx.storage.sync();
+        await this.flow.presence(hand, at, { seat, generation }, "disconnect");
+        for (const ws of sockets) replace(ws);
+      }
+      hand = this.store.load()!;
+    }
+    return hand;
+  }
+
   private async start(room: Room, at: number) {
     if (this.store.load()) return;
     const clock = createClock(crypto.randomUUID(), room.generations);
@@ -302,13 +323,14 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
       }
       return;
     }
-    const hand = this.store.load();
-    if (!hand) {
+    const saved = this.store.load();
+    if (!saved) {
       await this.start(room, at);
       return;
     }
+    const hand = await this.reconcileSockets(saved, at);
     if (hand.clock.result) {
-      await this.finish(hand, "recovery");
+      await this.finish(saved, "recovery");
       return;
     }
     if (unpresented(hand) || (await this.ctx.storage.getAlarm()) === null) {
@@ -585,8 +607,18 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
           return await this.deletion(await request.json<DeletionCommand>());
         if (new URL(request.url).pathname === "/login")
           return await this.login(await request.json<SeatLogin>(), at);
-        if (request.headers.get("Upgrade") === "websocket")
-          return await this.openSocket(JSON.parse(request.headers.get("X-Table-Access")!), at);
+        if (request.headers.get("Upgrade") === "websocket") {
+          try {
+            return await this.openSocket(JSON.parse(request.headers.get("X-Table-Access")!), at);
+          } catch {
+            const saved = this.store.load();
+            if (saved && !saved.clock.result) {
+              const hand = await this.reconcileSockets(saved, Date.now());
+              if (hand.clock.result) await this.finish(saved);
+            }
+            return blocked(503);
+          }
+        }
         if (new URL(request.url).pathname === "/recover") {
           await this.recover(await request.json<RecoveryReservation>(), at);
           return new Response(null, { status: 204 });
@@ -663,11 +695,12 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
       const link = attachment(ws);
       const member = room.lobby.members[link.seat];
       if (
-        member?.sessionGeneration !== undefined &&
-        member.sessionGeneration !== link.sessionGeneration
+        hand.clock.connections[link.seat].generation !== link.generation ||
+        (member?.sessionGeneration !== undefined &&
+          member.sessionGeneration !== link.sessionGeneration)
       )
         return;
-      await this.flow.presence(hand, at, link, "disconnect");
+      await this.reconcileSockets(hand, at, link);
       await this.finish(hand);
     });
   }
@@ -684,14 +717,15 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
         await this.ctx.storage.setAlarm(room.lobby.expiresAt);
         return;
       }
-      const hand = this.store.load();
-      if (!hand) {
+      const saved = this.store.load();
+      if (!saved) {
         await this.start(room, at);
         return;
       }
+      const hand = await this.reconcileSockets(saved, at);
       const result = await this.flow.alarm(hand, at);
       if (result === "ignored" || result === "held") await this.store.resume(this.flow);
-      await this.finish(hand);
+      await this.finish(saved);
     });
   }
 }

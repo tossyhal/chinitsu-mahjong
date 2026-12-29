@@ -7,6 +7,7 @@ import {
   globSync,
   mkdtempSync,
   rmSync,
+  renameSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -43,6 +44,33 @@ before(async () => {
   // 別プロセスが同じポートを使っているときは、そちらにテスト用の登録要求を送らない。
   const marker = crypto.randomUUID();
   writeFileSync(join(directory, "index.html"), `<title>${marker}</title>`);
+  // 一時コピーの卓だけで、接続世代の保存が済んでから同期の応答を失わせる。
+  const entry = join(directory, "worker/entry.ts");
+  renameSync(entry, join(directory, "worker/original.ts"));
+  writeFileSync(
+    entry,
+    `export { default } from "./original.ts";
+    import { GameTable as Table } from "./original.ts";
+    export class GameTable extends Table {
+      async fetch(request) {
+        if (request.headers.get("Upgrade") !== "websocket" || !this.ctx.getWebSockets("B").length)
+          return super.fetch(request);
+        const storage = this.ctx.storage;
+        const lobby = storage.kv.get("room")?.lobby;
+        const name = lobby?.members.B?.nickname;
+        if (lobby?.status !== "starting" || !["復帰保存障害", "復帰巡回待ち"].includes(name))
+          return super.fetch(request);
+        const sync = storage.sync;
+        storage.sync = async () => {
+          await sync.call(storage);
+          if (name === "復帰保存障害") storage.sync = sync;
+          throw Error("sync reply lost");
+        };
+        try { return await super.fetch(request); }
+        finally { storage.sync = sync; }
+      }
+    }`,
+  );
   // 一時DBでだけ、戦績登録の直後に席解放を失敗させる。再送で加算が重なると解放できない。
   appendFileSync(
     join(directory, "worker/accounts/finished.sql"),
@@ -1684,6 +1712,46 @@ test("T10 退出で準備を解除し、削除後に両者の席と招待を残�
   for (const client of [A, B]) assert.equal((await client.call("refresh")).room, null);
   await B.call("preview", { invite }, 404);
   assert.deepEqual(stored(), { room: 0, hand: 0 });
+});
+
+test("T11/T17/T22 復帰の保存直後に同期応答を失っても旧接続に戻さず、元の判断を引き継ぐ", async () => {
+  const { roomId, visitor, a, b, initial, opponent } = await start("復帰保存障害");
+  const previous = initial.snapshot.board.seat === "B" ? initial : opponent;
+  await visitor.connect(roomId).refused();
+  await b.next("replaced");
+  await visitor.connect(roomId, previous.generation).next("replaced");
+  const resumed = visitor.connect(roomId);
+  const current = await resumed.next("snapshot");
+  assert.equal(current.generation, previous.generation + 2);
+  assert.ok(isDeepStrictEqual(current.snapshot, previous.snapshot));
+  const { matchId, handId, version } = current.snapshot;
+  resumed.send({ type: "surrender", matchId, handId, version });
+  assert.equal((await resumed.next("ended")).result.loser, "B");
+  assert.equal((await a.next("ended")).result.loser, "B");
+});
+
+test("T11/T17/T22/T23 同期不能後の巡回または相手の切断で現世代の不在を検出する", async () => {
+  const players = [];
+  for (const inspect of [true, false]) {
+    const { roomId, host, visitor, a, b, initial, opponent } = await start("復帰巡回待ち");
+    const previous = initial.snapshot.board.seat === "B" ? initial : opponent;
+    await visitor.connect(roomId).refused();
+    // 旧接続が残っていても、現世代の接続には数えない。1回の巡回は最大8席。
+    if (inspect) {
+      for (let i = 0; i < 4; i++) await scheduled();
+      await b.next("replaced");
+    }
+    a.close();
+    if (!inspect) await b.next("replaced");
+    await visitor.connect(roomId, previous.generation).next("replaced");
+    players.push(host, visitor);
+  }
+  await delay(11_000);
+  for (const client of players) {
+    const { invalid, room } = await client.call("refresh");
+    assert.ok(room === null && invalid?.reason === "bothMissing");
+    assert.equal((await client.statistics()).overall.scoredGames, 0);
+  }
 });
 
 test("T23 両者の接続を閉じて10秒経過後に卓の無効を確認する", async () => {
