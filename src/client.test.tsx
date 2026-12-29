@@ -252,6 +252,44 @@ it("T13 未ログインからの認証で新規ゲストを作らず招待を引
   expect(app.requests).toHaveLength(5);
 });
 
+it.each(["waiting", "starting"] as const)(
+  "T10/T13 ゲストの招待経由の再開では、招待を照会せず本人の席へ戻る（%s）",
+  async (status) => {
+    const app = setup(`#invite=${token}`);
+    const seated = { ...room, roomId: crypto.randomUUID(), status };
+    app.reply(session);
+    app.reply({ room: seated });
+    await app.client.start();
+    expect(app.replaceState).toHaveBeenCalledWith(null, "", "/");
+    expect(app.requests.map(({ body }) => body)).toEqual([
+      { type: "resume" },
+      { type: "refresh", sessionId: session.sessionId },
+    ]);
+    expect(app.state.preview).toBeNull();
+    expect(app.state.room).toEqual(seated);
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0].protocols).toContain(`r.${seated.roomId}`);
+  },
+);
+
+it("T10/T13 ゲストの席照合が失敗したら招待を照会せず、明示更新で本人の席に戻る", async () => {
+  const app = setup(`#invite=${token}`);
+  app.reply(session);
+  app.reply({}, 503);
+  await app.client.start();
+  expect(app.state.error).not.toBe("");
+  expect(app.state.preview).toBeNull();
+  expect(sockets).toHaveLength(0);
+  app.reply({ room });
+  await app.client.run({ type: "refresh" });
+  expect(app.requests.slice(1).map(({ body }) => body)).toEqual([
+    { type: "refresh", sessionId: session.sessionId },
+    { type: "refresh", sessionId: session.sessionId },
+  ]);
+  expect(app.state.room).toEqual(room);
+  expect(sockets).toHaveLength(1);
+});
+
 it("T13/T17 招待経由でもパスキーで元の席に戻り、別卓の招待は照会しない", async () => {
   const app = setup();
   virtualBrowser();
@@ -538,14 +576,15 @@ it("別タブでの改名後に待機室を開いたときは本人の表示名�
 it("招待確認中・着席中は名前変更を送らず、破棄後の応答も反映しない", async () => {
   const app = setup(`#invite=${token}`);
   app.reply(session);
+  app.reply({ room: null });
   app.reply({ preview });
   await app.client.start();
   await app.client.run(rename);
-  expect(app.requests).toHaveLength(2);
+  expect(app.requests).toHaveLength(3);
   app.reply({ room });
   await app.client.run({ type: "join" });
   await app.client.run(rename);
-  expect(app.requests).toHaveLength(3);
+  expect(app.requests).toHaveLength(4);
   app.client.dispose();
 
   const lobby = setup();
@@ -746,6 +785,7 @@ it.each([
 it("招待を履歴から除き、再開時には確認だけを行い、明示参加で初めて席を要求する", async () => {
   const app = setup(`#invite=${token}`);
   app.reply({ ...session, generation: 99, expiresAt: 10_000 });
+  app.reply({ room: null });
   app.reply({ preview });
   await app.client.start();
   expect(app.replaceState).toHaveBeenCalledWith(null, "", "/");
@@ -756,12 +796,13 @@ it("招待を履歴から除き、再開時には確認だけを行い、明示�
   const { sessionId } = session;
   expect(app.requests).toEqual([
     { path: "/api/session", body: { type: "resume" } },
+    { path: "/api/room", body: { type: "refresh", sessionId } },
     { path: "/api/room", body: { type: "preview", sessionId, invite } },
   ]);
   expect(sockets).toHaveLength(0);
   app.reply({ room });
   await Promise.all([app.client.run({ type: "join" }), app.client.run({ type: "join" })]);
-  expect(app.requests.slice(2)).toEqual([
+  expect(app.requests.slice(3)).toEqual([
     { path: "/api/room", body: { type: "join", sessionId, roomId: preview.roomId, invite } },
   ]);
   for (const [, init] of app.fetch.mock.calls) {
