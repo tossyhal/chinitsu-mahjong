@@ -1,6 +1,7 @@
 import { renderToString } from "solid-js/web";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { AccountDeletionForm } from "../lobby/Lobby";
+import { Rematch, type RematchProps } from "./Rematch";
 import {
   initialResultDeletion,
   Result,
@@ -432,4 +433,157 @@ it("切断理由と各席の勝敗を表示する", () => {
   });
   expect(html).toContain("あなたの勝ち");
   expect(html).toContain("相手の切断");
+});
+
+function rematchProps(overrides: Partial<RematchProps> = {}): RematchProps {
+  return {
+    view: { status: "open", mode: "east", deadline: Date.now() + 30_000 },
+    busy: false,
+    error: "",
+    onAccept: () => {},
+    onDecline: () => {},
+    onRefresh: () => {},
+    onLobby: () => {},
+    ...overrides,
+  };
+}
+
+function renderRematch(props: RematchProps) {
+  return renderToString(() => <Rematch {...props} />).replace(/<!--.*?-->/g, "");
+}
+
+it("T10 反映後だけ再戦を表示し、未指定時と反映待ちの操作を維持する", () => {
+  const rematch = rematchProps();
+  const result = (value: FinishedMatch) =>
+    renderToString(() => (
+      <Result
+        finished={value}
+        busy={false}
+        error=""
+        onRefresh={() => {}}
+        onLobby={() => {}}
+        deletion={{
+          session: { nickname: "自分", sessionId: "session-1" },
+          passkeysAvailable: false,
+          onConfirm: () => {},
+        }}
+        rematch={rematch}
+      />
+    )).replace(/<!--.*?-->/g, "");
+
+  const pending = result(finished);
+  expect(pending).toContain("戦績への反映待ち");
+  expect(pending).toContain("アカウントの削除を申請");
+  expect(pending).not.toContain("再戦する");
+  expect(pending).not.toContain("ロビーに戻る");
+
+  const recorded = result({ ...finished, status: "recorded" });
+  expect(recorded).toContain("戦績に反映しました");
+  expect(recorded).toContain("再戦する");
+  expect(recorded).not.toContain("アカウントの削除を申請");
+  expect(recorded.match(/ロビーに戻る<\/button>/g)).toHaveLength(1);
+  expect(render({ ...finished, status: "recorded" })).toContain("ロビーに戻る");
+});
+
+it("T10 同意前・相手の希望・同意待ちを区別し、辞退とロビー復帰の影響を示す", () => {
+  const open = rematchProps();
+  const cases = [
+    { status: "open", text: "再戦する", absent: "再戦を受ける" },
+    { status: "offered", text: "再戦を受ける", absent: "再戦する" },
+    { status: "waiting", text: "相手の同意待ち", absent: "再戦を受ける" },
+  ] as const;
+  for (const { status, text, absent } of cases) {
+    const html = renderRematch({ ...open, view: { ...open.view, status } });
+    expect(html).toContain(text);
+    expect(html).not.toContain(absent);
+    for (const common of [
+      "東風戦",
+      "双方が同意すると",
+      "辞退する",
+      "ロビーに戻ると再戦を辞退します",
+      "状況を更新",
+      "ロビーに戻る",
+      "（目安）",
+    ])
+      expect(html).toContain(common);
+    if (status === "offered") expect(html).toContain("相手が再戦を希望しています");
+  }
+});
+
+it("T10・T22 再戦の確認中、終了、期限切れ、枠不足、通信失敗を区別する", () => {
+  const cases = [
+    { status: "checking", text: "再戦の状況を確認しています" },
+    { status: "closed", text: "再戦の受付は終了しました" },
+    { status: "expired", text: "再戦の期限が切れました" },
+    { status: "capacity", text: "再戦の受付枠が不足しています" },
+    { status: "unavailable", text: "再戦の状況を確認できませんでした" },
+  ] as const;
+  for (const { status, text } of cases) {
+    const html = renderRematch(rematchProps({ view: { status, mode: null, deadline: null } }));
+    expect(html).toContain(text);
+    expect(html.includes("状況を更新")).toBe(status !== "closed" && status !== "expired");
+    expect(html).toContain("ロビーに戻る");
+    expect(html).not.toContain("再戦する</button>");
+    expect(html).not.toContain("再戦を受ける</button>");
+  }
+  const capacity = renderRematch(
+    rematchProps({ view: { status: "capacity", mode: null, deadline: null } }),
+  );
+  expect(capacity).toContain("状況を更新して再試行");
+  const checking = renderRematch(
+    rematchProps({ view: { status: "checking", mode: null, deadline: null } }),
+  );
+  expect(checking).toContain("ロビーに戻ると再戦を辞退します");
+  const returning = renderRematch(
+    rematchProps({ view: { status: "checking", mode: "east", deadline: null, returning: true } }),
+  );
+  expect(returning).toContain("確認後にロビーへ戻ります");
+  expect(returning).toMatch(/<button[^>]*disabled[^>]*>ロビーに戻る<\/button>/);
+  const unavailable = renderRematch(
+    rematchProps({
+      view: { status: "unavailable", mode: null, deadline: null },
+      error: "通信に失敗しました。<詳細>",
+    }),
+  );
+  expect(unavailable).toContain('role="alert"');
+  expect(unavailable).toContain("通信に失敗しました。&lt;詳細>");
+});
+
+it("T10 残り時間は目安として切り上げ、期限ちょうど以降は同意できない", () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(100_000);
+    const props = rematchProps({ view: { status: "offered", mode: "half", deadline: 105_001 } });
+    const first = renderRematch(props);
+    expect(first).toContain("半荘戦");
+    expect(first).toContain('aria-live="off">残り6秒（目安）');
+    expect(first).not.toMatch(/<button[^>]*disabled[^>]*>再戦を受ける<\/button>/);
+    vi.setSystemTime(105_000);
+    expect(renderRematch(props)).toContain("残り1秒（目安）");
+    vi.setSystemTime(105_001);
+    const atDeadline = renderRematch(props);
+    expect(atDeadline).toContain("残り0秒（目安）");
+    expect(atDeadline).toContain('role="status">受付が終了した可能性があります');
+    expect(atDeadline).toMatch(/<button[^>]*disabled[^>]*>再戦を受ける<\/button>/);
+    expect(atDeadline).toContain("状況を更新");
+    vi.setSystemTime(106_001);
+    expect(renderRematch(props)).toContain("残り0秒（目安）");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("T10 期限が不明なときは同意せず状況を更新できる", () => {
+  const html = renderRematch(
+    rematchProps({ view: { status: "open", mode: "deathmatch", deadline: null } }),
+  );
+  expect(html).toContain("デスマッチ");
+  expect(html).toMatch(/<button[^>]*disabled[^>]*>再戦する<\/button>/);
+  expect(html).toContain("期限を確認できません。状況を更新してください");
+});
+
+it("T10 処理中は同意・辞退・更新・ロビー復帰を無効にする", () => {
+  const html = renderRematch(rematchProps({ busy: true }));
+  for (const label of ["再戦する", "辞退する", "状況を更新", "ロビーに戻る"])
+    expect(html).toMatch(new RegExp(`<button[^>]*disabled[^>]*>${label}</button>`));
 });

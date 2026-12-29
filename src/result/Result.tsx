@@ -3,6 +3,7 @@ import type { Seat } from "../board/protocol";
 import { Settlement } from "../board/Board";
 import { AccountDeletionForm } from "../lobby/Lobby";
 import type { FinishedMatch } from "./protocol";
+import { Rematch, type RematchProps } from "./Rematch";
 import "./result.css";
 
 type ResultDeletion = {
@@ -18,6 +19,7 @@ type ResultProps = {
   onRefresh: () => void;
   onLobby: () => void;
   deletion?: ResultDeletion;
+  rematch?: RematchProps;
 };
 
 export type ResultDeletionContext = Pick<ResultProps, "finished" | "deletion" | "busy" | "error">;
@@ -256,12 +258,24 @@ export function Result(props: ResultProps) {
       <Show
         when={props.finished.status === "pending"}
         fallback={
-          <section>
-            <p>戦績に反映しました。ロビーから新しい部屋を作れます。</p>
-            <button type="button" onClick={props.onLobby}>
-              ロビーに戻る
-            </button>
-          </section>
+          <Show
+            when={props.rematch}
+            fallback={
+              <section>
+                <p>戦績に反映しました。ロビーから新しい部屋を作れます。</p>
+                <button type="button" onClick={props.onLobby}>
+                  ロビーに戻る
+                </button>
+              </section>
+            }
+          >
+            {(rematch) => (
+              <>
+                <p>戦績に反映しました。</p>
+                <Rematch {...rematch()} />
+              </>
+            )}
+          </Show>
         }
       >
         <section aria-live="polite">

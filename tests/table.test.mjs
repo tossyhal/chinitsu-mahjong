@@ -802,7 +802,7 @@ function client(cookie, sessionId, base) {
         "chinitsu-v1",
         `s.${sessionId}`,
         `r.${roomId}`,
-        previous === null ? "open" : `g.${previous}`,
+        previous === null ? "open" : previous === 0 ? "first" : `g.${previous}`,
       ],
     });
     sockets.add(ws);
@@ -1037,13 +1037,14 @@ for (const mode of ["deathmatch", "east", "half"]) {
       assert.ok(!("invitation" in data));
     }
     assert.equal((await rematch(visitor, "accept")).room.roomId, next);
-    const a = host.connect(next),
-      b = visitor.connect(next);
+    const a = host.connect(next, 0),
+      b = visitor.connect(next, 0);
     const [first, second] = await Promise.all([a.next("snapshot"), b.next("snapshot")]);
     assertPrivate(first, second);
     assertPrivate(second, first);
     assert.equal(first.snapshot.matchId, second.snapshot.matchId);
     assert.equal(first.snapshot.handId, second.snapshot.handId);
+    await host.connect(next, 0).next("replaced");
     for (const { snapshot } of [first, second]) {
       assert.notEqual(snapshot.matchId, surrender.matchId);
       assert.notEqual(snapshot.handId, surrender.handId);

@@ -4,6 +4,13 @@ import type { GameMode, Invitation, LobbyCommand, RoomPreview, RoomView } from "
 import { isStatistics, type StatisticsState } from "./lobby/statistics";
 import { passkeysAvailable, usePasskey } from "./passkeys";
 import { isMatchResult, sameMatchResult, type FinishedMatch } from "./result/protocol";
+import {
+  createRematch,
+  isRoomId,
+  readOffer,
+  type RematchView,
+  type RematchChoice,
+} from "./result/rematch-state";
 
 export type State = {
   session: {
@@ -20,6 +27,7 @@ export type State = {
   board: BoardChannelState;
   ended: string | null;
   finished: FinishedMatch | null;
+  rematch: RematchView | null;
   statistics: StatisticsState;
   keySlots: readonly number[] | null;
 };
@@ -125,6 +133,7 @@ export function createClient(onState: (state: State) => void) {
   let disposed = false;
   let request: { controller: AbortController; type: ClientCommand["type"] } | null = null;
   let statisticsRequest: AbortController | null = null;
+  let rematch: ReturnType<typeof createRematch> | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let generation: number | null = null;
   let connectionId: string | null = null;
@@ -141,6 +150,7 @@ export function createClient(onState: (state: State) => void) {
     board: channel.state,
     ended: null,
     finished: null,
+    rematch: null,
     statistics: { status: "closed" },
     keySlots: null,
   };
@@ -176,6 +186,8 @@ export function createClient(onState: (state: State) => void) {
   }
 
   function reset(change: Partial<State> = {}) {
+    rematch?.dispose();
+    rematch = undefined;
     cancelStatistics();
     disconnect();
     channel = createBoardChannel(onBoard);
@@ -187,10 +199,62 @@ export function createClient(onState: (state: State) => void) {
       board: channel.state,
       ended: null,
       finished: null,
+      rematch: null,
       statistics: { status: "closed" },
       keySlots: null,
       ...change,
     });
+  }
+
+  function offerRematch(roomId: string, initial?: RematchView) {
+    const session = state.session;
+    if (!session || !isRoomId(roomId)) return;
+    const seat = state.finished?.seat;
+    rematch = createRematch(
+      roomId,
+      {
+        send: (choice, signal) =>
+          post(
+            "/api/room",
+            {
+              type: "rematch",
+              roomId,
+              sessionId: session.sessionId,
+              choice,
+            },
+            signal,
+            "no-store",
+          ),
+        show: (view, busy, error) => update({ rematch: view, busy, error }),
+        leave: () => reset({ busy: false, error: "" }),
+        unauthorized: () =>
+          reset({
+            session: null,
+            busy: false,
+            error: "セッションが切れました。更新してください。",
+          }),
+        start(id, value, mode) {
+          const room = roomFrom(value);
+          if (
+            !room ||
+            room.roomId !== id ||
+            room.status !== "starting" ||
+            !room.ready.A ||
+            !room.ready.B ||
+            (seat && room.seat !== seat) ||
+            (mode && room.mode !== mode) ||
+            room.names.B === null
+          )
+            throw new Error();
+          const nickname = room.seat === "A" ? room.names.A : room.names.B;
+          reset({ room, session: { ...session, nickname }, busy: false, error: "" });
+          // 別タブで既に接続していたら、自動照会でその席を奪い返さない。
+          connect(0);
+        },
+      },
+      initial,
+    );
+    rematch.begin();
   }
 
   function onBoard(board: BoardChannelState) {
@@ -227,7 +291,7 @@ export function createClient(onState: (state: State) => void) {
     if (connection === "disconnected" && socket?.readyState === 1) socket.close();
   }
 
-  function connect(previous: number | null) {
+  function connect(previous: number | null, firstRetries = 0) {
     const { session, room } = state;
     if (disposed || !session || !room || socket || state.ended) return;
     clearTimeout(retry);
@@ -240,7 +304,7 @@ export function createClient(onState: (state: State) => void) {
         "chinitsu-v1",
         `s.${session.sessionId}`,
         `r.${room.roomId}`,
-        previous === null ? "open" : `g.${previous}`,
+        previous === null ? "open" : previous === 0 ? "first" : `g.${previous}`,
       ]);
     } catch {
       update({ error: offline });
@@ -286,7 +350,10 @@ export function createClient(onState: (state: State) => void) {
           if (message.type === "pending") {
             channel.clearPending();
             update({ finished, busy: false, error: "" });
-          } else reset({ finished, busy: false, error: "" });
+          } else {
+            reset({ finished, busy: false, error: "" });
+            offerRematch(room.roomId);
+          }
         } else if (message.type === "ended" && state.finished?.status !== "pending") {
           const ended = invalidEnding(message.result);
           if (ended) {
@@ -350,12 +417,17 @@ export function createClient(onState: (state: State) => void) {
       if (socket !== ws) return;
       socket = null;
       connectionId = null;
-      const last = generation;
-      if (last === null || event.code === 1008) {
+      const last = generation ?? (previous === 0 ? 0 : null);
+      if (
+        last === null ||
+        (last === 0 && firstRetries >= 2) ||
+        event.code === 1008 ||
+        event.code === 4001
+      ) {
         update({ error: offline });
         return;
       }
-      retry = setTimeout(() => connect(last), 1000);
+      retry = setTimeout(() => connect(last, last === 0 ? firstRetries + 1 : 0), 1000);
       update({ error: "切断されました。再接続しています。" });
     });
   }
@@ -585,6 +657,10 @@ export function createClient(onState: (state: State) => void) {
     if (disposed || state.busy) return;
     const { type } = command;
     const { room, preview, session } = state;
+    if (rematch) {
+      if (type === "refresh") await rematch.respond("status");
+      return;
+    }
     if (type === "requestDeletion" || type === "deleteAccount") return deleteAccount(type);
     if (state.finished?.status === "pending" && type !== "refresh") return;
     if (type === "closePasskeys") {
@@ -656,11 +732,24 @@ export function createClient(onState: (state: State) => void) {
         update({ session: guest, ended: null });
         if (type === "guest" && !invite) return;
       }
+      const sendRoom = () => post("/api/room", { type, sessionId, ...target }, signal);
+      const loadRoom = async () => {
+        try {
+          return await sendRoom();
+        } catch (cause) {
+          // 席なし照会と再戦成立の競合。状態変更は再送しない。
+          if (
+            type === "refresh" &&
+            cause instanceof Response &&
+            cause.status === 409 &&
+            !signal.aborted
+          )
+            return sendRoom();
+          throw cause;
+        }
+      };
       // 招待URLからの再開でも、認証方法を問わず本人の席への復帰を優先する。
-      const existing =
-        invite && type === "refresh" && !preview
-          ? await post("/api/room", { type, sessionId, ...target }, signal)
-          : null;
+      const existing = invite && type === "refresh" && !preview ? await loadRoom() : null;
       signal.throwIfAborted();
       if (invite && (type === "preview" || type === "guest" || existing?.room === null)) {
         const data = await post("/api/room", { type: "preview", sessionId, invite }, signal);
@@ -684,7 +773,7 @@ export function createClient(onState: (state: State) => void) {
         });
         return;
       }
-      const data = existing ?? (await post("/api/room", { type, sessionId, ...target }, signal));
+      const data = existing ?? (await loadRoom());
       signal.throwIfAborted();
       if (data.room === null) {
         if (type === "refresh" && data.finished != null) {
@@ -692,6 +781,9 @@ export function createClient(onState: (state: State) => void) {
             !object(data.finished) ||
             (data.finished.seat !== "A" && data.finished.seat !== "B") ||
             (room && data.finished.seat !== room.seat) ||
+            (data.finished.roomId !== undefined &&
+              (!isRoomId(data.finished.roomId) ||
+                (room && data.finished.roomId !== room.roomId))) ||
             !isMatchResult(data.finished.result)
           )
             throw new Error();
@@ -711,6 +803,18 @@ export function createClient(onState: (state: State) => void) {
             },
             error: "",
           });
+          const previous = data.finished.roomId ?? room?.roomId;
+          if (isRoomId(previous)) offerRematch(previous);
+          return;
+        }
+        if (type === "refresh" && object(data.rematch) && !data.invalid) {
+          const previous = data.rematch.roomId;
+          if (!isRoomId(previous) || (room && (previous !== room.roomId || data.released !== true)))
+            throw new Error();
+          const initial = readOffer(data, previous);
+          if (!initial.mode) throw new Error();
+          reset({ error: "" });
+          offerRematch(previous, initial);
           return;
         }
         const ended = type === "refresh" ? invalidEnding(data.invalid) : null;
@@ -847,6 +951,7 @@ export function createClient(onState: (state: State) => void) {
       state.room ||
       state.preview ||
       state.finished ||
+      state.rematch ||
       (state.statistics.status !== "closed" && state.statistics.status !== "error")
     )
       return;
@@ -901,11 +1006,16 @@ export function createClient(onState: (state: State) => void) {
     surrender(input: SurrenderInput) {
       return state.finished ? false : channel.surrender(input);
     },
+    rematch(choice: RematchChoice) {
+      return rematch?.respond(choice);
+    },
     dismissResult() {
+      if (rematch) return rematch.respond("lobby");
       if (state.finished?.status === "recorded") update({ finished: null });
     },
     dispose() {
       disposed = true;
+      rematch?.dispose();
       cancelRequest();
       cancelStatistics();
       disconnect();

@@ -1,0 +1,184 @@
+import type { GameMode } from "../lobby/protocol";
+
+export type RematchView = {
+  status:
+    | "checking"
+    | "open"
+    | "offered"
+    | "waiting"
+    | "closed"
+    | "expired"
+    | "capacity"
+    | "unavailable";
+  mode: GameMode | null;
+  deadline: number | null;
+  returning?: boolean;
+};
+
+export type RematchChoice = "status" | "accept" | "decline";
+type Reply = Record<string, unknown>;
+
+export function isRoomId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)
+  );
+}
+
+export function readOffer({ rematch, serverNow }: Reply, previousRoom: string): RematchView {
+  if (
+    !rematch ||
+    typeof rematch !== "object" ||
+    typeof serverNow !== "number" ||
+    !Number.isSafeInteger(serverNow) ||
+    serverNow < 0
+  )
+    throw new Error();
+  const { status, roomId, mode, expiresAt } = rematch as Reply;
+  if (status === "expired" || status === "closed") return { status, mode: null, deadline: null };
+  if (
+    (status !== "waiting" && status !== "offered" && status !== "open") ||
+    roomId !== previousRoom ||
+    (mode !== "deathmatch" && mode !== "east" && mode !== "half") ||
+    typeof expiresAt !== "number" ||
+    !Number.isSafeInteger(expiresAt) ||
+    expiresAt < 0 ||
+    expiresAt > serverNow + 60_000
+  )
+    throw new Error();
+  return { status, mode, deadline: Date.now() + Math.max(0, expiresAt - serverNow) };
+}
+
+type Handlers = {
+  send: (choice: RematchChoice, signal: AbortSignal) => Promise<Reply>;
+  show: (view: RematchView, busy: boolean, error: string) => void;
+  start: (id: string, room: unknown, mode: GameMode | null) => void;
+  unauthorized: () => void;
+  leave: () => void;
+};
+
+export function createRematch(previousRoom: string, handlers: Handlers, initial?: RematchView) {
+  let view: RematchView = initial ?? { status: "checking", mode: null, deadline: null };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let controller: AbortController | undefined;
+  let busy = false;
+  let leaving = false;
+  let disposed = false;
+  let error = "";
+  // 有効な同意がD1に届く前に期限の照会が追い越すことがある。受付は延ばさず、成立だけを追う。
+  const settlementMs = 10_000;
+  const retryUntil = Date.now() + 60_000 + settlementMs;
+  // 再読み込み後の最初の照会では、直前の端末が同意済みかまだ分からない。
+  let checkUntil = (initial?.deadline ?? Date.now()) + settlementMs;
+
+  function cancel() {
+    clearTimeout(timer);
+    controller?.abort();
+    controller = undefined;
+  }
+
+  function schedule() {
+    if (disposed || view.status === "closed" || view.status === "expired") return;
+    const now = Date.now();
+    if (view.status === "unavailable" && now >= retryUntil) return;
+    const period =
+      view.status === "unavailable"
+        ? 1000
+        : view.status === "waiting" || view.status === "checking"
+          ? 2000
+          : 5000;
+    const remaining = view.deadline === null ? period : view.deadline - now;
+    const delay = remaining > 0 ? Math.min(period, remaining) : period;
+    timer = setTimeout(() => void respond("status", true), delay);
+  }
+
+  async function respond(action: RematchChoice | "lobby", automatic = false) {
+    if (disposed || busy) return;
+    if (view.status === "closed" || view.status === "expired") {
+      if (action === "lobby") handlers.leave();
+      return;
+    }
+    if (
+      action === "accept" &&
+      (!view.deadline ||
+        view.deadline <= Date.now() ||
+        !["open", "offered", "capacity"].includes(view.status))
+    )
+      return;
+    cancel();
+    const choice = action === "lobby" ? "decline" : action;
+    if (!automatic) error = "";
+    if (action !== "status") leaving = action === "lobby";
+    const current = new AbortController();
+    controller = current;
+    busy = choice !== "status";
+    if (busy) handlers.show(view, true, "");
+    const timeout = setTimeout(() => current.abort(), 4000);
+    try {
+      const data = await handlers.send(choice, current.signal);
+      if (current !== controller) return;
+      current.signal.throwIfAborted();
+      const reply = data.rematch as Reply | undefined;
+      if (reply?.status === "started") {
+        if (!isRoomId(reply.roomId) || reply.roomId === previousRoom) throw new Error();
+        handlers.start(reply.roomId, data.room, view.mode);
+        return;
+      }
+      if (reply?.status === "capacity" && choice === "accept") {
+        checkUntil = 0;
+        view = { ...view, status: "capacity" };
+      } else {
+        const next = readOffer(data, previousRoom);
+        if (next.mode && view.mode && next.mode !== view.mode) throw new Error();
+        if (next.deadline !== null) checkUntil = next.deadline + settlementMs;
+        if (next.status === "expired" && Date.now() < checkUntil) {
+          view = { ...view, status: "checking", deadline: null, returning: leaving };
+          return;
+        }
+        if (next.status === "closed" || next.status === "expired") {
+          error = "";
+          if (leaving) {
+            handlers.leave();
+            return;
+          }
+        }
+        if (leaving) {
+          leaving = false;
+          error = "辞退を確認できませんでした。もう一度ロビーに戻ってください。";
+        }
+        view = next;
+      }
+    } catch (cause) {
+      if (current !== controller) return;
+      if (cause instanceof Response && cause.status === 401) {
+        handlers.unauthorized();
+        return;
+      }
+      // 同意や辞退の応答だけが失われた可能性がある。自動で送るのは照会だけ。
+      view = { ...view, status: "unavailable", returning: false };
+      if (cause instanceof Response && cause.status === 429)
+        error = "操作が続いています。少し待ってからお試しください。";
+    } finally {
+      clearTimeout(timeout);
+      if (controller === current) {
+        controller = undefined;
+        busy = false;
+        handlers.show(view, false, error);
+        schedule();
+      }
+    }
+  }
+
+  return {
+    begin() {
+      handlers.show(view, false, "");
+      if (initial) schedule();
+      else void respond("status");
+    },
+    respond,
+    dispose() {
+      disposed = true;
+      cancel();
+    },
+  };
+}
