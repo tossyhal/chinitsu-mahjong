@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
+import { randomInt } from "node:crypto";
 import {
   appendFileSync,
   cpSync,
@@ -21,6 +22,7 @@ const origin = "http://127.0.0.1:8787";
 const directory = mkdtempSync(join(tmpdir(), "chinitsu-table-"));
 let server;
 const sockets = new Set();
+const waitingCode = String(randomInt(1_000_000)).padStart(6, "0");
 
 before(async () => {
   const wasm = "engine-wasm/target/wasm32-unknown-unknown/release/chinitsu_engine_wasm.wasm";
@@ -136,6 +138,19 @@ before(async () => {
       AND EXISTS (SELECT 1 FROM seat_reservations WHERE player_id = NEW.player_id)
       AND NOT EXISTS (SELECT 1 FROM players WHERE nickname = '交代再開')
     BEGIN SELECT RAISE(ABORT, 'login unavailable'); END;
+    -- 卓に未到着の予約から復帰させ、30分の待機期限のうち最後の5秒だけを試す。
+    CREATE TRIGGER near_expiry AFTER INSERT ON players WHEN NEW.nickname = '待機期限直前'
+    BEGIN
+      INSERT INTO seat_reservations (room_id, reservation_id, player_id, seat, expires_at, token_hash, code)
+      VALUES ('${crypto.randomUUID()}', '${crypto.randomUUID()}', NEW.player_id, 'A',
+        CAST(unixepoch('subsec') * 1000 AS INTEGER) + 5000, randomblob(32), '${waitingCode}');
+    END;
+    CREATE TRIGGER short_session AFTER INSERT ON sessions
+    WHEN NEW.player_id IN (SELECT player_id FROM players WHERE nickname = '認証期限直前')
+    BEGIN
+      UPDATE sessions SET expires_at = CAST(unixepoch('subsec') * 1000 AS INTEGER) + 5000
+      WHERE session_id = NEW.session_id;
+    END;
     CREATE TRIGGER stale_waiting_time AFTER INSERT ON players WHEN NEW.nickname = '期限経過'
     BEGIN
       UPDATE seat_reservations SET expires_at = 0
@@ -233,6 +248,44 @@ const local = "http://localhost:8787";
 const session = (body, cookie = "", status = 200) => post("session", body, cookie, status, local);
 const pass = (body, cookie = "", status = 200) => post("passkey", body, cookie, status, local);
 const pair = (response) => response.headers.get("Set-Cookie").split(";", 1)[0];
+
+test("T10 両席が接続して準備中でも元の待機期限で失効し、戦績を付けずに席を解放する", async () => {
+  const visitor = await guest("相手");
+  const host = await guest("待機期限直前");
+  const { room, stored } = await trackTable(() => host.call("refresh"));
+  const { roomId, expiresAt } = room;
+  const invite = { code: waitingCode };
+  const { room: joined } = await visitor.call("join", { roomId, invite });
+  assert.equal(joined.expiresAt, expiresAt);
+  const { revision } = joined;
+  const a = host.connect(roomId);
+  const b = visitor.connect(roomId);
+  const [left, right] = await Promise.all([a.next("lobby"), b.next("lobby")]);
+  await host.call("ready", { roomId, revision, connectionId: left.connectionId });
+  for (const socket of [a, b]) {
+    const { room } = await socket.next("lobby");
+    assert.ok(room.ready.A && !room.ready.B);
+    assert.equal(room.expiresAt, expiresAt);
+  }
+  const remaining = expiresAt - Date.now();
+  assert.ok(remaining > 0 && remaining <= 5000);
+  // 更新要求で失効させず、両席でAlarmによる通知を待つ。
+  await Promise.all(
+    [a, b].map(async (socket) => {
+      const expired = await socket.next("lobby", remaining + 4000);
+      assert.ok(Date.now() >= expiresAt);
+      assert.equal(expired.room.status, "expired");
+      assert.equal(expired.room.expiresAt, expiresAt);
+    }),
+  );
+  await visitor.call("ready", { roomId, revision, connectionId: right.connectionId }, 409);
+  await visitor.call("preview", { invite }, 404);
+  for (const client of [host, visitor]) {
+    assert.ok((await client.call("refresh")).room === null);
+    assert.equal((await client.statistics()).overall.scoredGames, 0);
+  }
+  assert.deepEqual(stored(), { room: 0, hand: 0 });
+});
 
 test("T22 デスマッチの再局で他卓の受付を見直し、集計障害中も再配牌・精算する", async () => {
   const { a, b, active, initial, visitor } = await start();
@@ -711,11 +764,11 @@ function client(cookie, sessionId, base) {
       sockets.delete(ws);
       wake?.();
     };
-    async function next(type) {
+    async function next(type, timeout = 4000) {
       while (!messages.length) {
         if (ws.readyState === WebSocket.CLOSED) throw Error(`closed before ${type}`);
         await new Promise((resolve, reject) => {
-          const timer = setTimeout(() => reject(Error(`missing ${type}`)), 4000);
+          const timer = setTimeout(() => reject(Error(`missing ${type}`)), timeout);
           wake = () => {
             clearTimeout(timer);
             resolve();
@@ -723,7 +776,10 @@ function client(cookie, sessionId, base) {
         });
       }
       const msg = messages.shift();
-      assert.ok(msg.type === type, `expected ${type}`);
+      if (msg.type !== type) {
+        const known = ["lobby", "snapshot", "held", "replaced", "rejected", "pending", "ended"];
+        assert.fail(`expected ${type}, got ${known.includes(msg.type) ? msg.type : "unknown"}`);
+      }
       return msg;
     }
     function refused() {
@@ -1215,6 +1271,28 @@ test("T13 本人の戦績は現セッションでのみ取得でき、別のID�
     east: empty,
     half: empty,
   });
+});
+
+test("T13/T21 対戦中に期限を過ぎたセッションは接続済みでも降参と再接続ができない", async () => {
+  const { roomId, host, visitor, a, b, initial } = await start("認証期限直前");
+  const { expiresAt } = await visitor.session("resume");
+  const { matchId, handId, version, decision } = initial.snapshot;
+  const surrender = { type: "surrender", matchId, handId, version };
+  const remaining = expiresAt - Date.now();
+  assert.ok(remaining > 0 && remaining <= 5000 && expiresAt < decision.deadline);
+  await delay(remaining + 1);
+  b.send(surrender);
+  assert.ok(isDeepStrictEqual(await b.next("replaced"), { type: "replaced" }));
+  await visitor.session("resume", {}, 401);
+  await visitor.call("refresh", {}, 401);
+  await visitor.connect(roomId).refused();
+  a.send(surrender);
+  const { result } = await a.next("ended");
+  assert.equal(result.kind, "surrender");
+  assert.equal(result.loser, "A");
+  const { overall } = await host.statistics();
+  assert.equal(overall.losses, 1);
+  assert.equal(overall.scoredGames, 1);
 });
 
 test("T10/T12/T17 実卓の引き継ぎ・重複送信・席別の精算", async () => {
