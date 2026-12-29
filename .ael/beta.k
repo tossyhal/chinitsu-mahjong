@@ -41,6 +41,14 @@ impl.Bind(ref.component("accounts")) {
     code = [impl.file("worker/accounts/beta-capacity.sql", "ゲストと待機室の新設件数を、各作成と同じSQL文でUTC日ごとに計上する。")]
 }
 
+impl.Bind(ref.requirement("t22")) {
+    verified_by = [
+        impl.file("worker/accounts/beta-capacity.test.ts", "新規発行と待機室の上限に達しても、参加・開始・次局・精算・再戦を妨げない。")
+        impl.file("worker/trial.test.ts", "通常枠の超過時は復帰用の予備枠を先に確認する。")
+        impl.file("worker/abuse.test.ts", "復帰用の頻度制限が故障したときは本人確認に進む。")
+    ]
+}
+
 impl.Bind(ref.constraint("free_plan")) {
     verified_by = [impl.file("worker/accounts/beta-capacity.test.ts", "ゲストと待機室の新設枠を別接続の競合・日替わり・停止・再試行・再戦を含めて検査する。")]
     unverified = [impl.Gap { reason = "使用量の手動確認には標本誤差と遅延があり、実残量に基づく自動停止やDOの全資源の集計は行わない。" }]

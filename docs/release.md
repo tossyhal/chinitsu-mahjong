@@ -127,6 +127,20 @@ PRのCI（[`.github/workflows/spec.yml`](../.github/workflows/spec.yml)、[`.git
 - **配信前後の確認**：未コミットの変更がなく `main` がリモートの先端と一致することを確認し、`mise run build-wasm` で裁定エンジンを作り直します。試遊用の環境変数を設定し、`cf deploy --dry-run --no-provision` で成果物を確認します。初回は `closed` で配信し、未認証のページ・API・WebSocketがAccessで遮断され、プレビューURLが無効なことを確認してから `players` または `guarded`（`--secrets-file` 指定）へ切り替えます。切替後も同じ検査をします。運用中の受付停止には `matches=0` を使い、進行卓が残る間は `closed` にしません。
 - **参加者への案内**：利用前にAccess許可が必要です。別端末は別ゲスト扱いとなり、招待URLが開けないときは6桁コードを使います。Accessの有効期間は試遊時間より長く設定し、期限が近い場合は対戦前に再認証します。期限切れで再接続できない場合は、ページ自体を再読み込みしてメールで再認証してください。切断の猶予は延長されません。実機でも期限切れからの復帰を確認します。
 
+#### 既存の試遊用D1を `guarded` に移行するとき
+
+1. Accessを維持し、専用D1の移行履歴が `0022` まで一致すること、席予約がないことを確認します。DBは作り直しません。
+2. `0001`〜`0022` と同じ移行ディレクトリに `0023_beta-capacity.sql` を追加し、`cf d1 migrations apply` で未適用分だけを反映します。移行当日は適用後の新設分から計上します。
+3. `cf d1 query` で次のSQLを実行します。移行履歴・上限・トリガーを確認できない場合は、配信を中止します。既存の停止値や集計件数は上書きしません。
+
+```sql
+SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1;
+SELECT guest_limit, room_limit FROM beta_capacity WHERE id = 1;
+SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name GLOB 'beta_*' ORDER BY name;
+```
+
+移行名は `0023_beta-capacity.sql`、初期上限は `50` と `100` です。トリガーは `beta_capacity_monotonic`、`beta_capacity_no_delete`、`beta_capacity_no_replace`、`beta_count_guest`、`beta_count_room` の5件を確認します。
+
 ### 現状のローカル専用設定と本番用に確認が必要な項目
 
 | 領域 | 現状（ローカル既定・本番未設定） | 本番公開前に確認・対応が必要な項目 |
@@ -157,6 +171,8 @@ PRのCI（[`.github/workflows/spec.yml`](../.github/workflows/spec.yml)、[`.git
 - **容量による受付制限（ローカル模擬のみ検証済）**：UTC 0時（日本時間9時）を日次区切りとし、部屋作成時・準備確定による開始保存前・再戦同意時に、待機中・未確定を含む同時卓数、日次総開始数、資源別余裕（日初 `remaining` − 当日開始分 − 当日次局分 − 固定 `reserved`）を検査します。進行中の卓の復帰・操作・配牌・精算・終了処理は新規上限とは別扱いです。
 - **現時点の制限**：実サービスの残量自動取得と本番の停止点は未対応です。無料枠が枯渇するとDOの起動やD1クエリが失敗し得るため、枯渇後の最終書き込みを前提にせず、下記の復旧手順に従います。枠切れや障害で続行不能な対戦をプレイヤーの切断負けとして扱わず、確定済みの結果の有無を先に照合します。
 
+- **公開前検証**：`guarded` は拠点・IP別にAPIと接続開始を毎分180回、新規ゲストの安全確認を毎分5回に制限します（概算、復帰予備は§5）。`0023` 適用後の新規ゲストはUTC日50人、待機室の新設は同100回までです。
+
 ### 予算の更新と新規受付の停止
 
 `admission_capacity.budget` が `NULL` なら容量による制限はありません。公開時にこの状態で運用しないでください。予算を設定した後は**毎日UTC 0時に日付を更新**し、更新失敗を検知できるようにします。当日と異なる日付や不正な予算では作成・開始・再戦が止まります。停止を解消するために `NULL` に戻してはいけません。
@@ -164,6 +180,22 @@ PRのCI（[`.github/workflows/spec.yml`](../.github/workflows/spec.yml)、[`.git
 - 必須項目は `day`（Unix時刻の秒数を86,400で割り切り捨て）、`matches`（日次上限）、`tables`（同時卓上限）、空でない `resources` 配列です。
 - 各資源には `remaining`（日初の値）、`reserved`、`perMatch`（正の整数）、`perResume` が必須です。`perNextHand` は省略時0。数値はすべて非負の安全な整数とします。復帰用の予備費は `reserved` にも見込みます。
 - 当日の正しい予算で `matches` を0にする方法は新規受付を止める候補です。既存卓の全書き込みを止める操作ではなく、本番では未検証です。D1の枠が尽きると予算自体を書き換えられないため、枯渇前に止める手段と、D1に依存しない緊急停止手順を用意します。
+
+#### 検証用の新規受付を止める・再開する（移行 `0023` 以降）
+
+`mise run usage` が警告したら他用途を含めた残量と進行卓を確認します。余裕を確認できない場合、承認を得て専用D1で次を実行し、両行の値を照合します。`matches` だけでは新規ゲストを止められません。いずれの停止値も日付をまたいで残ります。
+
+```sql
+UPDATE beta_capacity SET guest_limit = 0, room_limit = 0 WHERE id = 1;
+UPDATE admission_capacity SET budget = json_set(budget, '$.matches', 0) WHERE id = 1;
+```
+
+再開は原因解消・残量・当日の予算・進行卓の状態を確認して承認を得てから行います。停止前が初期上限だった場合の例です。件数や日付はリセットしません。
+
+```sql
+UPDATE admission_capacity SET budget = json_set(budget, '$.matches', 10) WHERE id = 1;
+UPDATE beta_capacity SET guest_limit = 50, room_limit = 100 WHERE id = 1;
+```
 
 ### データ保持と清掃の制約
 

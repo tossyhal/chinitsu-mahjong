@@ -461,8 +461,14 @@
         "tests/table.test.mjs": {
           "content_hash": "0ce1fe478bf44762e2e246c283e9d4a79ffa0c7f091c0b17df01bc1c3cbb71f6"
         },
+        "worker/abuse.test.ts": {
+          "content_hash": "c41d7a0479961bd750a9ee6ba31db23e4a71029b91f7bdb1677ce59e1db387c1"
+        },
         "worker/accounts/admission.test.ts": {
           "content_hash": "1095be89eb8d73d67113e40284caabd5a24a282e5fd087c088e2e3b32f67f60f"
+        },
+        "worker/accounts/beta-capacity.test.ts": {
+          "content_hash": "f5bbfcc1e5b919cb87183c70ba716f3cd155bc078fc0147c1271ff22b53666e1"
         },
         "worker/accounts/capacity.test.ts": {
           "content_hash": "309bc75d2bae0e17f1493cba99b9268cd70d62adf8b64d9739268473a002583c"
@@ -490,6 +496,9 @@
         },
         "worker/table/hand.wasm.test.mts": {
           "content_hash": "3acc4c99c97c689cd0205b8aadf9d14a4754636ba7cd4c0431a7bc0074a40c22"
+        },
+        "worker/trial.test.ts": {
+          "content_hash": "a333d52a29a7fcf60442f873a824b1ebffd364f7f33dc696fbbe42c79051d838"
         }
       }
     },
