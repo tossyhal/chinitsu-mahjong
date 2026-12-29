@@ -2,12 +2,25 @@ import ael.impl
 import ael.ref
 
 impl.Bind(ref.component("client")) {
-    owns = [impl.glob("src/**"), impl.glob("vite.config.ts"), impl.glob("vitest.config.ts")]
+    owns = [impl.glob("src/**"), impl.glob("index.html"), impl.glob("public/**"), impl.glob("vite.config.ts"), impl.glob("vitest.config.ts")]
     code = [
+        impl.file("index.html", "アプリの起動と端末向けアイコン・マニフェストの参照。")
+        impl.file("public/manifest.webmanifest", "ホーム起動時のパス、表示方式、縦横の指定とアイコン。")
         impl.file("src/index.tsx", "Solid の起動点。")
         impl.file("src/App.tsx", "セッション確認、仮ロビー、席別の対局盤を接続状態に応じて切り替える。")
     ]
-    verified_by = [impl.file("src/App.test.tsx", "仮画面の見出しと開発中の案内を確認する。")]
+    verified_by = [
+        impl.file("src/App.test.tsx", "仮画面の見出しと開発中の案内を確認する。")
+        impl.file("src/pwa.test.tsx", "アプリの起動指定とホーム画面用のPNGを検査する。")
+    ]
+}
+
+impl.Bind(ref.requirement("t14")) {
+    verified_by = [impl.file("src/pwa.test.tsx", "縦横を固定しない単独起動、招待を含まない起動パス、アイコンの実寸を確認する。")]
+    unverified = [
+        impl.Gap { reason = "§3.4の縦横の卓配置と画面端の余白は未実装。実機のインストール、ホーム起動、回転、オフライン時の挙動は未検証。" }
+        impl.Gap { reason = "起動中のPWAに招待が同一文書内の移動として渡された場合の処理は未対応。端末ごとのリンクの開き方も未検証。" }
+    ]
 }
 
 impl.Bind(ref.component("gateway")) {
