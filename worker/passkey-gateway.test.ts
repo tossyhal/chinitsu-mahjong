@@ -27,6 +27,41 @@ it("T13/T21 パスキーは指定の開発元と同一サイトのJSON要求に�
   expect((await send(login)).status).toBe(503);
 });
 
+it("T21 戦績反映待ちの退会は卓と本人を必須にし、再認証の送信元を限定する", async () => {
+  const base = { sessionId: crypto.randomUUID(), roomId: crypto.randomUUID() };
+  const guest = { ...base, confirmed: true };
+  function submit(body: object, from = origin, headers = {}) {
+    return gateway.fetch(
+      new Request(`${from}/api/deletion`, {
+        method: "POST",
+        headers: {
+          Origin: from,
+          "Content-Type": "application/json",
+          "X-Chinitsu": "1",
+          ...headers,
+        },
+        body: JSON.stringify(body),
+      }),
+    );
+  }
+  expect((await submit(guest, origin, { Origin: "https://other.example" })).status).toBe(403);
+  expect((await submit(guest, origin, { "X-Chinitsu": "" })).status).toBe(403);
+  expect((await submit(base, "http://127.0.0.1:8787")).status).toBe(403);
+  expect((await submit(guest, "http://127.0.0.1:8787")).status).toBe(503);
+  for (const fields of [
+    { sessionId: null },
+    { roomId: undefined },
+    { confirmed: false },
+    { seat: "A" },
+    { playerId: "other" },
+    { reservationId: "other" },
+  ])
+    expect((await submit({ ...guest, ...fields })).status).toBe(400);
+  expect((await submit({ ...base, response: {} })).status).toBe(400);
+  expect((await submit({ ...base, response: {}, challenge: "" })).status).toBe(400);
+  expect((await submit(base)).status).toBe(503);
+});
+
 it("T21 鍵管理は本人のセッションと用途ごとの項目だけを受け付ける", async () => {
   const sessionId = crypto.randomUUID();
   const proof = { challenge: "a".repeat(43), response: {} };

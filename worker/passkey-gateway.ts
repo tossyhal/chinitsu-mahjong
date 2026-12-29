@@ -11,6 +11,7 @@ import { isoBase64URL } from "@simplewebauthn/server/helpers";
 import {
   consumeDeletionChallenge,
   deleteAccount,
+  deletionKeys,
   issueDeletionChallenge,
 } from "./accounts/deletion.ts";
 import { authenticateGuest, type Guest } from "./accounts/guests.ts";
@@ -31,6 +32,7 @@ import {
   registerPasskey,
 } from "./accounts/passkeys.ts";
 import { currentSeat } from "./accounts/seats.ts";
+import type { DeletionCommand } from "./table/room.ts";
 import { command, passkeyOrigin, reply, sessionView } from "./gateway.ts";
 
 const rpID = new URL(passkeyOrigin).hostname;
@@ -221,6 +223,58 @@ async function manageKeys(
   if (!result) return reply(409);
   const session = sessionView(result.guest, true);
   return reply(200, options ? { session, options } : session, result.cookie);
+}
+
+export async function pendingDeletion(
+  request: Request,
+  db: D1Database | undefined,
+  ctx?: ExecutionContext,
+): Promise<Response> {
+  const input = await command(request, 32_768);
+  if (input instanceof Response) return input;
+  const { sessionId, roomId, challenge, response } = input;
+  const size = Object.keys(input).length;
+  if (typeof sessionId !== "string" || typeof roomId !== "string") return reply(400);
+  const guestOnly = size === 3 && input.confirmed === true;
+  const start = size === 2;
+  if (!guestOnly && !start && (size !== 4 || !validChallenge(challenge) || !("response" in input)))
+    return reply(400);
+  if (!guestOnly && new URL(request.url).origin !== passkeyOrigin) return reply(403);
+  if (!db || !ctx) return reply(503);
+  const guest = await authenticateGuest(db, request.headers.get("Cookie"), Date.now());
+  if (!guest || guest.sessionId !== sessionId) return reply(401);
+  const seat = await currentSeat(db, guest.playerId);
+  if (!seat?.confirmed || seat.roomId !== roomId) return reply(409);
+  const { reservationId } = seat;
+  const table = ctx.exports.GameTable.getByName(roomId);
+  const submit = (action: DeletionCommand) =>
+    table.fetch(
+      new Request("https://table.invalid/deletion", {
+        method: "POST",
+        body: JSON.stringify(action),
+      }),
+    );
+  if (start) {
+    const keys = await deletionKeys(db, guest, reservationId, Date.now());
+    if (!keys.length) return reply(409);
+    const options = await reauthenticationOptions(keys);
+    const issued = await submit({ guest, seat, type: "challenge", challenge: options.challenge });
+    return issued.ok ? reply(200, options) : reply(issued.status);
+  }
+  let proof = null;
+  if (!guestOnly) {
+    if (
+      typeof challenge !== "string" ||
+      !(await consumeDeletionChallenge(db, guest, challenge, Date.now(), reservationId))
+    )
+      return reply(400);
+    const verified = await verifyKey(db, response, challenge, guest);
+    if (!verified) return reply(400);
+    const { key, newCounter } = verified;
+    proof = { challenge, newCounter, key: { ...key, publicKey: Array.from(key.publicKey) } };
+  }
+  const accepted = await submit({ guest, seat, type: "request", proof });
+  return accepted.ok ? reply(202, { pending: true }) : reply(accepted.status);
 }
 
 export async function passkey(

@@ -8,8 +8,11 @@ import {
   commitSeatLogin,
   reconcileSeatLogin,
   type SeatLogin,
+  type StoredPasskey,
 } from "../accounts/passkeys.ts";
 import { releaseInvalid } from "../accounts/invalid.ts";
+import { issueDeletionChallenge, requestDeletion } from "../accounts/deletion.ts";
+import type { Guest } from "../accounts/guests.ts";
 import { finishMatch } from "../accounts/finished.ts";
 import { createClock, type Seat } from "./deadlines.ts";
 import { createHandFlow, unpresented, type EndResult, type Hand } from "./hand.ts";
@@ -22,6 +25,11 @@ const engine = createRoundEngine(wasm);
 const seats = ["A", "B"] as const;
 type Room = { lobby: Lobby; generations: Record<Seat, number>; login?: SeatLogin };
 type Notice = { type: "pending" | "ended"; result: EndResult };
+type VerifiedKey = Omit<StoredPasskey, "publicKey"> & { publicKey: number[] };
+export type DeletionCommand = { guest: Guest; seat: Reservation } & (
+  | { type: "challenge"; challenge: string }
+  | { type: "request"; proof: { key: VerifiedKey; challenge: string; newCounter: number } | null }
+);
 type WaitingAction = ({ type: "leave" } | { type: "ready" }) & {
   seat: Reservation;
   revision: number;
@@ -356,6 +364,49 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     return Response.json(lobbyView(room.lobby, playerId, reservationId));
   }
 
+  private async deletion(command: DeletionCommand) {
+    const { guest, seat } = command;
+    const room = this.room();
+    const member = room?.lobby.members[seat.seat];
+    const result = this.store.load()?.clock.result;
+    if (
+      !room ||
+      room.lobby.roomId !== seat.roomId ||
+      !result ||
+      result.kind === "invalid" ||
+      member?.playerId !== guest.playerId ||
+      member.reservationId !== seat.reservationId ||
+      (member.sessionGeneration !== undefined && member.sessionGeneration !== guest.generation)
+    )
+      return blocked();
+    // 保存応答を失った直後に、未同期の終了状態だけで退会を受け付けない。
+    await this.ctx.storage.sync();
+    const db = this.env.DB;
+    if (command.type === "challenge") {
+      const issued = await issueDeletionChallenge(
+        db,
+        guest,
+        command.challenge,
+        Date.now(),
+        seat.reservationId,
+      );
+      return issued ? new Response(null, { status: 204 }) : blocked(429);
+    }
+    const proof = command.proof;
+    const verified = proof && {
+      ...proof,
+      key: { ...proof.key, publicKey: new Uint8Array(proof.key.publicKey) },
+    };
+    // 受付後にD1の応答だけを失った場合も、失効した席に終了通知を送らない。
+    let revoke = true;
+    try {
+      revoke = await requestDeletion(db, guest, verified, seat.reservationId, Date.now());
+      return revoke ? new Response(null, { status: 204 }) : blocked();
+    } finally {
+      if (revoke) for (const ws of this.ctx.getWebSockets(seat.seat)) replace(ws);
+    }
+  }
+
   private async login(login: SeatLogin, at: number) {
     const room = this.room();
     if (!room || room.lobby.roomId !== login.roomId || (await this.expire(room, at)))
@@ -493,6 +544,8 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     return this.ctx.blockConcurrencyWhile(async () => {
       try {
         await this.reconcileLogin(at);
+        if (new URL(request.url).pathname === "/deletion")
+          return await this.deletion(await request.json<DeletionCommand>());
         if (new URL(request.url).pathname === "/login")
           return await this.login(await request.json<SeatLogin>(), at);
         if (request.headers.get("Upgrade") === "websocket")

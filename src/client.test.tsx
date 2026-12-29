@@ -1231,6 +1231,102 @@ it("戦績保留中は結果を保ち次戦を禁止し、同じ接続で反映�
   expect(app.state.finished).toBeNull();
 });
 
+it("T21 反映待ちの本人だけが申請し、旧接続の失効がHTTPより先でも受付結果を表示する", async () => {
+  const app = await resume();
+  const ws = sockets[0];
+  await app.client.run({ type: "requestDeletion" });
+  expect(app.requests).toHaveLength(2);
+  ws.message({ type: "pending", result });
+  const send = app.defer();
+  const pending = app.client.run({ type: "requestDeletion" });
+  ws.message({ type: "pending", result });
+  await app.client.run({ type: "requestDeletion" });
+  expect(app.requests.slice(2)).toEqual([
+    {
+      path: "/api/deletion",
+      body: { sessionId: session.sessionId, roomId: room.roomId, confirmed: true },
+    },
+  ]);
+  ws.message({ type: "replaced" });
+  send(Response.json({ pending: true }, { status: 202 }));
+  await pending;
+  vi.runAllTimers();
+  expect(sockets).toHaveLength(1);
+  expect(app.state.session).toBeNull();
+  expect(app.state.finished).toBeNull();
+  expect(app.state.ended).toContain("申請を受け付けました");
+  expect(app.state.error).toBe("");
+});
+
+it("T21 申請前に反映が終われば再認証を続けず、別の席や未着席の削除に切り替えない", async () => {
+  const app = setup();
+  const credentials = virtualBrowser();
+  app.reply({ ...session, registered: true });
+  app.reply({ room });
+  await app.client.start();
+  const ws = sockets[0];
+  ws.message({ type: "pending", result });
+  const send = app.defer();
+  const pending = app.client.run({ type: "requestDeletion" });
+  expect(app.requests.at(-1)).toEqual({
+    path: "/api/deletion",
+    body: { sessionId: session.sessionId, roomId: room.roomId },
+  });
+  ws.message({ type: "ended", result });
+  send(Response.json({ challenge: "late" }));
+  await pending;
+  expect(credentials.get).not.toHaveBeenCalled();
+  expect(app.state.finished?.status).toBe("recorded");
+  expect(app.state.session?.registered).toBe(true);
+  expect(app.requests).toHaveLength(3);
+});
+
+it("T21 登録済みの退会申請を中止した後も同じ結果から本人確認をやり直せる", async () => {
+  const app = setup();
+  const credentials = virtualBrowser();
+  app.reply({ ...session, registered: true });
+  app.reply({ room });
+  await app.client.start();
+  sockets[0].message({ type: "pending", result });
+  credentials.get.mockRejectedValueOnce(new Error("private"));
+  app.reply({ challenge: "cancel" });
+  await app.client.run({ type: "requestDeletion" });
+  expect(app.state.error).not.toContain("private");
+  expect(app.state.finished?.status).toBe("pending");
+  expect(app.state.busy).toBe(false);
+  app.reply({ challenge: "retry" });
+  app.reply({ pending: true }, 202);
+  await app.client.run({ type: "requestDeletion" });
+  const start = {
+    path: "/api/deletion",
+    body: { sessionId: session.sessionId, roomId: room.roomId },
+  };
+  expect(app.requests.slice(2)).toEqual([
+    start,
+    start,
+    {
+      path: start.path,
+      body: { ...start.body, challenge: "retry", response: { type: "public-key" } },
+    },
+  ]);
+  expect(app.state.ended).toContain("申請を受け付けました");
+  expect(app.state.session).toBeNull();
+  expect(app.state.finished).toBeNull();
+});
+
+it("T21 退会申請の応答消失では自動再送せず、受付済みとも表示しない", async () => {
+  const app = await resume();
+  sockets[0].message({ type: "pending", result });
+  app.reply({}, 503);
+  await app.client.run({ type: "requestDeletion" });
+  vi.runAllTimers();
+  expect(app.state.session).toBeNull();
+  expect(app.state.finished).toBeNull();
+  expect(app.state.ended).toBeNull();
+  expect(app.state.error).toContain("更新");
+  expect(app.requests).toHaveLength(3);
+});
+
 it("終了通知前のHTTP更新が遅れて届いても保留結果を失わない", async () => {
   const app = await resume();
   sockets[0].message({ type: "snapshot", generation: 1, snapshot });
