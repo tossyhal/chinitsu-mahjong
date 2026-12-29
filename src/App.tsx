@@ -70,6 +70,7 @@ export default function App() {
                         <Lobby
                           session={current().session}
                           passkeysAvailable={passkeysAvailable()}
+                          turnstileSiteKey={import.meta.env.VITE_TURNSTILE_SITE_KEY}
                           keySlots={current().keySlots}
                           room={current().room}
                           invitation={current().invitation}
@@ -78,7 +79,9 @@ export default function App() {
                           busy={current().busy}
                           error={current().error}
                           statistics={current().statistics}
-                          onCommand={(command) => void client.run(command)}
+                          onCommand={(command, turnstileToken) =>
+                            void client.run(command, turnstileToken)
+                          }
                           onOpenStatistics={() => void client.openStatistics()}
                           onCloseStatistics={() => client.closeStatistics()}
                         />

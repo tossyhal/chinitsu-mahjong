@@ -4,7 +4,7 @@ import { reply, session, statistics } from "./gateway.ts";
 import { passkey, pendingDeletion } from "./passkey-gateway.ts";
 import { connect, roomCommand } from "./room-gateway.ts";
 
-type Env = { DB: D1Database };
+type Env = { DB: D1Database; verifyRegistration?: () => Promise<Response | null> };
 
 async function recoverSeats(db: D1Database, ctx: ExecutionContext) {
   const batch = await nextRecoveryBatch(db);
@@ -35,7 +35,7 @@ export default {
 
   fetch(request: Request, env?: Env, ctx?: ExecutionContext): Response | Promise<Response> {
     const path = new URL(request.url).pathname;
-    if (path === "/api/session") return session(request, env?.DB);
+    if (path === "/api/session") return session(request, env?.DB, env?.verifyRegistration);
     if (path === "/api/passkey") return passkey(request, env?.DB, ctx).catch(() => reply(503));
     if (path === "/api/deletion")
       return pendingDeletion(request, env?.DB, ctx).catch(() => reply(503));

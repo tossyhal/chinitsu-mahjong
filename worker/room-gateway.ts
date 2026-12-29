@@ -105,7 +105,11 @@ export async function roomCommand(request: Request, db: D1Database, ctx: Executi
       seat = result.reservation;
       invitation = { code: result.code, token: result.token };
     } catch (error) {
-      if (error instanceof CapacityUnavailable) return reply(503, { error: "capacity" });
+      if (
+        error instanceof CapacityUnavailable ||
+        (error instanceof Error && error.message.includes("room capacity reached"))
+      )
+        return reply(503, { error: "capacity" });
       throw error;
     }
   } else if (type === "preview" || type === "join") {

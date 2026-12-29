@@ -113,7 +113,9 @@ PRのCIでは上記の検査に加え、Rust 1.93.1のfmt・clippy・テスト�
 
 ローカル開発とビルドはCloudflare公式 `cf` CLIとViteプラグインを使い、ログインやデプロイを必要としません。タスクはCLIのテレメトリーを無効にし、Miniflareの `Request.cf` 情報の取得を抑止して既定の代替データを使います。デプロイ元は将来も `main` のみとし、実デプロイやCloudflareの設定変更は別途承認を得ます。
 
-承認済みの少人数向け限定試遊は、`main` のみから公式 `cf` CLIで専用Worker（`chinitsu-mahjong-trial`）へ配信します。環境変数（`CHINITSU_TRIAL` 等）が未指定なら従来のローカル設定のまま動作します。限定試遊はゲストのみ対象で、hostname-based AccessのメールOTPとアプリ側のAccess JWT検証で許可者だけに限定します。設定項目と確認条件は[公開準備・運用手順](docs/release.md)を参照してください。
+承認済みの少人数向け限定試遊は、`main` のみから公式 `cf` CLIで専用Worker（`chinitsu-mahjong-trial`）へ配信します。環境変数（`CHINITSU_TRIAL` 等）が未指定なら従来のローカル設定のまま動作します。限定試遊はゲストのみ対象で、hostname-based AccessのメールOTPとアプリ側のAccess JWT検証で許可者だけに限定します。
+
+公開前の検証では `CHINITSU_TRIAL=guarded` でAccessを維持し、新規ゲストのTurnstile認証と接続元ごとの頻度制限を追加します。専用D1の移行 `0023` でUTC日ごとに新規ゲスト50人・待機室作成100回までに制限します。`cf` にログインして `mise run usage` を実行すると、アカウント全体の当日使用量の目安を確認できます（読み取り専用）。設定項目と確認条件は[公開準備・運用手順](docs/release.md)を参照してください。
 
 ## オンライン専用PWA（実機と本番は未検証）
 

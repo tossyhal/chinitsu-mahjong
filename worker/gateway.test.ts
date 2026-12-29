@@ -57,6 +57,30 @@ it("T13 戦績照会は送信元と現セッションを確認し、照合障害
 });
 
 describe("ゲストセッションの入口", () => {
+  it("新規ゲストだけ、形式検査後、DB照会・発行前にBot対策を適用する", async () => {
+    const verifyRegistration = vi.fn(async () => new Response(null, { status: 403 }));
+    const guarded = { ...env, verifyRegistration };
+    expect(
+      (await gateway.fetch(request(register, { Origin: "https://other.example" }), guarded)).status,
+    ).toBe(403);
+    expect((await gateway.fetch(request('{"type":"guest"}'), guarded)).status).toBe(400);
+    expect(verifyRegistration).not.toHaveBeenCalled();
+    expect((await gateway.fetch(request(register), guarded)).status).toBe(403);
+    expect(verifyRegistration).toHaveBeenCalledOnce();
+    expect(authenticateGuest).not.toHaveBeenCalled();
+    expect(createGuest).not.toHaveBeenCalled();
+    verifyRegistration.mockRejectedValueOnce(Error("secret"));
+    expect((await gateway.fetch(request(register), guarded)).status).toBe(503);
+    vi.mocked(authenticateGuest).mockResolvedValue(guest);
+    expect((await gateway.fetch(request(), guarded)).status).toBe(200);
+    expect(verifyRegistration).toHaveBeenCalledTimes(2);
+    vi.mocked(authenticateGuest).mockResolvedValue(null);
+    vi.mocked(createGuest).mockResolvedValue({ guest, cookie: "opaque" });
+    const allowed = { ...env, verifyRegistration: async () => null };
+    expect((await gateway.fetch(request(register), allowed)).status).toBe(201);
+    expect(createGuest).toHaveBeenCalledOnce();
+  });
+
   it("登録時だけCookieを発行し、本人IDと秘密をJSONに含めない", async () => {
     const cookie = "__Host-guest=opaque; Path=/; Secure; HttpOnly; SameSite=Strict";
     vi.mocked(createGuest).mockResolvedValue({ guest, cookie });

@@ -1,4 +1,4 @@
-import { createComputed, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createComputed, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
 import { InputSettings } from "./InputSettings";
 import {
   initialInteraction,
@@ -12,6 +12,7 @@ import {
 } from "./interaction";
 import type { GameMode, LobbyProps } from "./protocol";
 import { Statistics } from "./StatisticsPanel";
+import { verifyGuest } from "./turnstile";
 import "./lobby.css";
 
 export type { LobbyCommand, LobbyProps, RoomView } from "./protocol";
@@ -296,7 +297,10 @@ export function Lobby(props: LobbyProps) {
   const [codeError, setCodeError] = createSignal("");
   const [localError, setLocalError] = createSignal("");
   const [copyStatus, setCopyStatus] = createSignal("");
-  const disabled = () => props.busy || state().pending !== null;
+  const [checkingGuest, setCheckingGuest] = createSignal(false);
+  let challenge: AbortController | undefined;
+  let turnstileContainer: HTMLDivElement | undefined;
+  const disabled = () => props.busy || state().pending !== null || checkingGuest();
   const context = (): LobbyContext => ({
     session: props.session,
     passkeysAvailable: props.passkeysAvailable,
@@ -326,12 +330,20 @@ export function Lobby(props: LobbyProps) {
 
   createComputed(() => {
     if (props.session) {
+      challenge?.abort();
+      challenge = undefined;
+      setCheckingGuest(false);
       setNickname("");
       setNicknameError("");
     } else {
       setCode("");
       setCodeError("");
     }
+  });
+
+  onCleanup(() => {
+    challenge?.abort();
+    challenge = undefined;
   });
 
   let copyKey = "";
@@ -343,17 +355,68 @@ export function Lobby(props: LobbyProps) {
     }
   });
 
-  function dispatch(event: LobbyEvent) {
+  function dispatch(event: LobbyEvent, turnstileToken?: string) {
     if (event.type === "confirm" && !props.connected) return;
     const result = transition(state(), event, context());
     setState(result.state);
     if (!result.effect) return;
     setLocalError("");
     try {
-      props.onCommand(result.effect);
+      props.onCommand(result.effect, turnstileToken);
     } catch {
       setState((previous) => transition(previous, { type: "failed" }, context()).state);
       setLocalError("操作を開始できませんでした。もう一度お試しください。");
+    }
+  }
+
+  function cancelGuestCheck() {
+    const current = challenge;
+    if (!current) return;
+    challenge = undefined;
+    current.abort();
+    setCheckingGuest(false);
+    setLocalError("安全確認を中止しました。もう一度ゲストで始められます。");
+  }
+
+  async function startGuest() {
+    if (disabled() || challenge) return;
+    if (!validNickname(nickname())) {
+      setNicknameError("表示できる文字を1〜12文字で入力してください。");
+      return;
+    }
+    setNicknameError("");
+    setLocalError("");
+    const name = nickname();
+    const sitekey = props.turnstileSiteKey?.trim();
+    if (!sitekey) {
+      dispatch({ type: "request", command: { type: "guest", nickname: name } });
+      return;
+    }
+    if (location.hash.startsWith("#invite=")) {
+      setLocalError("招待情報を確認しています。少し待ってからもう一度お試しください。");
+      return;
+    }
+    if (!turnstileContainer) {
+      setLocalError("安全確認を開始できませんでした。画面を更新してください。");
+      return;
+    }
+    const current = new AbortController();
+    challenge = current;
+    setCheckingGuest(true);
+    try {
+      const token = await verifyGuest(sitekey, turnstileContainer, current.signal);
+      if (current.signal.aborted || props.session || props.busy) return;
+      challenge = undefined;
+      setCheckingGuest(false);
+      dispatch({ type: "request", command: { type: "guest", nickname: name } }, token);
+    } catch {
+      if (!current.signal.aborted)
+        setLocalError("安全確認ができませんでした。接続を確認してもう一度お試しください。");
+    } finally {
+      if (challenge === current) {
+        challenge = undefined;
+        setCheckingGuest(false);
+      }
     }
   }
 
@@ -420,12 +483,14 @@ export function Lobby(props: LobbyProps) {
       </header>
       <Show when={disabled()}>
         <p class="lobby-status" role="status">
-          通信中・操作結果を待っています
+          {checkingGuest()
+            ? "安全確認をしています。必要な場合は画面の案内に従ってください。"
+            : "通信中・操作結果を待っています"}
         </p>
       </Show>
-      <Show when={props.error || localError()}>
+      <Show when={localError() || props.error}>
         <p class="lobby-error" role="alert">
-          {props.error || localError()}
+          {localError() || props.error}
         </p>
       </Show>
       <Switch>
@@ -439,12 +504,7 @@ export function Lobby(props: LobbyProps) {
               novalidate
               onSubmit={(event) => {
                 event.preventDefault();
-                if (!validNickname(nickname())) {
-                  setNicknameError("表示できる文字を1〜12文字で入力してください。");
-                  return;
-                }
-                setNicknameError("");
-                dispatch({ type: "request", command: { type: "guest", nickname: nickname() } });
+                void startGuest();
               }}
             >
               <label for="lobby-nickname">ニックネーム</label>
@@ -466,9 +526,20 @@ export function Lobby(props: LobbyProps) {
               <p id="lobby-nickname-error" class="lobby-error" aria-live="polite">
                 {nicknameError()}
               </p>
+              <Show when={props.turnstileSiteKey?.trim()}>
+                <p class="lobby-hint lobby-turnstile-hint">
+                  初回のみ安全確認を行います。必要な場合は画面の案内に従ってください。
+                </p>
+                <div class="lobby-turnstile" ref={(element) => (turnstileContainer = element)} />
+              </Show>
               <button class="primary" type="submit" disabled={disabled()}>
                 ゲストで始める
               </button>
+              <Show when={checkingGuest()}>
+                <button type="button" onClick={cancelGuestCheck}>
+                  安全確認を中止
+                </button>
+              </Show>
             </form>
             <Show
               when={

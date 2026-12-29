@@ -1,16 +1,18 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { limitApi, verifyGuest } from "./abuse.ts";
 import { rollTrialBudget } from "./accounts/trial-budget.ts";
 import gateway from "./index.ts";
 import { allowsTrial } from "./trial-access.ts";
 import trial from "./trial.ts";
 
 vi.mock("./table/room.ts", () => ({ GameTable: class {} }));
+vi.mock("./abuse.ts", () => ({ limitApi: vi.fn(), verifyGuest: vi.fn() }));
 vi.mock("./trial-access.ts", () => ({ allowsTrial: vi.fn() }));
 vi.mock("./accounts/trial-budget.ts", () => ({ rollTrialBudget: vi.fn() }));
 vi.mock("./index.ts", () => ({ default: { scheduled: vi.fn(), fetch: vi.fn() } }));
 
 const settings = {
-  CHINITSU_TRIAL: "players",
+  CHINITSU_TRIAL: "players" as const,
   TRIAL_DB_ID: "11111111-1111-4111-8111-111111111111",
   TRIAL_HOST: "chinitsu-mahjong-trial.example.workers.dev",
   TEAM_DOMAIN: "https://example.cloudflareaccess.com",
@@ -42,7 +44,11 @@ it("閉鎖時や認証失敗時にはどの経路でもゲーム・資産に届�
   for (const mode of ["closed", "", "players"]) {
     vi.mocked(allowsTrial).mockResolvedValue(mode !== "players");
     for (const path of paths) {
-      const res = await trial.fetch(request(path), { ...env, CHINITSU_TRIAL: mode }, ctx);
+      const res = await trial.fetch(
+        request(path),
+        { ...env, CHINITSU_TRIAL: mode } as Parameters<typeof trial.fetch>[1],
+        ctx,
+      );
       expect(res.status).toBe(403);
       expect(res.headers.get("Cache-Control")).toBe("no-store");
     }
@@ -64,6 +70,39 @@ it("認証済みならAPIとWebSocketだけをゲームへ渡し、静的資産�
   const post = new Request(request("/"), { method: "POST" });
   expect((await trial.fetch(post, env, ctx)).status).toBe(405);
   expect(asset).toHaveBeenCalledTimes(2);
+});
+
+it("保護機能の実地検査でもAccessが必須で、APIとWebSocketはDBより先に流量を検査する", async () => {
+  const guarded = {
+    ...env,
+    CHINITSU_TRIAL: "guarded" as const,
+    API_LIMIT: { limit: vi.fn() },
+    GUEST_LIMIT: { limit: vi.fn() },
+    TURNSTILE_SECRET: "synthetic",
+  };
+  vi.mocked(allowsTrial).mockResolvedValue(false);
+  for (const path of paths)
+    expect((await trial.fetch(request(path), guarded, ctx)).status).toBe(403);
+  expect(asset).not.toHaveBeenCalled();
+  expect(limitApi).not.toHaveBeenCalled();
+  vi.mocked(allowsTrial).mockResolvedValue(true);
+  vi.mocked(limitApi).mockResolvedValue(new Response(null, { status: 429 }));
+  for (const path of paths) {
+    const response = await trial.fetch(request(path), guarded, ctx);
+    expect(response.status).toBe(path.startsWith("/api/") ? 429 : 200);
+  }
+  expect(limitApi).toHaveBeenCalledTimes(3);
+  expect(gateway.fetch).not.toHaveBeenCalled();
+  vi.mocked(limitApi).mockResolvedValue(null);
+  const req = request("/api/session");
+  vi.mocked(gateway.fetch).mockImplementation(async (_, bindings) => {
+    expect(bindings?.DB).toBe(env.DB);
+    expect(bindings).not.toHaveProperty("TURNSTILE_SECRET");
+    return (await bindings?.verifyRegistration?.()) ?? new Response();
+  });
+  vi.mocked(verifyGuest).mockResolvedValue(new Response(null, { status: 403 }));
+  expect((await trial.fetch(req, guarded, ctx)).status).toBe(403);
+  expect(verifyGuest).toHaveBeenCalledWith(req, guarded);
 });
 
 it("日次予算更新と席・期限の巡回は一方の失敗で他方を止めない", async () => {
@@ -93,6 +132,23 @@ it("試遊ではHTMLや静的資産も先にWorkerで認証し、プレビュー
       },
     });
   }
+});
+
+it("保護機能の実地検査では秘密鍵をバインドし、APIと登録を別々に制限する", async () => {
+  const mode = { CHINITSU_TRIAL: "guarded" };
+  for (const key of [undefined, "", "1x00000000000000000000AA", "bad key"])
+    await expect(config({ ...mode, VITE_TURNSTILE_SITE_KEY: key })).rejects.toThrow();
+  const worker = await config({ ...mode, VITE_TURNSTILE_SITE_KEY: "0x4AAAAAAAAAAAAAAAAAAAAA" });
+  expect(worker).toMatchObject({
+    assets: { runWorkerFirst: true },
+    previewUrls: false,
+    env: {
+      TURNSTILE_SECRET: { type: "secret" },
+      API_LIMIT: { type: "rate-limit", simple: { limit: 180, period: 60 } },
+      GUEST_LIMIT: { type: "rate-limit", simple: { limit: 5, period: 60 } },
+      CHINITSU_TRIAL: { value: "guarded" },
+    },
+  });
 });
 
 it("試遊の不完全な設定をローカル用に読み替えない", async () => {
