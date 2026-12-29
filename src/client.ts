@@ -650,18 +650,13 @@ export function createClient(onState: (state: State) => void) {
         update({ session: guest, ended: null });
         if (type === "guest" && !invite) return;
       }
-      // パスキーで旧接続が失効した直後は、別卓の招待より本人の席への復帰を優先する。
+      // 招待URLからの再開でも、認証方法を問わず本人の席への復帰を優先する。
       const existing =
-        invite && type === "refresh" && !preview && state.session?.registered
+        invite && type === "refresh" && !preview
           ? await post("/api/room", { type, sessionId, ...target }, signal)
           : null;
       signal.throwIfAborted();
-      if (
-        invite &&
-        (type === "preview" ||
-          type === "guest" ||
-          (type === "refresh" && !preview && (!existing || existing.room === null)))
-      ) {
+      if (invite && (type === "preview" || type === "guest" || existing?.room === null)) {
         const data = await post("/api/room", { type: "preview", sessionId, invite }, signal);
         signal.throwIfAborted();
         const view = data.preview;
