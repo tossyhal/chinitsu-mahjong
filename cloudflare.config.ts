@@ -6,7 +6,9 @@ const trial = process.env.CHINITSU_TRIAL;
 function trialBindings(mode: string) {
   const { TRIAL_DB_ID, TRIAL_HOST, TEAM_DOMAIN, POLICY_AUD } = process.env;
   if (
-    (mode !== "closed" && mode !== "players") ||
+    (mode !== "closed" && mode !== "players" && mode !== "guarded") ||
+    (mode === "guarded" &&
+      !/^0x[A-Za-z0-9_-]{20,64}$/.test(process.env.VITE_TURNSTILE_SITE_KEY ?? "")) ||
     !TRIAL_DB_ID ||
     !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(TRIAL_DB_ID) ||
     TRIAL_DB_ID === localDB ||
@@ -25,6 +27,11 @@ function trialBindings(mode: string) {
     TRIAL_HOST: bindings.text(TRIAL_HOST),
     TEAM_DOMAIN: bindings.text(TEAM_DOMAIN),
     POLICY_AUD: bindings.text(POLICY_AUD),
+    ...(mode === "guarded" && {
+      TURNSTILE_SECRET: bindings.secret(),
+      API_LIMIT: bindings.rateLimit({ namespace: "381951", simple: { limit: 180, period: 60 } }),
+      GUEST_LIMIT: bindings.rateLimit({ namespace: "381952", simple: { limit: 5, period: 60 } }),
+    }),
   };
 }
 

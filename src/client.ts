@@ -145,10 +145,20 @@ function invalidEnding(result: unknown, releaseUnconfirmed = false) {
   return result.reason === "serviceFailure" ? `${reason}戦績には反映されません。` : reason;
 }
 
-async function post(path: string, body: object, signal: AbortSignal, cache?: RequestCache) {
+async function post(
+  path: string,
+  body: object,
+  signal: AbortSignal,
+  cache?: RequestCache,
+  turnstileToken?: string,
+) {
   const response = await fetch(path, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-Chinitsu": "1" },
+    headers: {
+      "Content-Type": "application/json",
+      "X-Chinitsu": "1",
+      ...(turnstileToken && { "X-Chinitsu-Turnstile": turnstileToken }),
+    },
     body: JSON.stringify(body),
     redirect: "error",
     signal,
@@ -176,6 +186,7 @@ export function createClient(onState: (state: State) => void) {
   let connectionId: string | null = null;
   let invite: Invite | null = null;
   let pendingInvite: Invite | null = null;
+  const usedGuestTokens = new Set<string>();
   let socket: WebSocket | null = null;
   let channel = createBoardChannel(onBoard);
   let state: State = {
@@ -710,9 +721,10 @@ export function createClient(onState: (state: State) => void) {
     command: ClientCommand,
     startupAttempt?: number,
     firstOnly = false,
+    turnstileToken?: string,
   ): Promise<void> {
     try {
-      await execute(command, startupAttempt, firstOnly);
+      await execute(command, startupAttempt, firstOnly, turnstileToken);
     } finally {
       await openPendingInvite();
     }
@@ -722,6 +734,7 @@ export function createClient(onState: (state: State) => void) {
     command: ClientCommand,
     startupAttempt?: number,
     firstOnly = false,
+    turnstileToken?: string,
   ): Promise<void> {
     if (disposed || state.busy) return;
     clearTimeout(startupRetry);
@@ -775,6 +788,7 @@ export function createClient(onState: (state: State) => void) {
     request = { controller: new AbortController(), type };
     const { signal } = request.controller;
     update({ busy: true, error: "" });
+    let creatingGuest = false;
     try {
       let sessionId = session?.sessionId;
       if (type === "rename" && session) {
@@ -798,7 +812,25 @@ export function createClient(onState: (state: State) => void) {
       }
       if (!sessionId) {
         const body = type === "guest" ? command : { type: "resume" };
-        const guest = readSession(await post("/api/session", body, signal));
+        creatingGuest = type === "guest";
+        if (creatingGuest && turnstileToken) {
+          if (usedGuestTokens.has(turnstileToken)) {
+            update({ error: "安全確認をもう一度行ってください。" });
+            return;
+          }
+          usedGuestTokens.add(turnstileToken);
+        }
+        const guest = readSession(
+          await post(
+            "/api/session",
+            body,
+            signal,
+            undefined,
+            creatingGuest ? turnstileToken : undefined,
+          ),
+        );
+        usedGuestTokens.clear();
+        creatingGuest = false;
         signal.throwIfAborted();
         sessionId = guest.sessionId;
         update({ session: guest, ended: null });
@@ -1016,7 +1048,20 @@ export function createClient(onState: (state: State) => void) {
           return;
         }
       }
-      if (status === 401) {
+      if (creatingGuest && status === 403) {
+        update({ error: "確認できませんでした。もう一度ゲストで始めてください。" });
+      } else if (creatingGuest && status === 429) {
+        update({ error: "ゲストの作成が続いています。少し待ってからお試しください。" });
+      } else if (creatingGuest && status === 503) {
+        const data = cause instanceof Response ? await cause.json().catch(() => null) : null;
+        if (signal.aborted) return;
+        update({
+          error:
+            object(data) && data.error === "capacity"
+              ? "現在、新しいゲストの受付を停止しています。時間をおいてお試しください。"
+              : "現在ゲストを作成できません。時間をおいてお試しください。",
+        });
+      } else if (status === 401) {
         if (!state.session && type === "refresh") return;
         reset({ session: null, error: "セッションが切れました。更新してください。" });
       } else if (status === 409) {
@@ -1120,7 +1165,8 @@ export function createClient(onState: (state: State) => void) {
       invite = readInvite();
       await run({ type: "refresh" }, 0);
     },
-    run: (command: ClientCommand) => run(command),
+    run: (command: ClientCommand, turnstileToken?: string) =>
+      run(command, undefined, false, command.type === "guest" ? turnstileToken : undefined),
     openStatistics,
     closeStatistics,
     confirm(input: ConfirmedInput) {
@@ -1146,6 +1192,7 @@ export function createClient(onState: (state: State) => void) {
       cancelStatistics();
       disconnect();
       invite = null;
+      usedGuestTokens.clear();
     },
   };
 }
