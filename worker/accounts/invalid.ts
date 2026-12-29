@@ -1,3 +1,5 @@
+import { noticeLifetimeMs } from "./retention.ts";
+
 interface Database {
   prepare(sql: string): {
     bind(...values: (string | number | null)[]): {
@@ -34,7 +36,7 @@ export async function invalidNotice(
   const notice = await db
     .prepare(`SELECT ended_at AS at, reason FROM invalid_notices
       WHERE player_id = ? AND (? IS NULL OR room_id = ?) AND ended_at > ? AND ended_at <= ?`)
-    .bind(playerId, roomId, roomId, now - 30 * 60_000, now)
+    .bind(playerId, roomId, roomId, now - noticeLifetimeMs, now)
     .first<{ at: number; reason: InvalidReason }>();
   return notice && ({ kind: "invalid", reason: notice.reason, at: notice.at } as const);
 }

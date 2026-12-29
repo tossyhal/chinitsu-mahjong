@@ -20,7 +20,8 @@ import {
   type StoredPasskey,
 } from "./passkeys.ts";
 import { recordResult } from "./results.ts";
-import { confirmSeat, createRoom, releaseSeat, reserveSeat } from "./seats.ts";
+import { purgeExpired } from "./retention.ts";
+import { confirmSeat, createRoom, currentSeat, releaseSeat, reserveSeat } from "./seats.ts";
 import { playerStatistics } from "./statistics.ts";
 
 const { consumeDeletionChallenge, deleteAccount, issueDeletionChallenge } = deletion;
@@ -77,6 +78,9 @@ function sqlite(db: DatabaseSync) {
         },
       };
     },
+    async batch(statements: { run(): Promise<void> }[]) {
+      for (const statement of statements) await statement.run();
+    },
   };
 }
 
@@ -114,6 +118,101 @@ function proof(key: StoredPasskey, challenge = "deletion", newCounter = key.coun
 function count(db: DatabaseSync, table: string, column: string, value: string) {
   return db.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${column} = ?`).get(value)?.n;
 }
+
+const retentionChallenges = [
+  "passkey_challenges",
+  "key_change_challenges",
+  "deletion_challenges",
+] as const;
+
+async function retentionLogin(store: Store, source: Guest, index: number) {
+  const account = await enrolled(store, `retention-${index}`);
+  assert.equal(await issueChallenge(store, account.guest, { challenge: "login" }, now), true);
+  assert.equal(await issueKeyChallenge(store, account.guest, { type: "add" }, "manage", now), true);
+  assert.equal(await issueDeletionChallenge(store, account.guest, "deletion", now), true);
+  const room = await createRoom(store, account.guest, now);
+  assert.ok(room);
+  assert.ok(await confirmSeat(store, room.reservation));
+  const prepared = await prepareSeatLogin(
+    store,
+    source,
+    account.key,
+    1,
+    { ...room.reservation, confirmed: true },
+    now,
+  );
+  assert.ok(prepared);
+  return { account, reservation: room.reservation, login: prepared.login };
+}
+
+test("T13・T21 期限境界で認証行を回収し、遅着した席交代は確定しない", async () => {
+  using db = setup();
+  const store = sqlite(db);
+  const source = await guest(store);
+  const attempts = [];
+  for (let i = 0; i < 3; i++) attempts.push(await retentionLogin(store, source.guest, i));
+  const cutoff = now + 10_000;
+  for (const [index, attempt] of attempts.entries()) {
+    const expiresAt = cutoff + index - 1;
+    for (const table of retentionChallenges) {
+      assert.equal(
+        db
+          .prepare(`UPDATE ${table} SET expires_at = ? WHERE binding = ?`)
+          .run(expiresAt, attempt.account.guest.sessionId).changes,
+        1,
+      );
+    }
+    assert.equal(
+      db
+        .prepare("UPDATE seat_logins SET expires_at = ? WHERE reservation_id = ?")
+        .run(expiresAt, attempt.reservation.reservationId).changes,
+      1,
+    );
+  }
+
+  await purgeExpired(store, cutoff);
+  for (const [index, attempt] of attempts.entries()) {
+    const expected = index === 2 ? 1 : 0;
+    for (const table of retentionChallenges) {
+      assert.equal(count(db, table, "binding", attempt.account.guest.sessionId), expected, table);
+    }
+    assert.equal(
+      count(db, "seat_logins", "reservation_id", attempt.reservation.reservationId),
+      expected,
+    );
+  }
+  const receivedBeforeExpiry = cutoff - 2;
+  for (const attempt of attempts.slice(0, 2)) {
+    assert.equal(await commitSeatLogin(store, attempt.login, receivedBeforeExpiry), null);
+    assert.equal(await reconcileSeatLogin(store, attempt.login), "cancelled");
+  }
+  for (const { account, reservation } of attempts) {
+    const authenticated = await authenticateGuest(store, account.cookie.split(";")[0], cutoff);
+    assert.equal(authenticated?.sessionId === account.guest.sessionId, true);
+    assert.deepEqual(await currentSeat(store, account.guest.playerId), {
+      ...reservation,
+      confirmed: true,
+    });
+  }
+  const authenticated = await authenticateGuest(store, source.cookie.split(";")[0], cutoff);
+  assert.equal(authenticated?.sessionId === source.guest.sessionId, true);
+  assert.ok(await commitSeatLogin(store, attempts[2].login, cutoff));
+});
+
+test("T13・T21 認証行は1回あたり表ごとに最大32件ずつ回収する", async () => {
+  using db = setup();
+  const store = sqlite(db);
+  const source = await guest(store);
+  for (let i = 0; i < 33; i++) await retentionLogin(store, source.guest, i);
+  const tables = [...retentionChallenges, "seat_logins"];
+  for (const table of tables) db.prepare(`UPDATE ${table} SET expires_at = ?`).run(now);
+  db.exec(readFileSync(new URL("./retention.sql", import.meta.url), "utf8"));
+  for (const remaining of [1, 0]) {
+    await purgeExpired(store, now);
+    for (const table of tables)
+      assert.equal(db.prepare(`SELECT count(*) AS n FROM ${table}`).get()?.n, remaining, table);
+  }
+});
 
 test("T13 未登録の未着席本人を削除し旧セッションを拒否する", async () => {
   using db = setup();

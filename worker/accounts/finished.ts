@@ -1,4 +1,5 @@
 import { recordResult } from "./results.ts";
+import { noticeLifetimeMs } from "./retention.ts";
 import type { GameMode } from "./seats.ts";
 
 export type FinishedResult = {
@@ -118,7 +119,7 @@ export async function finishedNotice(
       `SELECT seat, result FROM finished_notices
        WHERE player_id = ? AND (? IS NULL OR room_id = ?) AND ended_at > ? AND ended_at <= ?`,
     )
-    .bind(playerId, roomId, roomId, now - 30 * 60_000, now)
+    .bind(playerId, roomId, roomId, now - noticeLifetimeMs, now)
     .first<{ seat: "A" | "B"; result: string }>();
   return row && { seat: row.seat, result: JSON.parse(row.result) as FinishedResult };
 }

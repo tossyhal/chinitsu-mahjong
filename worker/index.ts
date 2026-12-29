@@ -1,26 +1,36 @@
 import { nextRecoveryBatch } from "./accounts/recovery.ts";
+import { purgeExpired } from "./accounts/retention.ts";
 import { reply, session, statistics } from "./gateway.ts";
 import { passkey, pendingDeletion } from "./passkey-gateway.ts";
 import { connect, roomCommand } from "./room-gateway.ts";
 
 type Env = { DB: D1Database };
 
+async function recoverSeats(db: D1Database, ctx: ExecutionContext) {
+  const batch = await nextRecoveryBatch(db);
+  const results = await Promise.allSettled(
+    batch.map(async (seat) => {
+      const table = ctx.exports.GameTable.getByName(seat.roomId);
+      return table.fetch(
+        new Request("https://table.invalid/recover", {
+          method: "POST",
+          body: JSON.stringify(seat),
+        }),
+      );
+    }),
+  );
+  if (results.some((r) => r.status === "rejected" || !r.value.ok))
+    throw Error("Seat recovery incomplete");
+}
+
 export default {
   async scheduled(_controller, env, ctx) {
-    const batch = await nextRecoveryBatch(env.DB);
-    const results = await Promise.allSettled(
-      batch.map(async (seat) => {
-        const table = ctx.exports.GameTable.getByName(seat.roomId);
-        return table.fetch(
-          new Request("https://table.invalid/recover", {
-            method: "POST",
-            body: JSON.stringify(seat),
-          }),
-        );
-      }),
-    );
-    if (results.some((r) => r.status === "rejected" || !r.value.ok))
-      throw Error("Seat recovery incomplete");
+    const [recovery, cleanup] = await Promise.allSettled([
+      recoverSeats(env.DB, ctx),
+      purgeExpired(env.DB, Date.now()),
+    ]);
+    if (recovery.status === "rejected") throw recovery.reason;
+    if (cleanup.status === "rejected") throw Error("Expired data cleanup incomplete");
   },
 
   fetch(request: Request, env?: Env, ctx?: ExecutionContext): Response | Promise<Response> {

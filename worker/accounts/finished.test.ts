@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { URL } from "node:url";
 import { finishMatch, finishedNotice, type FinishedResult } from "./finished.ts";
 import { recordResult } from "./results.ts";
+import { purgeExpired } from "./retention.ts";
 import { playerStatistics } from "./statistics.ts";
 import { invalidNotice, releaseInvalid } from "./invalid.ts";
 
@@ -590,6 +591,72 @@ test("通知は本人の最新1件のみ、対象卓または無指定で終了�
   assert.equal(await finishedNotice(store, "alice", "room", result.at + 30 * 60_000), null);
   assert.equal(await finishedNotice(store, "alice", "other", result.at), null);
   assert.equal(await finishedNotice(store, "outsider", null, result.at), null);
+});
+
+function cleanupStore(db: DatabaseSync) {
+  for (const file of [
+    "passkeys",
+    "challenges",
+    "seat-login",
+    "key-management",
+    "deletion",
+    "retention",
+  ])
+    db.exec(readFileSync(new URL(`./${file}.sql`, import.meta.url), "utf8"));
+  return {
+    ...sqlite(db),
+    async batch(statements: { run(): Promise<void> }[]) {
+      for (const statement of statements) await statement.run();
+    },
+  };
+}
+
+test("T20/T22 終了から30分で通知だけを回収し、遅着した再送で復活させない", async () => {
+  for (const invalid of [false, true]) {
+    using db = fixture();
+    const store = sqlite(db);
+    const finish = () =>
+      invalid
+        ? releaseInvalid(store, "room", ["ra", "rb"], result.at)
+        : finishMatch(store, "room", "match", members, result);
+    await finish();
+    const stats = db.prepare("SELECT * FROM player_stats ORDER BY player_id");
+    const before = stats.all();
+    const table = invalid ? "invalid_notices" : "finished_notices";
+    const notices = db.prepare(`SELECT count(*) AS n FROM ${table}`);
+    const cleanup = cleanupStore(db);
+    const expiry = result.at + 30 * 60_000;
+    await purgeExpired(cleanup, expiry - 1);
+    assert.equal(notices.get()?.n, 2);
+    await purgeExpired(cleanup, expiry);
+    assert.equal(notices.get()?.n, 0);
+    reserve(db, "room", "next-a", "next-b", "000002");
+    await finish();
+    assert.equal(notices.get()?.n, 0);
+    assert.deepEqual(counts(db), { seats: 2, receipts: invalid ? 0 : 1, notices: 0 });
+    assert.deepEqual(stats.all(), before);
+  }
+});
+
+test("T20 予約中の人の通知が先頭に並んでも、次の32件ずつを回収する", async () => {
+  using db = fixture();
+  const store = cleanupStore(db);
+  db.exec(`WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<65)
+    INSERT INTO players SELECT 'p'||i, '東', 1 FROM seq;
+    INSERT INTO invalid_notices (player_id, room_id, ended_at)
+      SELECT player_id, 'old', CAST(substr(player_id, 2) AS INTEGER) FROM players WHERE player_id LIKE 'p%';
+    INSERT INTO seat_reservations (player_id, reservation_id, room_id, seat, expires_at)
+      SELECT player_id, player_id, player_id, 'B', 0 FROM invalid_notices ORDER BY ended_at LIMIT 32`);
+  const notices = db.prepare("SELECT count(*) AS n, max(ended_at) AS last FROM invalid_notices");
+  for (const [n, last] of [
+    [33, 65],
+    [32, 32],
+    [32, 32],
+  ]) {
+    await purgeExpired(store, 2_000_000);
+    assert.deepEqual({ ...notices.get() }, { n, last });
+  }
+  assert.equal(counts(db).seats, 34);
 });
 
 test("T22 障害無効の応答が失われても再送で新しい席や前の戦績を変更しない", async () => {
