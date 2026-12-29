@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Original two-bamboo artwork. From this directory, render with ImageMagick:
+       convert -background white -density 192 icon.svg -resize 192x192 -alpha off -strip PNG24:icon-192.png
+       convert -background white -density 192 icon.svg -resize 512x512 -alpha off -strip PNG24:icon-512.png
+       convert -background white -density 192 icon.svg -resize 180x180 -alpha off -strip PNG24:apple-touch-icon.png
+       The same artwork is safe for both regular and maskable icons. -->
+  <rect width="512" height="512" fill="#fff" />
+  <g fill="#22394a">
+    <path d="M211 81 Q256 76 301 81 L295 124 L303 140 L295 154 L301 209 Q256 214 211 209 L217 154 L209 140 L217 124 Z" />
+    <path d="M211 303 Q256 298 301 303 L295 346 L303 362 L295 376 L301 431 Q256 436 211 431 L217 376 L209 362 L217 346 Z" />
+  </g>
+  <g fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round">
+    <path d="M220 145 H292 M256 96 V123 M256 169 V195" />
+    <path d="M220 367 H292 M256 318 V345 M256 391 V417" />
+  </g>
+</svg>

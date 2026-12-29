@@ -278,6 +278,9 @@
         },
         "src/lobby/InputSettings.test.tsx": {
           "content_hash": "1d996b8231902019912e6c692edefd96ef06881d9a6c21d00a2c97b5c65615c5"
+        },
+        "src/pwa.test.tsx": {
+          "content_hash": "bbda8f9d04625ff0bf8388136b35a1ef778b2f38fdf5a2ab362c62fae8a17f59"
         }
       }
     },
@@ -763,6 +766,9 @@
         },
         "src/lobby/PasskeyManagement.test.tsx": {
           "content_hash": "173935955811ff67e67d5a44c56171b54c20b4205cec2d0b45e22cd709aa531c"
+        },
+        "src/pwa.test.tsx": {
+          "content_hash": "bbda8f9d04625ff0bf8388136b35a1ef778b2f38fdf5a2ab362c62fae8a17f59"
         },
         "src/result/Result.test.tsx": {
           "content_hash": "c0a780ae3b33b8910a4eed428c2237356c6794812d18dfa74fecb60dc433da8b"
