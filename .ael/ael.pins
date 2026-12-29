@@ -243,13 +243,13 @@
           "content_hash": "0ce1fe478bf44762e2e246c283e9d4a79ffa0c7f091c0b17df01bc1c3cbb71f6"
         },
         "worker/accounts/deletion.test.ts": {
-          "content_hash": "6274ac200df3bfa3282bb608448465ca136767f7c4b6292496655de250f721b4"
+          "content_hash": "686cb32e343fe17e2ec0a7be770c25cdc1c0c76448bc9bf942cb85ca2129167b"
         },
         "worker/accounts/finished.test.ts": {
           "content_hash": "b32b29d67057f22acc1b7ab8c2e1d2d1baae615b4f065c7c23a957711340a140"
         },
         "worker/accounts/guests.test.ts": {
-          "content_hash": "abf8b41b2fbe2bfc77b06f7650f9673d5f644290375f2454e214c37446182608"
+          "content_hash": "5740cba2f912544e74688b3908621aee82180cc88e813fc17af33f1073263450"
         },
         "worker/accounts/passkeys.test.ts": {
           "content_hash": "7554d83737aecceba08e34477ca1a96cf471c0c51f0cd582326f08da8470fc4c"
@@ -394,7 +394,7 @@
           "content_hash": "0ce1fe478bf44762e2e246c283e9d4a79ffa0c7f091c0b17df01bc1c3cbb71f6"
         },
         "worker/accounts/deletion.test.ts": {
-          "content_hash": "6274ac200df3bfa3282bb608448465ca136767f7c4b6292496655de250f721b4"
+          "content_hash": "686cb32e343fe17e2ec0a7be770c25cdc1c0c76448bc9bf942cb85ca2129167b"
         },
         "worker/accounts/finished.test.ts": {
           "content_hash": "b32b29d67057f22acc1b7ab8c2e1d2d1baae615b4f065c7c23a957711340a140"
@@ -431,10 +431,10 @@
           "content_hash": "da36588923c56731ffeb73fbf37542027562ae3ce02fe6e4cd5690fed0e6f88f"
         },
         "worker/accounts/deletion.test.ts": {
-          "content_hash": "6274ac200df3bfa3282bb608448465ca136767f7c4b6292496655de250f721b4"
+          "content_hash": "686cb32e343fe17e2ec0a7be770c25cdc1c0c76448bc9bf942cb85ca2129167b"
         },
         "worker/accounts/guests.test.ts": {
-          "content_hash": "abf8b41b2fbe2bfc77b06f7650f9673d5f644290375f2454e214c37446182608"
+          "content_hash": "5740cba2f912544e74688b3908621aee82180cc88e813fc17af33f1073263450"
         },
         "worker/accounts/key-management.test.ts": {
           "content_hash": "543103a52846f53b50449bda35e476b7dddce180d9cb7c8ac8c9258e3004f434"
@@ -444,6 +444,9 @@
         },
         "worker/gateway.test.ts": {
           "content_hash": "0813cae846d11439a2def49264354d2dd4f30cbd323575534f14f54069250dc4"
+        },
+        "worker/index.test.ts": {
+          "content_hash": "6eaeeac978c2bbf4ad191d1565fa49983d621f44c805ff7105dd94a89bb06285"
         },
         "worker/passkey-gateway.test.ts": {
           "content_hash": "45fed24bc789813954eed889f0d6498fd4a5240b07a29427ad9be160418d2387"
@@ -489,7 +492,7 @@
           "content_hash": "f9d52b5ccdafacd3dc354c343274a6c2f44b5798aec23bc47fad6d9329d2d483"
         },
         "worker/index.test.ts": {
-          "content_hash": "f1680ac1727b42ef6a49f1864472e726709a99e4b5662cb49554923df8a07229"
+          "content_hash": "6eaeeac978c2bbf4ad191d1565fa49983d621f44c805ff7105dd94a89bb06285"
         },
         "worker/table/deadlines.test.ts": {
           "content_hash": "a0a42b94e1aabc6bdb8c1c65048c760979e3b972b040af736052d13d2d0099e1"
@@ -543,7 +546,7 @@
           "content_hash": "309bc75d2bae0e17f1493cba99b9268cd70d62adf8b64d9739268473a002583c"
         },
         "worker/accounts/deletion.test.ts": {
-          "content_hash": "6274ac200df3bfa3282bb608448465ca136767f7c4b6292496655de250f721b4"
+          "content_hash": "686cb32e343fe17e2ec0a7be770c25cdc1c0c76448bc9bf942cb85ca2129167b"
         },
         "worker/accounts/rematch.test.ts": {
           "content_hash": "e794211671c925f28e02c8decc0cdebd3b6fdc97afe6b8f073bb11e35b8f2b00"
@@ -585,7 +588,7 @@
           "content_hash": "0ce1fe478bf44762e2e246c283e9d4a79ffa0c7f091c0b17df01bc1c3cbb71f6"
         },
         "worker/accounts/deletion.test.ts": {
-          "content_hash": "6274ac200df3bfa3282bb608448465ca136767f7c4b6292496655de250f721b4"
+          "content_hash": "686cb32e343fe17e2ec0a7be770c25cdc1c0c76448bc9bf942cb85ca2129167b"
         },
         "worker/accounts/finished.test.ts": {
           "content_hash": "b32b29d67057f22acc1b7ab8c2e1d2d1baae615b4f065c7c23a957711340a140"
@@ -641,6 +644,10 @@
           "file": "worker/accounts/retention.ts",
           "signature_hash": "0c02f330e026bed3c0fbcedd20767400324691fe4a4effb3a71a14d2857dd61f"
         },
+        "worker::accounts::retention::purgeInactiveGuests": {
+          "file": "worker/accounts/retention.ts",
+          "signature_hash": "483a5f5b72cd8294020483feb0606bb30173903a93149162f2f515c420af3969"
+        },
         "worker::accounts::seats::roomHasSeats": {
           "file": "worker/accounts/seats.ts",
           "signature_hash": "6518d76567e872d2bd19a3b2a2a5dd17c4082979cfc645bebb31e4c20eabc712"
@@ -659,7 +666,7 @@
           "content_hash": "0ce1fe478bf44762e2e246c283e9d4a79ffa0c7f091c0b17df01bc1c3cbb71f6"
         },
         "worker/accounts/deletion.test.ts": {
-          "content_hash": "6274ac200df3bfa3282bb608448465ca136767f7c4b6292496655de250f721b4"
+          "content_hash": "686cb32e343fe17e2ec0a7be770c25cdc1c0c76448bc9bf942cb85ca2129167b"
         },
         "worker/accounts/finished.test.ts": {
           "content_hash": "b32b29d67057f22acc1b7ab8c2e1d2d1baae615b4f065c7c23a957711340a140"
@@ -880,7 +887,7 @@
           "content_hash": "0813cae846d11439a2def49264354d2dd4f30cbd323575534f14f54069250dc4"
         },
         "worker/index.test.ts": {
-          "content_hash": "f1680ac1727b42ef6a49f1864472e726709a99e4b5662cb49554923df8a07229"
+          "content_hash": "6eaeeac978c2bbf4ad191d1565fa49983d621f44c805ff7105dd94a89bb06285"
         },
         "worker/passkey-gateway.test.ts": {
           "content_hash": "45fed24bc789813954eed889f0d6498fd4a5240b07a29427ad9be160418d2387"
@@ -1164,13 +1171,13 @@
           "content_hash": "da36588923c56731ffeb73fbf37542027562ae3ce02fe6e4cd5690fed0e6f88f"
         },
         "worker/accounts/deletion.test.ts": {
-          "content_hash": "6274ac200df3bfa3282bb608448465ca136767f7c4b6292496655de250f721b4"
+          "content_hash": "686cb32e343fe17e2ec0a7be770c25cdc1c0c76448bc9bf942cb85ca2129167b"
         },
         "worker/accounts/finished.test.ts": {
           "content_hash": "b32b29d67057f22acc1b7ab8c2e1d2d1baae615b4f065c7c23a957711340a140"
         },
         "worker/accounts/guests.test.ts": {
-          "content_hash": "abf8b41b2fbe2bfc77b06f7650f9673d5f644290375f2454e214c37446182608"
+          "content_hash": "5740cba2f912544e74688b3908621aee82180cc88e813fc17af33f1073263450"
         },
         "worker/accounts/key-management.test.ts": {
           "content_hash": "543103a52846f53b50449bda35e476b7dddce180d9cb7c8ac8c9258e3004f434"

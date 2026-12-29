@@ -20,11 +20,12 @@ import {
   type StoredPasskey,
 } from "./passkeys.ts";
 import { recordResult } from "./results.ts";
-import { purgeExpired } from "./retention.ts";
+import * as retention from "./retention.ts";
 import { confirmSeat, createRoom, currentSeat, releaseSeat, reserveSeat } from "./seats.ts";
 import { playerStatistics } from "./statistics.ts";
 
 const { consumeDeletionChallenge, deleteAccount, issueDeletionChallenge } = deletion;
+const { purgeExpired } = retention;
 const now = 1_800_000_000_000;
 
 function migrate(db: DatabaseSync) {
@@ -1328,7 +1329,7 @@ test("T21 別接続の登録と削除の順序で旧要求を拒否する", asyn
   assert.equal(await createRoom(right, fourth.guest, now), null);
 });
 
-async function finishEastMatch(store: Store, alice: Guest, bob: Guest) {
+async function prepareEastMatch(store: Store, alice: Guest, bob: Guest) {
   const room = await createRoom(store, alice, now);
   assert.ok(room);
   assert.ok(await confirmSeat(store, room.reservation));
@@ -1348,6 +1349,11 @@ async function finishEastMatch(store: Store, alice: Guest, bob: Guest) {
     chombos: { A: 0, B: 0 },
     durationMs: 30_000,
   };
+  return { room, members, result };
+}
+
+async function finishEastMatch(store: Store, alice: Guest, bob: Guest) {
+  const { room, members, result } = await prepareEastMatch(store, alice, bob);
   await finishMatch(store, room.reservation.roomId, "match", members, result, "east");
   return { room, members, result };
 }
@@ -1420,6 +1426,239 @@ function restoreSource() {
 }
 
 const dayMs = 86_400_000;
+
+function guestRetentionSource(clock: { now: number }) {
+  const db = restoreSource();
+  db.function("unixepoch", () => Math.floor(clock.now / 1_000));
+  db.exec(readFileSync(new URL("./guest-retention.sql", import.meta.url), "utf8"));
+  return db;
+}
+
+test("T21 保持期間：登録者の認証は利用日を書き込まず、席交代の切替元は準備行の回収まで残す", async () => {
+  const clock = { now };
+  using db = guestRetentionSource(clock);
+  const store = sqlite(db);
+  const source = await guest(store);
+  const { account } = await retentionLogin(store, source.guest, 1);
+  const readOnly = {
+    prepare(sql: string) {
+      assert.match(sql, /^SELECT /);
+      return store.prepare(sql);
+    },
+  };
+  for (const time of [now, now + dayMs]) {
+    assert.deepEqual(
+      await authenticateGuest(readOnly, account.cookie.split(";")[0], time),
+      account.guest,
+    );
+  }
+  clock.now += 31 * dayMs;
+  await retention.purgeInactiveGuests(store, clock.now);
+  assert.equal(count(db, "players", "player_id", source.guest.playerId), 1);
+  assert.equal(count(db, "seat_logins", "source_player_id", source.guest.playerId), 1);
+  await purgeExpired(store, clock.now);
+  await retention.purgeInactiveGuests(store, clock.now);
+  assert.equal(count(db, "players", "player_id", source.guest.playerId), 0);
+  assert.equal(count(db, "players", "player_id", account.guest.playerId), 1);
+});
+
+test("T13 保持期間：最終利用から30日を前倒しせず、既存の清掃ではゲストを消さない", async () => {
+  const clock = { now };
+  using db = guestRetentionSource(clock);
+  const store = sqlite(db);
+  const account = await guest(store);
+  const issuedDay = Math.floor(clock.now / dayMs);
+  const lastDayRow = db.prepare(
+    "SELECT guest_last_day AS day, typeof(guest_last_day) AS type FROM players WHERE player_id = ?",
+  );
+  const issued = lastDayRow.get(account.guest.playerId);
+  assert.equal(issued?.day, issuedDay);
+  assert.equal(issued?.type, "integer");
+
+  clock.now = (issuedDay + 2) * dayMs - 1;
+  assert.deepEqual(
+    await authenticateGuest(store, account.cookie.split(";")[0], clock.now),
+    account.guest,
+  );
+  const lastDay = Math.floor(clock.now / dayMs);
+  assert.equal(lastDayRow.get(account.guest.playerId)?.day, lastDay);
+  clock.now = (issuedDay + 31) * dayMs;
+  await retention.purgeInactiveGuests(store, clock.now);
+  assert.equal(count(db, "players", "player_id", account.guest.playerId), 1);
+  clock.now = (lastDay + 31) * dayMs - 1;
+  await retention.purgeInactiveGuests(store, clock.now);
+  assert.equal(count(db, "players", "player_id", account.guest.playerId), 1);
+  clock.now++;
+  await purgeExpired(store, clock.now);
+  assert.equal(count(db, "players", "player_id", account.guest.playerId), 1);
+  await retention.purgeInactiveGuests(store, clock.now);
+  for (const table of ["players", "sessions", "player_stats"])
+    assert.equal(count(db, table, "player_id", account.guest.playerId), 0, table);
+  await retention.purgeInactiveGuests(store, clock.now);
+  assert.equal(db.prepare("PRAGMA foreign_key_check").all().length, 0);
+});
+
+test("T13 保持期間：保護対象を除き、古い未登録ゲストから一度に32人ずつ回収する", async () => {
+  const clock = { now };
+  using db = restoreSource();
+  db.function("unixepoch", () => Math.floor(clock.now / 1_000));
+  const store = sqlite(db);
+  const legacy = await guest(store);
+  db.exec(readFileSync(new URL("./guest-retention.sql", import.meta.url), "utf8"));
+  assert.equal(
+    db
+      .prepare("SELECT guest_last_day AS day FROM players WHERE player_id = ?")
+      .get(legacy.guest.playerId)?.day,
+    null,
+  );
+
+  const registered = await enrolled(store, "retention-registered");
+  const waiting = await guest(store);
+  const waitingRoom = await createRoom(store, waiting.guest, now);
+  assert.ok(waitingRoom);
+  const playing = await guest(store);
+  const room = await createRoom(store, playing.guest, now);
+  assert.ok(room);
+  assert.ok(await confirmSeat(store, room.reservation));
+  const pending = await guest(store);
+  db.prepare("INSERT INTO pending_deletions (player_id, reservation_id) VALUES (?, ?)").run(
+    pending.guest.playerId,
+    "pending-without-seat",
+  );
+  clock.now += 31 * dayMs;
+  const recent = await guest(store);
+  const live = await createGuest(store, "有効", clock.now);
+  assert.ok(live);
+  const day = Math.floor(clock.now / dayMs);
+  const setDay = db.prepare("UPDATE players SET guest_last_day = ? WHERE player_id = ?");
+  const protectedAccounts = [registered, waiting, playing, pending, live];
+  for (const account of protectedAccounts) setDay.run(day - 100, account.guest.playerId);
+
+  const eligible = [];
+  for (let i = 0; i < 33; i++) {
+    const account = await guest(store);
+    setDay.run(day - 31 - i, account.guest.playerId);
+    eligible.push(account);
+  }
+  await retention.purgeInactiveGuests(store, clock.now);
+  for (const [i, account] of eligible.entries())
+    assert.equal(
+      count(db, "players", "player_id", account.guest.playerId),
+      i === 0 ? 1 : 0,
+      `${i}`,
+    );
+  for (const account of [...protectedAccounts, legacy, recent])
+    assert.equal(count(db, "players", "player_id", account.guest.playerId), 1);
+  assert.equal(count(db, "pending_deletions", "player_id", pending.guest.playerId), 1);
+  assert.equal(count(db, "seat_reservations", "player_id", waiting.guest.playerId), 1);
+  assert.equal(count(db, "seat_reservations", "player_id", playing.guest.playerId), 1);
+
+  await retention.purgeInactiveGuests(store, clock.now);
+  assert.equal(count(db, "players", "player_id", eligible[0].guest.playerId), 0);
+  for (const account of [...protectedAccounts, legacy, recent])
+    assert.equal(count(db, "players", "player_id", account.guest.playerId), 1);
+  assert.equal(await releaseSeat(store, waitingRoom.reservation), true);
+  assert.equal(
+    db
+      .prepare("SELECT guest_last_day AS day FROM players WHERE player_id = ?")
+      .get(waiting.guest.playerId)?.day,
+    day,
+  );
+  await retention.purgeInactiveGuests(store, clock.now);
+  assert.equal(count(db, "players", "player_id", waiting.guest.playerId), 1);
+  assert.equal(db.prepare("PRAGMA foreign_key_check").all().length, 0);
+});
+
+test("T20 保持期間：戦績反映待ちの席を守り、席解放日から再び30日待つ", async () => {
+  const clock = { now };
+  using db = guestRetentionSource(clock);
+  const store = sqlite(db);
+  const alice = await guest(store);
+  const bob = await guest(store, "西");
+  const { room, members, result } = await prepareEastMatch(store, alice.guest, bob.guest);
+  const finish = () =>
+    finishMatch(store, room.reservation.roomId, "match", members, result, "east");
+  clock.now = (Math.floor(now / dayMs) + 31) * dayMs;
+  db.exec(
+    "CREATE TRIGGER fail_retention_result BEFORE INSERT ON result_receipts BEGIN SELECT RAISE(ABORT, 'result failure'); END",
+  );
+  await assert.rejects(finish(), /result failure/);
+  await retention.purgeInactiveGuests(store, clock.now);
+  for (const account of [alice, bob]) {
+    assert.equal(count(db, "players", "player_id", account.guest.playerId), 1);
+    assert.equal(count(db, "seat_reservations", "player_id", account.guest.playerId), 1);
+  }
+
+  db.exec("DROP TRIGGER fail_retention_result");
+  await finish();
+  const releaseDay = Math.floor(clock.now / dayMs);
+  for (const account of [alice, bob]) {
+    assert.equal(count(db, "seat_reservations", "player_id", account.guest.playerId), 0);
+    assert.equal(
+      db
+        .prepare("SELECT guest_last_day AS day FROM players WHERE player_id = ?")
+        .get(account.guest.playerId)?.day,
+      releaseDay,
+    );
+  }
+  clock.now = (releaseDay + 31) * dayMs - 1;
+  await retention.purgeInactiveGuests(store, clock.now);
+  for (const account of [alice, bob])
+    assert.equal(count(db, "players", "player_id", account.guest.playerId), 1);
+  clock.now++;
+  await retention.purgeInactiveGuests(store, clock.now);
+  for (const account of [alice, bob])
+    assert.equal(count(db, "players", "player_id", account.guest.playerId), 0);
+  assert.equal(count(db, "result_receipts", "match_id", "match"), 1);
+  assert.equal(db.prepare("PRAGMA foreign_key_check").all().length, 0);
+});
+
+test("T20・T21 保持期間：清掃失敗から再試行し、結果再送でも相手の戦績を重複させない", async () => {
+  const clock = { now };
+  using db = guestRetentionSource(clock);
+  const store = sqlite(db);
+  const alice = await guest(store);
+  const bob = await enrolled(store);
+  const { room, members, result } = await finishEastMatch(store, alice.guest, bob.guest);
+  const stats = await playerStatistics(store, bob.guest, now);
+  assert.equal(stats?.overall.losses, 1);
+  db.prepare("INSERT INTO admission_windows VALUES (?, 'create', 0, 1)").run(alice.guest.playerId);
+  const tables = [
+    "players",
+    "sessions",
+    "player_stats",
+    "mode_stats",
+    "finished_notices",
+    "admission_windows",
+  ];
+  for (const table of tables)
+    assert.equal(count(db, table, "player_id", alice.guest.playerId), 1, table);
+
+  clock.now = (Math.floor(now / dayMs) + 31) * dayMs;
+  db.exec(
+    "CREATE TRIGGER fail_retention_delete BEFORE DELETE ON players BEGIN SELECT RAISE(ABORT, 'retention failure'); END",
+  );
+  await assert.rejects(retention.purgeInactiveGuests(store, clock.now), /retention failure/);
+  for (const table of tables)
+    assert.equal(count(db, table, "player_id", alice.guest.playerId), 1, table);
+  assert.equal(count(db, "result_receipts", "match_id", "match"), 1);
+  db.exec("DROP TRIGGER fail_retention_delete");
+  await retention.purgeInactiveGuests(store, clock.now);
+  for (const table of tables)
+    assert.equal(count(db, table, "player_id", alice.guest.playerId), 0, table);
+  assert.equal(count(db, "result_receipts", "match_id", "match"), 1);
+  const login = await loginWithPasskey(store, null, bob.key, 1, clock.now);
+  assert.ok(login);
+  assert.deepEqual(await playerStatistics(store, login.guest, clock.now), stats);
+
+  await finishMatch(store, room.reservation.roomId, "match", members, result, "east");
+  await retention.purgeInactiveGuests(store, clock.now);
+  for (const table of tables)
+    assert.equal(count(db, table, "player_id", alice.guest.playerId), 0, table);
+  assert.equal(count(db, "result_receipts", "match_id", "match"), 1);
+  assert.deepEqual(await playerStatistics(store, login.guest, clock.now), stats);
+  assert.equal(db.prepare("PRAGMA foreign_key_check").all().length, 0);
+});
 
 test("T13/T20/T21 保持期間：セッション失効・通知回収・退会と90日後の再送を区別する", async () => {
   for (const deleted of [false, true]) {
@@ -1541,6 +1780,24 @@ function matchesRestore(current: DatabaseSync, path: string): boolean {
     current.exec("DETACH DATABASE candidate");
   }
 }
+
+test("T21 復元候補で公開βの最終利用日や自動削除が巻き戻るものを拒否する", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "restore-"));
+  using current = guestRetentionSource({ now });
+  const store = sqlite(current);
+  const account = await guest(store);
+  const path = join(dir.path, "candidate.sqlite");
+  await backup(current, path);
+  assert.ok(await authenticateGuest(store, account.cookie.split(";")[0], now + dayMs));
+  assert.equal(matchesRestore(current, path), false);
+  await backup(current, path);
+  assert.equal(matchesRestore(current, path), true);
+  await retention.purgeInactiveGuests(store, now + 32 * dayMs);
+  assert.equal(count(current, "players", "player_id", account.guest.playerId), 0);
+  assert.equal(matchesRestore(current, path), false);
+  await backup(current, path);
+  assert.equal(matchesRestore(current, path), true);
+});
 
 test("T21 復元候補で退会や相手の戦績が巻き戻るものを拒否し、再送でも復活させない", async () => {
   using dir = mkdtempDisposableSync(join(tmpdir(), "restore-"));

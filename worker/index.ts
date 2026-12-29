@@ -1,11 +1,12 @@
 import { nextRecoveryBatch } from "./accounts/recovery.ts";
-import { purgeExpired } from "./accounts/retention.ts";
+import { purgeExpired, purgeInactiveGuests } from "./accounts/retention.ts";
 import { reply, session, statistics } from "./gateway.ts";
 import { passkey, pendingDeletion } from "./passkey-gateway.ts";
 import { connect, roomCommand } from "./room-gateway.ts";
 
 type Env = {
   DB: D1Database;
+  GUEST_RETENTION?: string;
   verifyRegistration?: () => Promise<Response | null>;
   recoveryOnly?: Response;
 };
@@ -29,12 +30,15 @@ async function recoverSeats(db: D1Database, ctx: ExecutionContext) {
 
 export default {
   async scheduled(_controller, env, ctx) {
-    const [recovery, cleanup] = await Promise.allSettled([
+    const now = Date.now();
+    const [recovery, ...cleanup] = await Promise.allSettled([
       recoverSeats(env.DB, ctx),
-      purgeExpired(env.DB, Date.now()),
+      purgeExpired(env.DB, now),
+      env.GUEST_RETENTION === "beta-30d" && purgeInactiveGuests(env.DB, now),
     ]);
     if (recovery.status === "rejected") throw recovery.reason;
-    if (cleanup.status === "rejected") throw Error("Expired data cleanup incomplete");
+    if (cleanup.some((result) => result.status === "rejected"))
+      throw Error("Expired data cleanup incomplete");
   },
 
   fetch(request: Request, env?: Env, ctx?: ExecutionContext): Response | Promise<Response> {
