@@ -125,6 +125,16 @@ it("保護機能の実地検査でもAccessが必須で、APIとWebSocketはDB�
   expect(guarded.USAGE_SQL.query).not.toHaveBeenCalled();
 });
 
+it.each(["ok", "limit"])("巡回で判定した %s を保存する", async (status) => {
+  guarded.USAGE_SQL.query.mockResolvedValue({
+    rows: 1,
+    data: [{ requests: status === "ok" ? 1 : 50_000, reads: 0, writes: 0, invocations: 0 }],
+    statistics: { elapsed_ms: 1, rows_read: 1, bytes_read: 1 },
+  });
+  await trial.scheduled({} as ScheduledController, guarded, ctx);
+  expect(recordUsage).toHaveBeenCalledWith(env.DB, expect.any(Number), status);
+});
+
 it("監視の照会と保存に失敗しても、予算更新と席の巡回は実行する", async () => {
   guarded.USAGE_SQL.query.mockRejectedValue(Error("private"));
   const run = () => trial.scheduled({} as ScheduledController, guarded, ctx);

@@ -20,8 +20,9 @@ BEGIN
     SELECT RAISE(ABORT, 'guest capacity reached');
 END;
 
+-- 着席済みの再送は従来どおり ON CONFLICT で処理し、実際の新設だけを取り消す。
 CREATE TRIGGER IF NOT EXISTS usage_guard_room
-BEFORE INSERT ON seat_reservations
+AFTER INSERT ON seat_reservations
 WHEN NEW.seat = 'A' AND NEW.rematch_of IS NULL AND NOT EXISTS (SELECT 1 FROM usage_open)
 BEGIN
     SELECT RAISE(ABORT, 'room capacity reached');

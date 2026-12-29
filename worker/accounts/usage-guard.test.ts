@@ -274,6 +274,8 @@ test("監視停止・異常値は新規ゲストと待機室と通常開始を�
         state === "expired" ? now - 900 : state === "future" ? now + 1 : 0,
       );
     const before = snapshot(db);
+    for (const seated of [a, b])
+      assert.equal(await createRoom(store, seated.guest, clock.now), null);
     await assert.rejects(createGuest(store, "雀", clock.now), /guest capacity reached/, state);
     await assert.rejects(createRoom(store, c.guest, clock.now), /room capacity reached/, state);
     assert.equal(

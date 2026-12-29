@@ -150,11 +150,12 @@ SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name GLOB 'beta_*' ORD
 
 ```sql
 SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1;
+SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name GLOB 'usage_guard_*' ORDER BY name;
 SELECT id, checked_at, status, stopped FROM usage_guard WHERE id = 1;
 SELECT COUNT(*) AS open FROM usage_open;
 ```
 
-移行名は `0024_usage-guard.sql`、`usage_guard` は `id = 1`・`stopped = 1`、`usage_open` は `0` 件であることを確認します。再開は `guarded` のCronで最新照会が `status = 'ok'` となった後、§6の再開手順と承認を経て行います。
+移行名は `0024_usage-guard.sql`、トリガーは `usage_guard_guest`、`usage_guard_rematch`、`usage_guard_room`、`usage_guard_start` の4件です。`usage_guard` は `id = 1`・`stopped = 1`、`usage_open` は `0` 件であることを確認します。再開は `guarded` のCronで最新照会が `status = 'ok'` となった後、§6の再開手順と承認を経て行います。
 
 ### 現状のローカル専用設定と本番用に確認が必要な項目
 
@@ -207,7 +208,7 @@ SELECT COUNT(*) AS open FROM usage_open;
 
 いずれかが警戒値以上なら `limit`、超過を検出せずに取得不能や不正応答があれば `unknown`、全項目が警戒値未満なら `ok` です。無料枠の50%を目安にした仮の値で、本番の停止点ではありません。標本誤差や反映遅延があり、DOの保存行数・実行時間・容量等も対象外です。無料枠の枯渇を防ぎ切れる保証はありません。
 
-`usage_guard` の `checked_at` は最新の照会時刻（Unix秒）、`status` はその結果です。`usage_open` が1行になるのは `stopped=0` かつ `status='ok'` で照会から900秒未満の間だけです（未来時刻は不可）。`limit`・`unknown`・15分以上の更新断・手動停止はいずれも正常化や日替わりで自動再開しません。更新が途絶えた場合は `stopped=0` のままでも受付が止まるので、必ず `open` を確認します。
+`usage_guard` の `checked_at` は最新の照会時刻（Unix秒）、`status` はその結果です。`usage_open` が1行になるのは `stopped=0` かつ `status='ok'` で照会から900秒未満の間だけです（未来時刻は不可）。`limit`・`unknown`・15分以上の更新断・手動停止はいずれも正常化や日替わりで自動再開しません。更新が途絶えた場合は `stopped=0` のままでも受付が止まるので、`open` を定期的に確認します。Cronが成功しても `limit` で停止していることがあります。UTC日替わり直後も、集計対象がない場合の応答と受付状態を確認します。
 
 確認SQL：
 
