@@ -271,7 +271,11 @@ export function createClient(onState: (state: State) => void) {
             result: message.result,
             status: message.type === "pending" ? "pending" : "recorded",
           };
-          const snapshot = state.board.snapshot ?? state.finished?.settlement;
+          // 切断前の局間から次局に進んだ可能性がある。受付のない精算は最終局に限る。
+          const view = state.board.snapshot;
+          const final = message.result.kind === "settled" && view?.decision === null;
+          const snapshot =
+            state.finished?.settlement ?? (generation !== null || final ? view : null);
           if (
             snapshot?.board.status === "win_settled" ||
             snapshot?.board.status === "draw_settled" ||
