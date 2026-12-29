@@ -1746,9 +1746,14 @@ it("通常の終了後に遅着した障害無効のHTTP応答を無視する", 
   expect(app.state.room).toBeNull();
 });
 
-it.each(["pending", "ended"])(
-  "局間に切断し再接続で%sだけ届いたとき、前局の精算を付けない",
-  async (type) => {
+it.each([
+  ["pending", result],
+  ["ended", result],
+  ["pending", { ...result, kind: "settled" }],
+  ["ended", { ...result, kind: "settled" }],
+] as const)(
+  "局間に切断し再接続で%sだけ届いたとき、前局の精算を付けない（%#）",
+  async (type, ending) => {
     const app = await resume();
     const interval: BoardSnapshot = {
       ...snapshot,
@@ -1786,13 +1791,18 @@ it.each(["pending", "ended"])(
     expect(app.state.board.snapshot?.decision?.phase).toBe("interval");
     sockets[0].close();
     vi.runAllTimers();
-    sockets[1].message({ type, result });
-    expect(app.state.finished?.result).toEqual(result);
+    sockets[1].message({ type, result: ending });
+    expect(app.state.finished?.result).toEqual(ending);
     expect(app.state.finished?.settlement).toBeUndefined();
+    if (type === "pending") {
+      sockets[1].message({ type: "ended", result: ending });
+      expect(app.state.finished?.status).toBe("recorded");
+      expect(app.state.finished?.settlement).toBeUndefined();
+    }
   },
 );
 
-it.each(["同じ接続", "再接続", "手動更新"])(
+it.each(["同じ接続", "再接続", "手動更新", "通知前に切断"])(
   "飛びの精算は反映待ちから完了まで保ち、ロビーには持ち越さない（%s）",
   async (path) => {
     const app = await resume();
@@ -1816,7 +1826,11 @@ it.each(["同じ接続", "再接続", "手動更新"])(
     const settled = { ...snapshot, board, decision: null };
     sockets[0].message({ type: "snapshot", snapshot: settled, generation: 1 });
     const ended = { ...result, kind: "settled", loser: "A", points: { A: -1000, B: 201000 } };
-    sockets[0].message({ type: "pending", result: ended });
+    if (path === "通知前に切断") {
+      sockets[0].close();
+      vi.runAllTimers();
+    }
+    sockets.at(-1)!.message({ type: "pending", result: ended });
     expect(app.state.finished?.settlement).toEqual(settled);
     if (path === "手動更新") {
       app.reply({ room: null, finished: { seat: "B", result: ended } });

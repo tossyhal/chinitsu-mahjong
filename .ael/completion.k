@@ -58,7 +58,7 @@ impl.Bind(ref.requirement("t20")) {
         impl.file("worker/table/hand-storage.test.ts", "旧形式の現局を移行し、降参と戦績再送の予約を一括で保存して再起動での再裁定を防ぐ。")
         impl.file("worker/table/hand.wasm.test.mts", "未精算局を取り消し、切断や飛びが確定した後は降参で覆さない。")
         impl.file("tests/table.test.mjs", "ローカルD1と卓で精算後の降参、席解放失敗時の次戦保留、再接続と再着席を検証する。")
-        impl.file("src/client.test.tsx", "戦績反映の保留、手動更新、結果の再表示と遅着を確認する。再接続で結果だけを受け取ったときは切断前の局の精算を表示せず、同じ結果の反映待ちから反映済みへの移行では精算を維持する。")
+        impl.file("src/client.test.tsx", "戦績反映の保留、手動更新、結果の再表示と遅着を確認する。再接続で結果だけを受け取ったときは切断前の局間の精算を表示せず、受信済みの最終局の精算は通知前の切断や戦績反映後も維持する。")
     ]
     unverified = [impl.Gap { reason = "本番障害、複数局・再戦をまたぐ競合、版更新とバックアップ復旧は未検証。" }]
 }
