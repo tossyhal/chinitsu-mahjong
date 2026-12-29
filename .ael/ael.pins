@@ -85,7 +85,7 @@
           "content_hash": "6fbf0fd8745009db2245d9b26dd239c1e79ca6d0c965bd60a0d682bfb297669f"
         },
         "tests/table.test.mjs": {
-          "content_hash": "ac6ea4cb641ce6e54218c2dcbb393c22ead9072bb8ea22c8619b640ff11bba00"
+          "content_hash": "9287c42b5e8670de602dab7bf8788dc58f2822c1592096fe02e8919bcea6de58"
         },
         "worker/table/hand.wasm.test.mts": {
           "content_hash": "a2e22e97dc6d985f85b16b0e162469d25b1fb93e704d2f452e07fba4991b4b45"
@@ -127,7 +127,7 @@
           "content_hash": "ed780698218d19853940e65869c904fd37bff0b547cc0a154813abf84976b499"
         },
         "tests/table.test.mjs": {
-          "content_hash": "ac6ea4cb641ce6e54218c2dcbb393c22ead9072bb8ea22c8619b640ff11bba00"
+          "content_hash": "9287c42b5e8670de602dab7bf8788dc58f2822c1592096fe02e8919bcea6de58"
         },
         "worker/table/hand.wasm.test.mts": {
           "content_hash": "a2e22e97dc6d985f85b16b0e162469d25b1fb93e704d2f452e07fba4991b4b45"
@@ -153,7 +153,7 @@
           "content_hash": "b6c668386f95f92b32908cb53e9ab2563d7813aaae43ae1102d00a30abebcbaa"
         },
         "tests/table.test.mjs": {
-          "content_hash": "ac6ea4cb641ce6e54218c2dcbb393c22ead9072bb8ea22c8619b640ff11bba00"
+          "content_hash": "9287c42b5e8670de602dab7bf8788dc58f2822c1592096fe02e8919bcea6de58"
         },
         "worker/accounts/seats.test.ts": {
           "content_hash": "53f8dd6de2496039fbea63cba25f14e6b1df89c10a3819f84ed98016bab6f617"
@@ -166,7 +166,7 @@
     "requirement.t11": {
       "verifier_files": {
         "tests/table.test.mjs": {
-          "content_hash": "ac6ea4cb641ce6e54218c2dcbb393c22ead9072bb8ea22c8619b640ff11bba00"
+          "content_hash": "9287c42b5e8670de602dab7bf8788dc58f2822c1592096fe02e8919bcea6de58"
         },
         "worker/table/hand-storage.test.ts": {
           "content_hash": "62f21ede08e8af09d3a3121d8391c70f2d391f4d1da4dc3488f70748ef5b037a"
@@ -185,7 +185,7 @@
           "content_hash": "71a864af4a88bbc58ad810ca9b61b38e5a7403e87026f3861b05278a8e1d7e8f"
         },
         "tests/table.test.mjs": {
-          "content_hash": "ac6ea4cb641ce6e54218c2dcbb393c22ead9072bb8ea22c8619b640ff11bba00"
+          "content_hash": "9287c42b5e8670de602dab7bf8788dc58f2822c1592096fe02e8919bcea6de58"
         },
         "worker/table/hand.wasm.test.mts": {
           "content_hash": "a2e22e97dc6d985f85b16b0e162469d25b1fb93e704d2f452e07fba4991b4b45"
@@ -216,7 +216,7 @@
           "content_hash": "7442cdd7837a81a116536840136062e07cd5c9c9c48c2912663e2481c3ec34f0"
         },
         "tests/table.test.mjs": {
-          "content_hash": "ac6ea4cb641ce6e54218c2dcbb393c22ead9072bb8ea22c8619b640ff11bba00"
+          "content_hash": "9287c42b5e8670de602dab7bf8788dc58f2822c1592096fe02e8919bcea6de58"
         },
         "worker/accounts/finished.test.ts": {
           "content_hash": "0c6897d240ae7c7c3548d45f60265f0d960c769bbb96e31c859e75c8a75994cd"
@@ -276,11 +276,14 @@
         "src/board/channel.test.tsx": {
           "content_hash": "71a864af4a88bbc58ad810ca9b61b38e5a7403e87026f3861b05278a8e1d7e8f"
         },
+        "src/board/surrender-channel.test.tsx": {
+          "content_hash": "ae0d2b1b39432a4b8e786f03b3bfa73b33d2dc5caeec831c5c29444181042fa8"
+        },
         "src/client.test.tsx": {
           "content_hash": "1d8d7dad38fbf1584dd5916b7367ffa5235ebf6a03d5543b398e3bcd26cc2f40"
         },
         "tests/table.test.mjs": {
-          "content_hash": "ac6ea4cb641ce6e54218c2dcbb393c22ead9072bb8ea22c8619b640ff11bba00"
+          "content_hash": "9287c42b5e8670de602dab7bf8788dc58f2822c1592096fe02e8919bcea6de58"
         },
         "worker/room-gateway.test.ts": {
           "content_hash": "1e7c63b498c63b4147b9272090801992acc014811eafd1861e72588b61907034"
@@ -340,7 +343,7 @@
           "content_hash": "1d8d7dad38fbf1584dd5916b7367ffa5235ebf6a03d5543b398e3bcd26cc2f40"
         },
         "tests/table.test.mjs": {
-          "content_hash": "ac6ea4cb641ce6e54218c2dcbb393c22ead9072bb8ea22c8619b640ff11bba00"
+          "content_hash": "9287c42b5e8670de602dab7bf8788dc58f2822c1592096fe02e8919bcea6de58"
         },
         "worker/accounts/finished.test.ts": {
           "content_hash": "0c6897d240ae7c7c3548d45f60265f0d960c769bbb96e31c859e75c8a75994cd"
@@ -359,7 +362,7 @@
           "content_hash": "1d8d7dad38fbf1584dd5916b7367ffa5235ebf6a03d5543b398e3bcd26cc2f40"
         },
         "tests/table.test.mjs": {
-          "content_hash": "ac6ea4cb641ce6e54218c2dcbb393c22ead9072bb8ea22c8619b640ff11bba00"
+          "content_hash": "9287c42b5e8670de602dab7bf8788dc58f2822c1592096fe02e8919bcea6de58"
         },
         "worker/accounts/challenges.test.ts": {
           "content_hash": "da36588923c56731ffeb73fbf37542027562ae3ce02fe6e4cd5690fed0e6f88f"
@@ -381,7 +384,7 @@
           "content_hash": "1d8d7dad38fbf1584dd5916b7367ffa5235ebf6a03d5543b398e3bcd26cc2f40"
         },
         "tests/table.test.mjs": {
-          "content_hash": "ac6ea4cb641ce6e54218c2dcbb393c22ead9072bb8ea22c8619b640ff11bba00"
+          "content_hash": "9287c42b5e8670de602dab7bf8788dc58f2822c1592096fe02e8919bcea6de58"
         },
         "worker/accounts/admission.test.ts": {
           "content_hash": "1095be89eb8d73d67113e40284caabd5a24a282e5fd087c088e2e3b32f67f60f"
@@ -409,7 +412,7 @@
     "requirement.t23": {
       "verifier_files": {
         "tests/table.test.mjs": {
-          "content_hash": "ac6ea4cb641ce6e54218c2dcbb393c22ead9072bb8ea22c8619b640ff11bba00"
+          "content_hash": "9287c42b5e8670de602dab7bf8788dc58f2822c1592096fe02e8919bcea6de58"
         },
         "worker/accounts/invalid.test.ts": {
           "content_hash": "5247253c789327e1fdf0bb8c0a450abaaf1a650fc59c94a2c7a50b0a1fa8fb9f"
@@ -462,7 +465,7 @@
     "invariant.result_once": {
       "verifier_files": {
         "tests/table.test.mjs": {
-          "content_hash": "ac6ea4cb641ce6e54218c2dcbb393c22ead9072bb8ea22c8619b640ff11bba00"
+          "content_hash": "9287c42b5e8670de602dab7bf8788dc58f2822c1592096fe02e8919bcea6de58"
         },
         "worker/accounts/finished.test.ts": {
           "content_hash": "0c6897d240ae7c7c3548d45f60265f0d960c769bbb96e31c859e75c8a75994cd"
@@ -587,7 +590,7 @@
           "content_hash": "71a864af4a88bbc58ad810ca9b61b38e5a7403e87026f3861b05278a8e1d7e8f"
         },
         "src/board/surrender-channel.test.tsx": {
-          "content_hash": "11fb3af9059598b11adba70e1825400e662d4156d1a1696280098a730fedbe88"
+          "content_hash": "ae0d2b1b39432a4b8e786f03b3bfa73b33d2dc5caeec831c5c29444181042fa8"
         },
         "src/client.test.tsx": {
           "content_hash": "1d8d7dad38fbf1584dd5916b7367ffa5235ebf6a03d5543b398e3bcd26cc2f40"
@@ -628,7 +631,7 @@
       },
       "verifier_files": {
         "tests/table.test.mjs": {
-          "content_hash": "ac6ea4cb641ce6e54218c2dcbb393c22ead9072bb8ea22c8619b640ff11bba00"
+          "content_hash": "9287c42b5e8670de602dab7bf8788dc58f2822c1592096fe02e8919bcea6de58"
         },
         "worker/gateway.test.ts": {
           "content_hash": "c63b5ece59e8e1fbf7c567467e98b7059cbe82ee2bc21ffba91ca83e8e4d46c6"
@@ -742,7 +745,7 @@
       },
       "verifier_files": {
         "tests/table.test.mjs": {
-          "content_hash": "ac6ea4cb641ce6e54218c2dcbb393c22ead9072bb8ea22c8619b640ff11bba00"
+          "content_hash": "9287c42b5e8670de602dab7bf8788dc58f2822c1592096fe02e8919bcea6de58"
         },
         "worker/table/hand-storage.test.ts": {
           "content_hash": "62f21ede08e8af09d3a3121d8391c70f2d391f4d1da4dc3488f70748ef5b037a"
@@ -910,7 +913,7 @@
       },
       "verifier_files": {
         "tests/table.test.mjs": {
-          "content_hash": "ac6ea4cb641ce6e54218c2dcbb393c22ead9072bb8ea22c8619b640ff11bba00"
+          "content_hash": "9287c42b5e8670de602dab7bf8788dc58f2822c1592096fe02e8919bcea6de58"
         },
         "worker/gateway.test.ts": {
           "content_hash": "c63b5ece59e8e1fbf7c567467e98b7059cbe82ee2bc21ffba91ca83e8e4d46c6"
@@ -1135,7 +1138,7 @@
       },
       "verifier_files": {
         "tests/table.test.mjs": {
-          "content_hash": "ac6ea4cb641ce6e54218c2dcbb393c22ead9072bb8ea22c8619b640ff11bba00"
+          "content_hash": "9287c42b5e8670de602dab7bf8788dc58f2822c1592096fe02e8919bcea6de58"
         },
         "worker/table/deadlines.test.ts": {
           "content_hash": "2f502870ae8679beb30a5907cd68a84f75061d6f2734379754caba7306f7051c"
@@ -1168,7 +1171,7 @@
     "flow.recovery": {
       "verifier_files": {
         "tests/table.test.mjs": {
-          "content_hash": "ac6ea4cb641ce6e54218c2dcbb393c22ead9072bb8ea22c8619b640ff11bba00"
+          "content_hash": "9287c42b5e8670de602dab7bf8788dc58f2822c1592096fe02e8919bcea6de58"
         }
       }
     }

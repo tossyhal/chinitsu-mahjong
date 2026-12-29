@@ -75,12 +75,16 @@ impl.Bind(ref.requirement("t17")) {
     verified_by = [
         impl.file("worker/table/transport.test.ts", "接続世代が同じでも交代前のセッション世代を拒否する。")
         impl.file("src/client.test.tsx", "招待経由でも本人の席があればパスキー認証後に元の卓へ接続する。")
+        impl.file("src/board/surrender-channel.test.tsx", "権限の照合中に拒否された降参を再送せず、照合後に同じ受付で入力できる。")
         impl.file("tests/table.test.mjs", "本人の再認証後は旧端末の操作を拒否し、局面と判断期限を維持する。")
     ]
 }
 
 impl.Bind(ref.requirement("t22")) {
-    verified_by = [impl.file("worker/table/hand.wasm.test.mts", "交代の再照合で保留中に期限を過ぎた場合の障害無効と確定結果の維持を検査する。")]
+    verified_by = [
+        impl.file("worker/table/hand.wasm.test.mts", "交代の再照合で保留中に期限を過ぎた場合の障害無効と確定結果の維持を検査する。")
+        impl.file("tests/table.test.mjs", "交代の確定と再照合を妨げ、巡回による復旧で元の局面と期限が再送されることを確認する。")
+    ]
 }
 
 impl.Bind(ref.requirement("t21")) {

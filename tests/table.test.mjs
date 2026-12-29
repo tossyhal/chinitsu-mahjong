@@ -91,6 +91,15 @@ before(async () => {
     END;
   `,
   );
+  appendFileSync(
+    join(directory, "worker/accounts/seat-login.sql"),
+    `
+    CREATE TRIGGER interrupt_login_recovery BEFORE DELETE ON seat_logins
+    WHEN OLD.player_id IN (SELECT player_id FROM players WHERE nickname = '交代停止')
+      AND NOT EXISTS (SELECT 1 FROM players WHERE nickname = '照合再開')
+    BEGIN SELECT RAISE(ABORT, 'reconciliation unavailable'); END;
+  `,
+  );
   execFileSync("./.mise/tasks/db-local", { cwd: directory, stdio: "ignore" });
   server = spawn(
     "./node_modules/.bin/cf",
@@ -266,6 +275,25 @@ test("T13/T21 パスキー交代の保存失敗時は旧端末の席を保ち、
   ws.close();
 });
 
+test("T17/T22 交代の確定と照合が止まったら操作を通さず、巡回で元の受付と期限を再送する", async () => {
+  const { original, login } = await passkeyPlayer("交代停止");
+  const { a, b, active, initial } = await start("交代停止", undefined, original);
+  const { matchId, handId, version } = initial.snapshot;
+  const surrender = { type: "surrender", matchId, handId, version };
+  await login(503);
+  active.send(surrender);
+  await active.next("rejected");
+  await guest("照合再開");
+  await scheduled();
+  const resumed = await frames(a, b);
+  assert.ok(
+    JSON.stringify(resumed[initial.snapshot.board.seat]) === JSON.stringify(initial.snapshot),
+  );
+  active.send(surrender);
+  assert.equal((await a.next("ended")).result.kind, "surrender");
+  assert.equal((await b.next("ended")).result.kind, "surrender");
+});
+
 test("T13/T17/T21 パスキーで待機・対戦中の同じ席へ戻り、旧権限を失効して受付と期限を保つ", async () => {
   const { original, login } = await passkeyPlayer("復帰");
   const { room, invitation } = await original.call("create");
@@ -394,9 +422,9 @@ function client(cookie, sessionId, base) {
   return { call, connect, statistics, session, sessionId };
 }
 
-async function start(visitorName = "西", mode) {
+async function start(visitorName = "西", mode, visitor) {
   const A = await guest("東"),
-    B = await guest(visitorName);
+    B = visitor ?? (await guest(visitorName));
   const { room, invitation } = await A.call("create", { mode });
   const roomId = room.roomId;
   const { preview } = await B.call("preview", { invite: { token: invitation.token } });

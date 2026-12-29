@@ -368,7 +368,11 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     )
       return blocked();
     const hand = this.store.load();
-    if (hand && !hand.clock.result) {
+    if (hand?.clock.result) {
+      // 認証の準備から卓への到着までに戦績反映と席解放が完了している場合がある。
+      const seat = await currentSeat(this.env.DB, login.playerId);
+      if (seat?.reservationId !== login.reservationId) return blocked();
+    } else if (hand) {
       if (unpresented(hand)) return blocked(503);
       const step = await this.flow.alarm(hand, at);
       if (step !== "ignored") {
@@ -423,6 +427,7 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     await this.saveRoom(room);
     if (committed) for (const ws of this.ctx.getWebSockets(login.seat)) replace(ws);
     if (interrupted) await this.finish(hand);
+    else if (recovering && hand && !hand.clock.result) this.publish(this.store.load());
   }
 
   private async reconcileLogin(at: number) {
@@ -507,13 +512,20 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     const at = Date.now();
     return this.ctx.blockConcurrencyWhile(async () => {
       try {
-        const room = await this.reconcileLogin(at);
         const link = attachment(ws);
         if (!acceptsMessage(link, data, at) || typeof data !== "string") {
           ws.close(1008, "limit");
           return;
         }
         ws.serializeAttachment(link);
+        // 権限照合前の入力は未処理と断定できる。保存の成否が不明な held と区別する。
+        let room;
+        try {
+          room = await this.reconcileLogin(at);
+        } catch {
+          send(ws, { type: "rejected" });
+          return;
+        }
         const hand = this.store.load();
         if (!room || !hand) {
           send(ws, { type: "rejected" });
