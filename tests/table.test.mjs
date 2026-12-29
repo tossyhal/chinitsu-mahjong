@@ -47,6 +47,30 @@ before(async () => {
     WHEN NEW.player_id IN (SELECT player_id FROM players WHERE nickname = '未集計')
       AND NOT EXISTS (SELECT 1 FROM players WHERE nickname = '巡回再開')
     BEGIN SELECT RAISE(ABORT, 'not recorded'); END;
+    CREATE TRIGGER hold_before_record BEFORE UPDATE ON player_stats
+    WHEN NEW.player_id IN (SELECT player_id FROM players WHERE nickname = '申請前')
+      AND NOT EXISTS (SELECT 1 FROM players WHERE nickname = '集計許可')
+    BEGIN SELECT RAISE(ABORT, 'not recorded'); END;
+    CREATE TRIGGER hold_after_record BEFORE INSERT ON finished_notices
+    WHEN NEW.player_id IN (SELECT player_id FROM players WHERE nickname = '申請後')
+      AND NOT EXISTS (SELECT 1 FROM players WHERE nickname = '解放許可')
+    BEGIN SELECT RAISE(ABORT, 'not released'); END;
+    CREATE TRIGGER hold_both BEFORE INSERT ON finished_notices
+    WHEN NEW.player_id IN (SELECT player_id FROM players WHERE nickname = '双方の申請')
+      AND NOT EXISTS (SELECT 1 FROM players WHERE nickname = '双方の解放')
+    BEGIN SELECT RAISE(ABORT, 'both pending'); END;
+    CREATE TRIGGER check_both BEFORE INSERT ON players WHEN NEW.nickname = '双方の確認'
+    BEGIN
+      SELECT RAISE(ABORT, 'deletion incomplete') WHERE EXISTS (
+        SELECT 1 FROM players WHERE nickname = '双方の申請'
+      ) OR EXISTS (SELECT 1 FROM pending_deletions);
+    END;
+    CREATE TRIGGER check_deletion BEFORE INSERT ON players WHEN NEW.nickname = '削除確認'
+    BEGIN
+      SELECT RAISE(ABORT, 'not deleted') WHERE EXISTS (
+        SELECT 1 FROM players WHERE nickname IN ('申請前', '申請後')
+      );
+    END;
     CREATE TRIGGER orphan_reservation AFTER INSERT ON players WHEN NEW.nickname = '未到着'
     BEGIN
       INSERT INTO seat_reservations (player_id, reservation_id, room_id, seat, expires_at, token_hash, code)
@@ -585,8 +609,8 @@ function client(cookie, sessionId, base) {
   return { call, connect, statistics, session, sessionId };
 }
 
-async function start(visitorName = "西", mode, visitor) {
-  const A = await guest("東"),
+async function start(visitorName = "西", mode, visitor, host) {
+  const A = host?.actor ?? (await guest("東")),
     B = visitor ?? (await guest(visitorName));
   const { room, invitation } = await A.call("create", { mode });
   const roomId = room.roomId;
@@ -598,7 +622,7 @@ async function start(visitorName = "西", mode, visitor) {
   const joined = await B.call("join", { roomId, invite: { code: invitation.code } });
   const revision = joined.room.revision;
   assert.equal(joined.room.seat, "B");
-  assert.equal(joined.room.names.A, "東");
+  assert.equal(joined.room.names.A, host?.nickname ?? "東");
   const a = A.connect(roomId),
     b = B.connect(roomId);
   const [leftLobby, rightLobby] = await Promise.all([a.next("lobby"), b.next("lobby")]);
@@ -657,6 +681,107 @@ async function scheduled(expected = "ok") {
   assert.equal(response.status, expected === "ok" ? 200 : 500);
   assert.equal((await response.json()).outcome, expected);
 }
+
+test("T13/T20/T21/T22 未集計でゲストの退会を受け付け、独立照合で相手の戦績だけ残す", async () => {
+  const issued = await post("session", { type: "guest", nickname: "申請前" }, "", 201);
+  const cookie = pair(issued);
+  const { sessionId } = await issued.json();
+  const visitor = client(cookie, sessionId, origin);
+  const { a, b, host, initial, roomId } = await start("申請前", "half", visitor);
+  const request = { roomId, sessionId, confirmed: true };
+  await post("deletion", request, cookie, 409);
+  const { matchId, handId, version } = initial.snapshot;
+  a.send({ type: "surrender", matchId, handId, version });
+  const { result } = await a.next("pending");
+  await b.next("pending");
+  await post("deletion", { ...request, roomId: crypto.randomUUID() }, cookie, 409);
+  await post("deletion", { ...request, sessionId: host.sessionId }, cookie, 401);
+  const accepted = await post("deletion", request, cookie, 202);
+  assert.deepEqual(await accepted.json(), { pending: true });
+  assert.equal(accepted.headers.has("Set-Cookie"), false);
+  await b.next("replaced");
+  await post("deletion", request, cookie, 401);
+  await visitor.session("resume", {}, 401);
+  await visitor.statistics({}, 401);
+  await visitor.connect(roomId).refused();
+  await host.call("create", {}, 409);
+  assert.equal((await host.statistics()).overall.scoredGames, 0);
+  await guest("集計許可");
+  await scheduled();
+  assert.deepEqual((await a.next("ended")).result, result);
+  await scheduled();
+  assert.equal((await host.statistics()).overall.losses, 1);
+  assert.equal((await host.call("refresh")).room, null);
+  await guest("削除確認");
+});
+
+test("T13/T21 戦績登録後の席解放待ちでも退会専用の再認証を求め、受付後はログインを拒否する", async () => {
+  const { original, key, cookie, login } = await passkeyPlayer("申請後");
+  const { a, b, host, initial, roomId } = await start("申請後", "east", original);
+  const request = { roomId, sessionId: original.sessionId };
+  const remove = (fields = {}, status = 200) =>
+    post("deletion", { ...request, ...fields }, cookie, status, local);
+  await remove({}, 409);
+  const { matchId, handId, version } = initial.snapshot;
+  a.send({ type: "surrender", matchId, handId, version });
+  await a.next("pending");
+  await b.next("pending");
+  await remove({ confirmed: true }, 409);
+  assert.equal((await original.statistics()).overall.wins, 1);
+  const { challenge, allowCredentials } = await (await remove()).json();
+  assert.equal(allowCredentials.length, 1);
+  const proof = { challenge, response: key.get(challenge) };
+  await pass({ type: "deleteAccount", sessionId: original.sessionId, ...proof }, cookie, 409);
+  const accepted = await remove(proof, 202);
+  assert.deepEqual(await accepted.json(), { pending: true });
+  assert.equal(accepted.headers.has("Set-Cookie"), false);
+  await b.next("replaced");
+  await original.session("resume", {}, 401);
+  await login(400);
+  await remove(proof, 401);
+  assert.equal((await host.statistics()).overall.losses, 1);
+  await guest("解放許可");
+  await scheduled();
+  await a.next("ended");
+  await guest("削除確認");
+  await login(400);
+  assert.equal((await host.statistics()).overall.losses, 1);
+});
+
+test("T21 双方が退会を申請して接続がなくなっても、独立照合で両席を解放して削除する", async () => {
+  const players = await Promise.all(
+    [0, 1].map(async () => {
+      const issued = await post("session", { type: "guest", nickname: "双方の申請" }, "", 201);
+      const cookie = pair(issued);
+      const { sessionId } = await issued.json();
+      return { actor: client(cookie, sessionId, origin), cookie, nickname: "双方の申請" };
+    }),
+  );
+  const { a, b, roomId, initial } = await start("双方の申請", "east", players[1].actor, players[0]);
+  const { matchId, handId, version } = initial.snapshot;
+  a.send({ type: "surrender", matchId, handId, version });
+  await Promise.all([a.next("pending"), b.next("pending")]);
+  await Promise.all(
+    players.map(({ actor, cookie }) =>
+      post(
+        "deletion",
+        {
+          sessionId: actor.sessionId,
+          roomId,
+          confirmed: true,
+        },
+        cookie,
+        202,
+      ),
+    ),
+  );
+  await Promise.all([a.next("replaced"), b.next("replaced")]);
+  await scheduled("exception");
+  await guest("双方の解放");
+  await scheduled();
+  await guest("双方の確認");
+  for (const { actor } of players) await actor.session("resume", {}, 401);
+});
 
 test("T11/T20/T22 再接続なしで未到着・確定待ち・戦績反映後の席を照合し進行中の席を保つ", async () => {
   const orphan = await guest("未到着");

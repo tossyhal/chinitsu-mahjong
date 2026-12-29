@@ -1,6 +1,13 @@
 import { renderToString } from "solid-js/web";
 import { expect, it } from "vitest";
-import { Result } from "./Result";
+import { AccountDeletionForm } from "../lobby/Lobby";
+import {
+  initialResultDeletion,
+  Result,
+  resultDeletionTransition,
+  type ResultDeletionContext,
+  type ResultDeletionState,
+} from "./Result";
 import type { FinishedMatch } from "./protocol";
 
 const finished: FinishedMatch = {
@@ -42,6 +49,294 @@ it("両者の勝敗理由・点数・収支・和了とチョンボ・時間を�
   ])
     expect(html).toContain(text);
   expect(html).not.toContain("ロビーに戻る");
+});
+
+it("T13・T20・T21 反映待ちで本人情報がある場合だけ削除申請の入口を示す", () => {
+  const deletion = {
+    session: { nickname: "自分", sessionId: "session-1" },
+    passkeysAvailable: false,
+    onConfirm: () => {},
+  };
+  const view = (value: FinishedMatch, busy = false) =>
+    renderToString(() => (
+      <Result
+        finished={value}
+        busy={busy}
+        error=""
+        onRefresh={() => {}}
+        onLobby={() => {}}
+        deletion={deletion}
+      />
+    )).replace(/<!--.*?-->/g, "");
+
+  expect(view(finished)).toContain("アカウントの削除を申請");
+  expect(view(finished)).not.toContain("削除を申請する");
+  expect(view(finished, true)).toMatch(
+    /<button[^>]*disabled[^>]*>アカウントの削除を申請<\/button>/,
+  );
+  expect(view({ ...finished, status: "recorded" })).not.toContain("アカウントの削除を申請");
+  expect(render(finished)).not.toContain("アカウントの削除を申請");
+});
+
+it("反映待ちの申請確認は受付後の影響・本人確認と削除対象外を区別する", () => {
+  const view = (registered: boolean, passkeysAvailable: boolean, disabled = false) =>
+    renderToString(() => (
+      <AccountDeletionForm
+        nickname="<自分>"
+        registered={registered}
+        passkeysAvailable={passkeysAvailable}
+        disabled={disabled}
+        pending
+        onConfirm={() => {}}
+        onCancel={() => {}}
+      />
+    )).replace(/<!--.*?-->/g, "");
+
+  const guest = view(false, false);
+  for (const text of [
+    "&lt;自分>",
+    "ログインできなくなります",
+    "戦績の反映後",
+    "相手の集計",
+    "ゲーム側のパスキー登録",
+    "端末",
+    "同期先",
+    "バックアップ",
+    "取消",
+    "削除を申請する",
+    "パスキーは不要",
+  ])
+    expect(guest).toContain(text);
+  expect(guest).not.toMatch(/<button[^>]*disabled[^>]*>削除を申請する<\/button>/);
+  const member = view(true, true);
+  expect(member).toContain("パスキーによる本人確認が必要");
+  expect(member).toContain("再認証");
+  expect(member).not.toMatch(/<button[^>]*disabled[^>]*>削除を申請する<\/button>/);
+  const unsupported = view(true, false);
+  expect(unsupported).toContain("本人確認ができません");
+  expect(unsupported).toMatch(/<button[^>]*disabled[^>]*>削除を申請する<\/button>/);
+  const busy = view(false, true, true);
+  for (const text of ["取消", "削除を申請する"])
+    expect(busy).toMatch(new RegExp(`<button[^>]*disabled[^>]*>${text}</button>`));
+});
+
+function deletionContext(): ResultDeletionContext {
+  return {
+    finished: { ...finished },
+    deletion: {
+      session: { nickname: "自分", registered: false, sessionId: "session-1" },
+      passkeysAvailable: true,
+      onConfirm: () => {},
+    },
+    busy: false,
+    error: "",
+  };
+}
+
+function openDeletion(context: ResultDeletionContext) {
+  const synced = resultDeletionTransition(initialResultDeletion, { type: "sync" }, context).state;
+  const opened = resultDeletionTransition(
+    synced,
+    { type: "open", revision: synced.revision },
+    context,
+  );
+  expect(opened.effect).toBeUndefined();
+  return opened.state;
+}
+
+function confirmationKey(state: ResultDeletionState): object {
+  if (state.action.phase !== "confirm") throw new Error("削除申請の確認がありません");
+  return state.action.key;
+}
+
+it("申請は再確認まで送らず、取消・再表示後の古い確認と連打を拒否する", () => {
+  const context = deletionContext();
+  const opened = openDeletion(context);
+  const oldKey = confirmationKey(opened);
+  const oldConfirm = { type: "confirm", revision: opened.revision, key: oldKey } as const;
+  const cancelled = resultDeletionTransition(
+    opened,
+    { type: "cancel", revision: opened.revision, key: oldKey },
+    context,
+  ).state;
+  expect(resultDeletionTransition(cancelled, oldConfirm, context).effect).toBeUndefined();
+
+  const reopened = resultDeletionTransition(
+    cancelled,
+    { type: "open", revision: cancelled.revision },
+    context,
+  ).state;
+  const key = confirmationKey(reopened);
+  expect(key).not.toBe(oldKey);
+  expect(resultDeletionTransition(reopened, oldConfirm, context).effect).toBeUndefined();
+  const staleCancel = resultDeletionTransition(
+    reopened,
+    { type: "cancel", revision: reopened.revision, key: oldKey },
+    context,
+  ).state;
+  expect(confirmationKey(staleCancel)).toBe(key);
+
+  const confirm = { type: "confirm", revision: reopened.revision, key } as const;
+  const sent = resultDeletionTransition(staleCancel, confirm, context);
+  expect(sent.effect).toEqual({ key });
+  expect(resultDeletionTransition(sent.state, confirm, context).effect).toBeUndefined();
+  expect(
+    resultDeletionTransition(sent.state, { type: "open", revision: sent.state.revision }, context)
+      .state.action.phase,
+  ).toBe("sent");
+
+  const busy = resultDeletionTransition(
+    sent.state,
+    { type: "sync" },
+    { ...context, busy: true },
+  ).state;
+  const failed = resultDeletionTransition(
+    busy,
+    { type: "sync" },
+    { ...context, error: "申請失敗" },
+  ).state;
+  expect(failed.action.phase).toBe("idle");
+  expect(resultDeletionTransition(failed, confirm, context).effect).toBeUndefined();
+  const retry = resultDeletionTransition(
+    failed,
+    { type: "open", revision: failed.revision },
+    { ...context, error: "申請失敗" },
+  ).state;
+  expect(confirmationKey(retry)).not.toBe(key);
+});
+
+it("送信直後に本人や結果が変わっても、処理結果が分かる前に再送できない", () => {
+  const context = deletionContext();
+  const opened = openDeletion(context);
+  const sent = resultDeletionTransition(
+    opened,
+    { type: "confirm", revision: opened.revision, key: confirmationKey(opened) },
+    context,
+  ).state;
+  const switched = {
+    ...context,
+    finished: { ...context.finished },
+    deletion: {
+      ...context.deletion!,
+      session: { ...context.deletion!.session, nickname: "別名", sessionId: "別人" },
+    },
+  };
+  const changed = resultDeletionTransition(sent, { type: "sync" }, switched).state;
+  expect(changed.action.phase).toBe("sent");
+  const restored = resultDeletionTransition(changed, { type: "sync" }, context).state;
+  expect(
+    resultDeletionTransition(restored, { type: "open", revision: restored.revision }, context).state
+      .action.phase,
+  ).toBe("sent");
+  const busy = resultDeletionTransition(
+    restored,
+    { type: "sync" },
+    { ...context, busy: true },
+  ).state;
+  const settled = resultDeletionTransition(busy, { type: "sync" }, context).state;
+  expect(settled.action.phase).toBe("idle");
+});
+
+it("本人・対戦結果・状態・処理・エラーが変わると古い確認と入口は無効になる", () => {
+  const context = deletionContext();
+  const opened = openDeletion(context);
+  const key = confirmationKey(opened);
+  const confirm = { type: "confirm", revision: opened.revision, key } as const;
+  const session = context.deletion!.session;
+  for (const changed of [
+    { ...context, finished: { ...finished, status: "recorded" as const } },
+    { ...context, finished: { ...finished } },
+    { ...context, finished: { ...finished, result: { ...finished.result, at: 100_001 } } },
+    { ...context, deletion: undefined },
+    { ...context, deletion: { ...context.deletion!, session: { ...session } } },
+    { ...context, deletion: { ...context.deletion!, session: { ...session, sessionId: "別人" } } },
+    { ...context, deletion: { ...context.deletion!, session: { ...session, nickname: "別名" } } },
+    { ...context, deletion: { ...context.deletion!, session: { ...session, registered: true } } },
+    { ...context, deletion: { ...context.deletion!, passkeysAvailable: false } },
+    { ...context, busy: true },
+    { ...context, error: "状態が変わりました" },
+  ]) {
+    const attempted = resultDeletionTransition(opened, confirm, changed);
+    expect(attempted.effect).toBeUndefined();
+    expect(attempted.state.action.phase).toBe("idle");
+    const restored = resultDeletionTransition(attempted.state, { type: "sync" }, context).state;
+    expect(resultDeletionTransition(restored, confirm, context).effect).toBeUndefined();
+    expect(
+      resultDeletionTransition(restored, { type: "open", revision: opened.revision }, context).state
+        .action.phase,
+    ).toBe("idle");
+  }
+});
+
+it("同じオブジェクトの本人情報が変わっても元の確認を使えない", () => {
+  for (const field of ["sessionId", "nickname", "registered"] as const) {
+    const context = deletionContext();
+    const opened = openDeletion(context);
+    const session = context.deletion!.session;
+    if (field === "registered") session.registered = true;
+    else session[field] = "変更後";
+    const attempted = resultDeletionTransition(
+      opened,
+      { type: "confirm", revision: opened.revision, key: confirmationKey(opened) },
+      context,
+    );
+    expect(attempted.effect).toBeUndefined();
+    expect(attempted.state.action.phase).toBe("idle");
+  }
+});
+
+it("ゲストはパスキー不要、登録済みは非対応なら確定できず、対応状況変更後は再確認する", () => {
+  for (const registered of [false, true]) {
+    const context = deletionContext();
+    context.deletion!.session.registered = registered;
+    context.deletion!.passkeysAvailable = false;
+    const opened = openDeletion(context);
+    const confirm = {
+      type: "confirm",
+      revision: opened.revision,
+      key: confirmationKey(opened),
+    } as const;
+    const attempted = resultDeletionTransition(opened, confirm, context);
+    expect(attempted.effect !== undefined).toBe(!registered);
+    if (registered) {
+      const supported = {
+        ...context,
+        deletion: { ...context.deletion!, passkeysAvailable: true },
+      };
+      expect(resultDeletionTransition(opened, confirm, supported).effect).toBeUndefined();
+      const updated = resultDeletionTransition(opened, { type: "sync" }, supported).state;
+      expect(updated.action.phase).toBe("idle");
+      const reopened = resultDeletionTransition(
+        updated,
+        { type: "open", revision: updated.revision },
+        supported,
+      ).state;
+      expect(
+        resultDeletionTransition(
+          reopened,
+          { type: "confirm", revision: reopened.revision, key: confirmationKey(reopened) },
+          supported,
+        ).effect,
+      ).toBeDefined();
+    }
+  }
+});
+
+it("送信開始に失敗したときは古い確認を破棄し、再確認からやり直せる", () => {
+  const context = deletionContext();
+  const opened = openDeletion(context);
+  const key = confirmationKey(opened);
+  const confirm = { type: "confirm", revision: opened.revision, key } as const;
+  const sent = resultDeletionTransition(opened, confirm, context);
+  const failed = resultDeletionTransition(sent.state, { type: "failed", key }, context).state;
+  expect(failed.action.phase).toBe("idle");
+  expect(resultDeletionTransition(failed, confirm, context).effect).toBeUndefined();
+  const retry = resultDeletionTransition(
+    failed,
+    { type: "open", revision: failed.revision },
+    context,
+  ).state;
+  expect(confirmationKey(retry)).not.toBe(key);
 });
 
 it("反映後はロビーに戻れ、引き分けは得点差だけで勝敗を決めない", () => {

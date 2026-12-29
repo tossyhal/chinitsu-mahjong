@@ -25,6 +25,15 @@ export default function App() {
     >
       {(current) => {
         const connected = () => current().board.connection === "connected";
+        const deletion = () => {
+          const { session, finished } = current();
+          if (!session || finished?.status !== "pending") return;
+          return {
+            session,
+            passkeysAvailable: passkeysAvailable(),
+            onConfirm: () => void client.run({ type: "requestDeletion" }),
+          };
+        };
         const board = () => {
           const { connection, snapshot } = current().board;
           return connection === "replaced" || connection === "rejected" ? null : snapshot;
@@ -91,6 +100,7 @@ export default function App() {
                 error={current().error}
                 onRefresh={() => void client.run({ type: "refresh" })}
                 onLobby={() => client.dismissResult()}
+                deletion={deletion()}
               />
             )}
           </Show>

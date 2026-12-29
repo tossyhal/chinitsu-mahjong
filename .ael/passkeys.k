@@ -60,7 +60,7 @@ impl.Bind(ref.requirement("t13")) {
         impl.file("tests/table.test.mjs", "初回登録、未着席・待機・対戦中の別セッションでの復帰、本人確認・署名・Origin・RP IDの不一致を検査する。")
         impl.file("tests/passkey.mjs", "実通信試験だけで使う一時鍵で登録・認証応答を作る。")
     ]
-    unverified = [impl.Gap { reason = "戦績反映待ちの退会、本番ドメインと実機間の認証は未検証。" }]
+    unverified = [impl.Gap { reason = "本番ドメインと実機間の認証は未検証。" }]
 }
 
 impl.Bind(ref.component("table").operation("presence_changed")) {

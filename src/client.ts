@@ -24,6 +24,7 @@ export type State = {
   keySlots: readonly number[] | null;
 };
 
+type ClientCommand = LobbyCommand | { type: "requestDeletion" };
 type Invite = { token: string } | { code: string };
 const tokenPattern = /^[0-9a-f]{64}$/;
 const codePattern = /^\d{6}$/;
@@ -122,7 +123,7 @@ async function post(path: string, body: object, signal: AbortSignal, cache?: Req
 export function createClient(onState: (state: State) => void) {
   let started = false;
   let disposed = false;
-  let request: { controller: AbortController; type: LobbyCommand["type"] } | null = null;
+  let request: { controller: AbortController; type: ClientCommand["type"] } | null = null;
   let statisticsRequest: AbortController | null = null;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let generation: number | null = null;
@@ -199,8 +200,8 @@ export function createClient(onState: (state: State) => void) {
       connection === "replaced" ||
       (connection === "rejected" && (generation === null || !board.snapshot))
     ) {
-      // Bの退出時は席の失効通知がHTTP成功より先に届く。
-      if (request?.type !== "leave") cancelRequest();
+      // 退出・退会申請では席の失効通知がHTTP成功より先に届く。
+      if (request?.type !== "leave" && request?.type !== "requestDeletion") cancelRequest();
       disconnect();
       update({
         board,
@@ -263,6 +264,7 @@ export function createClient(onState: (state: State) => void) {
             update({ error: "対戦結果を確認できません。状況を更新してください。" });
             return;
           }
+          if (message.type === "pending" && request?.type === "requestDeletion") return;
           const finished: FinishedMatch = {
             seat: room.seat,
             result: message.result,
@@ -519,41 +521,50 @@ export function createClient(onState: (state: State) => void) {
     }
   }
 
-  async function deleteAccount() {
+  async function deleteAccount(type: "deleteAccount" | "requestDeletion") {
     const { session, room, preview, finished, keySlots } = state;
-    if (
-      !session ||
-      room ||
-      preview ||
-      finished ||
-      keySlots ||
-      (session.registered && !passkeysAvailable())
-    )
-      return;
+    if (!session || preview || keySlots || (session.registered && !passkeysAvailable())) return;
+    const pending = type === "requestDeletion";
+    if (pending ? !room || finished?.status !== "pending" : room || finished) return;
     closeStatistics();
-    const start = { type: "deleteAccount", sessionId: session.sessionId } as const;
-    request = { controller: new AbortController(), type: start.type };
+    const start = pending
+      ? { roomId: room?.roomId, sessionId: session.sessionId }
+      : { type, sessionId: session.sessionId };
+    request = { controller: new AbortController(), type };
     const { signal } = request.controller;
     update({ busy: true, error: "" });
     let submitted = false;
     try {
-      const path = session.registered ? "/api/passkey" : "/api/session";
-      const confirmation = session.registered
-        ? await usePasskey("login", await post(path, start, signal, "no-store"), signal)
-        : { confirmed: true };
+      const path = pending ? "/api/deletion" : session.registered ? "/api/passkey" : "/api/session";
+      let confirmation: object = { confirmed: true };
+      if (session.registered) {
+        const options = await post(path, start, signal, "no-store");
+        signal.throwIfAborted();
+        confirmation = await usePasskey("login", options, signal);
+      }
       signal.throwIfAborted();
       submitted = true;
       const result = await post(path, { ...start, ...confirmation }, signal, "no-store");
       signal.throwIfAborted();
-      if (result.deleted !== true) throw new Error();
-      reset({ session: null, ended: "アカウントを削除しました。" });
+      if ((pending ? result.pending : result.deleted) !== true) throw new Error();
+      reset({
+        session: null,
+        error: "",
+        ended: pending
+          ? "削除の申請を受け付けました。戦績の反映後にアカウントを削除します。"
+          : "アカウントを削除しました。",
+      });
     } catch (cause) {
       if (signal.aborted) return;
       const status = cause instanceof Response ? cause.status : 0;
       if (status === 401 || (submitted && (!status || status >= 500)))
         reset({ session: null, error: "削除結果を確認できません。画面を更新してください。" });
       else if (status === 409)
-        update({ error: "着席中か、状態が変わったため削除できません。画面を更新してください。" });
+        update({
+          error: pending
+            ? "状況を更新してください。戦績に反映済みの場合はロビーの設定から削除できます。"
+            : "着席中か、状態が変わったため削除できません。画面を更新してください。",
+        });
       else if (status === 429) update({ error: "少し待ってからもう一度お試しください。" });
       else update({ error: "アカウントの削除を完了できませんでした。" });
     } finally {
@@ -564,12 +575,12 @@ export function createClient(onState: (state: State) => void) {
     }
   }
 
-  async function run(command: LobbyCommand): Promise<void> {
+  async function run(command: ClientCommand): Promise<void> {
     if (disposed || state.busy) return;
     const { type } = command;
     const { room, preview, session } = state;
+    if (type === "requestDeletion" || type === "deleteAccount") return deleteAccount(type);
     if (state.finished?.status === "pending" && type !== "refresh") return;
-    if (type === "deleteAccount") return deleteAccount();
     if (type === "closePasskeys") {
       update({ keySlots: null, error: "" });
       return;
