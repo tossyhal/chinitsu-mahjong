@@ -20,6 +20,7 @@ test("T12/T17 接続要求はタブのセッション・対象卓と前世代だ
   const prefix = `chinitsu-v1, s.${sessionId}, r.${roomId}`;
   const fresh = socketIntent(`${prefix}, open`);
   assert.deepEqual(fresh, { roomId, sessionId, previous: null });
+  assert.deepEqual(socketIntent(`${prefix}, first`), { roomId, sessionId, previous: 0 });
   assert.deepEqual(socketIntent(`${prefix}, g.2`), { roomId, sessionId, previous: 2 });
   for (const value of [
     null,

@@ -30,6 +30,7 @@ export function socketIntent(protocols: string | null) {
   const roomId = room.slice(2);
   if (!uuid.test(sessionId) || !uuid.test(roomId)) return null;
   if (mode === "open") return { sessionId, roomId, previous: null };
+  if (mode === "first") return { sessionId, roomId, previous: 0 };
   const previous = Number(mode.slice(2));
   if (!/^g\.[1-9]\d*$/.test(mode) || !Number.isSafeInteger(previous)) return null;
   return { sessionId, roomId, previous };

@@ -1329,6 +1329,289 @@ const result = {
   durationMs: 55_000,
 } as const;
 
+const offer = (status: string, remaining = 60_000) => ({
+  serverNow: 10_000,
+  rematch: { status, roomId: room.roomId, mode: room.mode, expiresAt: 10_000 + remaining },
+});
+const nextRoom = {
+  ...room,
+  roomId: crypto.randomUUID(),
+  status: "starting",
+  ready: { A: true, B: true },
+};
+const startedRematch = {
+  serverNow: 20_000,
+  rematch: { status: "started", roomId: nextRoom.roomId },
+  room: nextRoom,
+};
+
+it("T10 再戦は戦績反映後だけ照会し、本人同意の応答消失後は同意を再送せず新卓へ接続する", async () => {
+  const app = await resume();
+  const ws = sockets[0];
+  ws.message({ type: "pending", result });
+  expect(app.requests).toHaveLength(2);
+  app.reply(offer("offered"));
+  ws.message({ type: "ended", result });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(app.state.rematch?.status).toBe("offered");
+  expect(app.state.rematch?.deadline).toBe(Date.now() + 60_000);
+  app.reply({}, 503);
+  await app.client.rematch("accept");
+  expect(app.state.finished?.result).toEqual(result);
+  app.reply(startedRematch);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(app.requests.slice(2)).toEqual(
+    ["status", "accept", "status"].map((choice) => ({
+      path: "/api/room",
+      body: { type: "rematch", sessionId: session.sessionId, roomId: room.roomId, choice },
+    })),
+  );
+  expect(app.state.room?.roomId).toBe(nextRoom.roomId);
+  expect(app.state.finished).toBeNull();
+  expect(app.state.rematch).toBeNull();
+  expect(sockets[1].protocols.slice(-2)).toEqual([`r.${nextRoom.roomId}`, "first"]);
+  sockets[1].message({ type: "replaced" });
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(sockets).toHaveLength(2);
+  app.client.dispose();
+});
+
+async function recorded(status = "open", remaining = 60_000) {
+  vi.useFakeTimers();
+  const app = setup();
+  app.reply(session);
+  app.reply({ room: null, finished: { roomId: room.roomId, seat: "B", result } });
+  app.reply(offer(status, remaining));
+  await app.client.start();
+  await vi.advanceTimersByTimeAsync(0);
+  return app;
+}
+
+it("T10 再読込で相手待ちを引き継ぎ、残り1秒の最終照会で成立した卓に移る", async () => {
+  const app = await recorded("waiting", 1000);
+  expect(app.state.rematch?.status).toBe("waiting");
+  await app.client.rematch("accept");
+  await vi.advanceTimersByTimeAsync(999);
+  expect(app.requests).toHaveLength(3);
+  app.reply(startedRematch);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(app.requests.at(-1)?.body).toMatchObject({ choice: "status" });
+  expect(sockets).toHaveLength(1);
+  expect(app.state.room?.roomId).toBe(nextRoom.roomId);
+  app.client.dispose();
+});
+
+it("T10/T22 期限直前に受け付けた同意が最終照会より後に確定しても見逃さない", async () => {
+  const app = await recorded("waiting", 1000);
+  app.reply({ rematch: { status: "expired" }, serverNow: 11_000 });
+  app.reply(startedRematch);
+  await vi.advanceTimersByTimeAsync(3500);
+  expect(app.state.room?.roomId).toBe(nextRoom.roomId);
+  expect(sockets).toHaveLength(1);
+  app.client.dispose();
+});
+
+it.each(["自動照会", "手動更新", "ロビー復帰"])(
+  "T10/T22 期限の最終照会が503でも%sで期限直前に受理済みの成立を見逃さない",
+  async (path) => {
+    const app = await recorded("waiting", 1000);
+    app.reply({}, 503);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(app.state.rematch?.status).toBe("unavailable");
+    const expired = { rematch: { status: "expired" }, serverNow: 11_100 };
+    app.reply(expired);
+    if (path === "手動更新") await app.client.rematch("status");
+    else if (path === "ロビー復帰") await app.client.dismissResult();
+    else await vi.advanceTimersByTimeAsync(1000);
+    expect(app.state.finished?.status).toBe("recorded");
+    expect(app.state.rematch?.status).toBe("checking");
+    app.reply(expired);
+    app.reply(startedRematch);
+    await vi.advanceTimersByTimeAsync(4100);
+    expect(app.state.room?.roomId).toBe(nextRoom.roomId);
+    expect(sockets).toHaveLength(1);
+    app.client.dispose();
+  },
+);
+
+it("T10 結果の再読み込み直後に同意が処理中なら、最初の照会が期限切れでも成立を確認する", async () => {
+  vi.useFakeTimers();
+  const app = setup();
+  app.reply(session);
+  app.reply({ room: null, finished: { roomId: room.roomId, seat: "B", result } });
+  app.reply({ rematch: { status: "expired" }, serverNow: 70_000 });
+  app.reply(startedRematch);
+  await app.client.start();
+  await vi.advanceTimersByTimeAsync(2100);
+  expect(app.state.room?.roomId).toBe(nextRoom.roomId);
+  app.client.dispose();
+});
+
+it("T10 期限後の照会は同意を延長せず、未成立なら保留したロビー復帰を完了する", async () => {
+  const app = await recorded("waiting", 1000);
+  for (let i = 0; i < 8; i++) app.reply({ rematch: { status: "expired" }, serverNow: 11_000 });
+  await vi.advanceTimersByTimeAsync(1000);
+  await app.client.dismissResult();
+  expect(app.state.rematch?.returning).toBe(true);
+  await app.client.rematch("accept");
+  expect(app.state.finished).not.toBeNull();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(app.state.finished).toBeNull();
+  expect(app.state.rematch).toBeNull();
+  expect(app.requests.every(({ body }) => (body as { choice?: string }).choice !== "accept")).toBe(
+    true,
+  );
+  expect(sockets).toHaveLength(0);
+});
+
+it("T22 頻度制限の案内は自動照会では消さず、次の本人操作で解除する", async () => {
+  const app = await recorded();
+  app.reply({}, 429);
+  await app.client.rematch("accept");
+  app.reply(offer("open"));
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(app.state.error).toContain("少し待って");
+  app.reply(offer("open"));
+  await app.client.rematch("status");
+  expect(app.state.error).toBe("");
+  app.reply(offer("waiting"));
+  await app.client.rematch("accept");
+  expect(app.state.error).toBe("");
+  app.client.dispose();
+});
+
+it("T10 同意を連打しても1度だけ送り、辞退とロビー復帰はサーバー確定まで待つ", async () => {
+  const app = await recorded();
+  const accepted = app.defer();
+  const first = app.client.rematch("accept");
+  await app.client.rematch("accept");
+  await app.client.dismissResult();
+  expect(app.state.busy).toBe(true);
+  expect(app.requests).toHaveLength(4);
+  accepted(Response.json(offer("waiting")));
+  await first;
+  const stale = app.defer();
+  await vi.advanceTimersByTimeAsync(2000);
+  const declined = app.defer();
+  const back = app.client.dismissResult();
+  expect(app.requests.at(-1)?.body).toMatchObject({ choice: "decline", roomId: room.roomId });
+  expect(app.state.finished?.result).toEqual(result);
+  await app.client.run({ type: "create" });
+  expect(app.requests).toHaveLength(6);
+  declined(Response.json({ rematch: { status: "closed" }, serverNow: 13_000 }));
+  await back;
+  stale(Response.json(startedRematch));
+  await vi.advanceTimersByTimeAsync(65_000);
+  expect(app.state.finished).toBeNull();
+  expect(app.state.rematch).toBeNull();
+  expect(sockets).toHaveLength(0);
+  expect(app.requests).toHaveLength(6);
+});
+
+it("T10 成立がロビー復帰より先なら結果を閉じて再戦へ移り、先に接続した別タブは奪わない", async () => {
+  const app = await recorded("waiting");
+  app.reply(startedRematch);
+  await app.client.dismissResult();
+  expect(app.state.room?.roomId).toBe(nextRoom.roomId);
+  sockets[0].close();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(sockets[1].protocols.at(-1)).toBe("first");
+  sockets[1].close(4001);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(sockets).toHaveLength(2);
+  expect(app.state.board.connection).toBe("replaced");
+  app.client.dispose();
+});
+
+it("T17 最初の再戦接続を確認できない場合、初回専用の再試行を打ち切り明示更新を待つ", async () => {
+  const app = await recorded("offered");
+  app.reply(startedRematch);
+  await app.client.rematch("accept");
+  for (let i = 0; i < 3; i++) {
+    expect(sockets[i].protocols.at(-1)).toBe("first");
+    sockets[i].close();
+    await vi.advanceTimersByTimeAsync(1000);
+  }
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(sockets).toHaveLength(3);
+  expect(app.state.error).not.toBe("");
+  app.reply({ room: nextRoom });
+  await app.client.run({ type: "refresh" });
+  expect(sockets[3].protocols.at(-1)).toBe("open");
+  app.client.dispose();
+});
+
+it("T10 反映が遅れて結果の閲覧期限を過ぎても再戦受付だけを表示し、辞退後にロビーへ戻れる", async () => {
+  const app = await resume();
+  sockets[0].message({ type: "pending", result });
+  app.reply({ room: null, finished: null, released: true, ...offer("offered") });
+  await app.client.run({ type: "refresh" });
+  expect(app.state.finished).toBeNull();
+  expect(app.state.rematch?.status).toBe("offered");
+  app.reply({ rematch: { status: "closed" }, serverNow: 10_000 });
+  await app.client.rematch("decline");
+  expect(app.state.rematch?.status).toBe("closed");
+  await app.client.dismissResult();
+  expect(app.state.rematch).toBeNull();
+  expect(app.requests.at(-1)?.body).toMatchObject({ choice: "decline" });
+});
+
+it("T10 席なし更新と再戦の成立が競合したら更新だけを1回やり直す", async () => {
+  const app = setup();
+  app.reply(session);
+  app.reply({}, 409);
+  app.reply({ room: nextRoom });
+  await app.client.start();
+  expect(app.requests[2]).toEqual(app.requests[1]);
+  expect(app.state.room?.roomId).toBe(nextRoom.roomId);
+  app.client.dispose();
+});
+
+it("T22 枠不足と期限切れは区別し、受付終了後は同意も定期照会も送らない", async () => {
+  const app = await recorded();
+  app.reply({ rematch: { status: "capacity" }, serverNow: 11_000 });
+  await app.client.rematch("accept");
+  expect(app.state.rematch?.status).toBe("capacity");
+  app.reply({ rematch: { status: "expired" }, serverNow: 70_000 });
+  await app.client.rematch("status");
+  expect(app.state.rematch?.status).toBe("expired");
+  await app.client.rematch("accept");
+  await vi.advanceTimersByTimeAsync(65_000);
+  expect(app.requests).toHaveLength(5);
+  expect(app.state.finished?.result).toEqual(result);
+  app.client.dispose();
+});
+
+it("T10/T17 別卓・別席・別形式・偽の成立応答は拒否し、失効時には照会を止める", async () => {
+  const app = await recorded("waiting");
+  for (const data of [
+    { ...startedRematch, room },
+    { ...startedRematch, room: { ...nextRoom, seat: "A" } },
+    { ...startedRematch, room: { ...nextRoom, mode: "half" } },
+    { ...startedRematch, room: { ...nextRoom, status: "waiting" } },
+    {
+      ...startedRematch,
+      room: { ...nextRoom, roomId: room.roomId },
+      rematch: { status: "started", roomId: room.roomId },
+    },
+    { ...offer("offered"), rematch: { ...offer("offered").rematch, roomId: nextRoom.roomId } },
+    offer("open", 60_001),
+  ]) {
+    app.reply(data);
+    await app.client.rematch("status");
+    expect(app.state.rematch?.status).toBe("unavailable");
+    expect(app.state.finished?.result).toEqual(result);
+  }
+  expect(sockets).toHaveLength(0);
+  app.reply({}, 401);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(app.state.session).toBeNull();
+  expect(app.state.finished).toBeNull();
+  const count = app.requests.length;
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(app.requests).toHaveLength(count);
+});
+
 it("降参は現局面で一度だけ送り、復帰時には再送しない", async () => {
   const app = await resume();
   const command = { matchId: snapshot.matchId, handId: snapshot.handId, version: snapshot.version };
@@ -1360,7 +1643,8 @@ it("戦績保留中は結果を保ち次戦を禁止し、同じ接続で反映�
   expect(app.state.finished).toEqual({ seat: "B", result, status: "recorded" });
   expect(app.state.room).toBeNull();
   expect(ws.readyState).toBe(3);
-  app.client.dismissResult();
+  app.reply({ rematch: { status: "closed" }, serverNow: 20_000 });
+  await app.client.dismissResult();
   app.reply({ room: { ...room, seat: "A" } });
   await app.client.run({ type: "create" });
   expect(app.state.room?.seat).toBe("A");
@@ -1414,7 +1698,18 @@ it("T21 申請前に反映が終われば再認証を続けず、別の席や未
   expect(credentials.get).not.toHaveBeenCalled();
   expect(app.state.finished?.status).toBe("recorded");
   expect(app.state.session?.registered).toBe(true);
-  expect(app.requests).toHaveLength(3);
+  expect(app.requests.slice(3)).toEqual([
+    {
+      path: "/api/room",
+      body: {
+        type: "rematch",
+        choice: "status",
+        roomId: room.roomId,
+        sessionId: session.sessionId,
+      },
+    },
+  ]);
+  app.client.dispose();
 });
 
 it("T21 登録済みの退会申請を中止した後も同じ結果から本人確認をやり直せる", async () => {
@@ -1541,7 +1836,8 @@ it.each(["A", "B"] as const)(
     expect(app.state.finished).toEqual({ seat, result: settled, status: "pending" });
     sockets[0].message({ type: "ended", result: settled });
     expect(app.state.finished).toEqual({ seat, result: settled, status: "recorded" });
-    app.client.dismissResult();
+    app.reply({ rematch: { status: "closed" }, serverNow: 20_000 });
+    await app.client.dismissResult();
     expect(app.state.finished).toBeNull();
   },
 );
@@ -1845,7 +2141,8 @@ it.each(["同じ接続", "再接続", "手動更新", "通知前に切断"])(
     }
     expect(app.state.finished?.status).toBe("recorded");
     expect(app.state.finished?.settlement).toEqual(settled);
-    app.client.dismissResult();
+    app.reply({ rematch: { status: "closed" }, serverNow: 20_000 });
+    await app.client.dismissResult();
     expect(app.state.finished).toBeNull();
     expect(app.state.board.snapshot).toBeNull();
   },
