@@ -5,6 +5,14 @@ const trialHost = new RegExp(`^chinitsu-mahjong-trial\\.${slug}\\.workers\\.dev$
 const teamDomain = new RegExp(`^https://${slug}\\.cloudflareaccess\\.com$`);
 const keySets = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 
+export function matchesHost(request: Request, host: string) {
+  return (
+    typeof host === "string" &&
+    trialHost.test(host) &&
+    new URL(request.url).origin === `https://${host}`
+  );
+}
+
 export async function allowsTrial(
   request: Request,
   env: { TRIAL_HOST: string; TEAM_DOMAIN: string; POLICY_AUD: string },
@@ -12,13 +20,11 @@ export async function allowsTrial(
   try {
     const { TRIAL_HOST: host, TEAM_DOMAIN: team, POLICY_AUD: audience } = env;
     if (
-      typeof host !== "string" ||
-      !trialHost.test(host) ||
+      !matchesHost(request, host) ||
       typeof team !== "string" ||
       !teamDomain.test(team) ||
       typeof audience !== "string" ||
-      !/^[0-9a-f]{64}$/i.test(audience) ||
-      new URL(request.url).origin !== `https://${host}`
+      !/^[0-9a-f]{64}$/i.test(audience)
     )
       return false;
 

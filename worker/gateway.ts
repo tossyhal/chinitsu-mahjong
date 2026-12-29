@@ -3,6 +3,8 @@ import { deleteAccount } from "./accounts/deletion.ts";
 import { hasPasskey } from "./accounts/passkeys.ts";
 import { playerStatistics } from "./accounts/statistics.ts";
 
+export type TableContext = { exports: Pick<ExecutionContext["exports"], "GameTable"> };
+
 export const passkeyOrigin = "http://localhost:8787";
 
 export function reply(
@@ -93,6 +95,7 @@ export async function session(
   db: D1Database | undefined,
   verifyRegistration?: () => Promise<Response | null>,
   recoveryOnly?: Response,
+  checkDatabase?: (db: D1Database) => Promise<boolean>,
 ): Promise<Response> {
   const input = await command(request);
   if (input instanceof Response) return input;
@@ -118,6 +121,7 @@ export async function session(
       const rejected = await verifyRegistration();
       if (rejected) return rejected;
     }
+    if (checkDatabase && !(await checkDatabase(db))) return reply(503);
     const now = Date.now();
     const current = await authenticateGuest(db, request.headers.get("Cookie"), now);
     if (register) {

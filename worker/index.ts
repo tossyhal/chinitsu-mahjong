@@ -1,16 +1,18 @@
 import { nextRecoveryBatch } from "./accounts/recovery.ts";
-import { purgeExpired } from "./accounts/retention.ts";
-import { reply, session, statistics } from "./gateway.ts";
+import { purgeExpired, purgeInactiveGuests } from "./accounts/retention.ts";
+import { reply, session, statistics, type TableContext } from "./gateway.ts";
 import { passkey, pendingDeletion } from "./passkey-gateway.ts";
 import { connect, roomCommand } from "./room-gateway.ts";
 
 type Env = {
   DB: D1Database;
+  GUEST_RETENTION?: string;
   verifyRegistration?: () => Promise<Response | null>;
+  checkDatabase?: (db: D1Database) => Promise<boolean>;
   recoveryOnly?: Response;
 };
 
-async function recoverSeats(db: D1Database, ctx: ExecutionContext) {
+async function recoverSeats(db: D1Database, ctx: TableContext) {
   const batch = await nextRecoveryBatch(db);
   const results = await Promise.allSettled(
     batch.map(async (seat) => {
@@ -28,19 +30,29 @@ async function recoverSeats(db: D1Database, ctx: ExecutionContext) {
 }
 
 export default {
-  async scheduled(_controller, env, ctx) {
-    const [recovery, cleanup] = await Promise.allSettled([
+  async scheduled(_controller, env, ctx: TableContext) {
+    const now = Date.now();
+    const [recovery, ...cleanup] = await Promise.allSettled([
       recoverSeats(env.DB, ctx),
-      purgeExpired(env.DB, Date.now()),
+      purgeExpired(env.DB, now),
+      env.GUEST_RETENTION === "beta-30d" && purgeInactiveGuests(env.DB, now),
     ]);
     if (recovery.status === "rejected") throw recovery.reason;
-    if (cleanup.status === "rejected") throw Error("Expired data cleanup incomplete");
+    if (cleanup.some((result) => result.status === "rejected"))
+      throw Error("Expired data cleanup incomplete");
   },
 
-  fetch(request: Request, env?: Env, ctx?: ExecutionContext): Response | Promise<Response> {
+  async fetch(request: Request, env?: Env, ctx?: TableContext): Promise<Response> {
     const path = new URL(request.url).pathname;
     if (path === "/api/session")
-      return session(request, env?.DB, env?.verifyRegistration, env?.recoveryOnly);
+      return session(
+        request,
+        env?.DB,
+        env?.verifyRegistration,
+        env?.recoveryOnly,
+        env?.checkDatabase,
+      );
+    if (env?.checkDatabase && !(await env.checkDatabase(env.DB))) return reply(503);
     if (env?.recoveryOnly && path !== "/api/room" && path !== "/api/socket")
       return env.recoveryOnly;
     if (path === "/api/passkey") return passkey(request, env?.DB, ctx).catch(() => reply(503));

@@ -5,6 +5,31 @@ interface RetentionDatabase<Statement> {
   batch(statements: Statement[]): Promise<unknown>;
 }
 
+interface GuestRetentionDatabase {
+  prepare(sql: string): {
+    bind(lastDay: number, now: number): { run(): Promise<unknown> };
+  };
+}
+
+export async function purgeInactiveGuests(db: GuestRetentionDatabase, now: number): Promise<void> {
+  // 利用日の終わりから満30日。保護対象を除いてから件数を制限し、同じ文で削除する。
+  const lastDay = Math.floor(now / 86_400_000) - 1 - 30;
+  await db
+    .prepare(
+      `DELETE FROM players WHERE rowid IN (
+         SELECT p.rowid FROM players p WHERE p.guest_last_day <= ?
+           AND NOT EXISTS (SELECT 1 FROM passkey_users WHERE player_id = p.player_id)
+           AND NOT EXISTS (SELECT 1 FROM pending_deletions WHERE player_id = p.player_id)
+           AND NOT EXISTS (SELECT 1 FROM seat_reservations WHERE player_id = p.player_id)
+           AND NOT EXISTS (SELECT 1 FROM sessions WHERE player_id = p.player_id AND expires_at > ?)
+           AND NOT EXISTS (SELECT 1 FROM seat_logins WHERE source_player_id = p.player_id)
+         ORDER BY p.guest_last_day, p.rowid LIMIT 32
+       )`,
+    )
+    .bind(lastDay, now)
+    .run();
+}
+
 export async function purgeExpired<Statement>(
   db: RetentionDatabase<Statement>,
   now: number,
