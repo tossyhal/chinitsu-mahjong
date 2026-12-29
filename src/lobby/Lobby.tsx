@@ -302,7 +302,7 @@ export function Lobby(props: LobbyProps) {
     statistics: props.statistics,
   });
   const url = () =>
-    props.invitation && typeof location !== "undefined"
+    props.invitation?.token && typeof location !== "undefined"
       ? invitationUrl(location.origin, props.invitation.token)
       : "";
 
@@ -517,22 +517,31 @@ export function Lobby(props: LobbyProps) {
                     {(invite) => (
                       <div class="lobby-invitation">
                         <h3>友人を招待</h3>
-                        <label for="lobby-url">招待URL</label>
-                        <div class="lobby-copy-row">
-                          <input
-                            id="lobby-url"
-                            readonly
-                            value={url()}
-                            onFocus={(event) => event.currentTarget.select()}
-                          />
-                          <button
-                            type="button"
-                            disabled={disabled() || !url()}
-                            onClick={copyInvitation}
-                          >
-                            URLをコピー
-                          </button>
-                        </div>
+                        <Show
+                          when={invite().token}
+                          fallback={
+                            <p class="lobby-hint">
+                              招待URLは再表示できません。下の6桁の招待コードを相手に伝えてください。
+                            </p>
+                          }
+                        >
+                          <label for="lobby-url">招待URL</label>
+                          <div class="lobby-copy-row">
+                            <input
+                              id="lobby-url"
+                              readonly
+                              value={url()}
+                              onFocus={(event) => event.currentTarget.select()}
+                            />
+                            <button
+                              type="button"
+                              disabled={disabled() || !url()}
+                              onClick={copyInvitation}
+                            >
+                              URLをコピー
+                            </button>
+                          </div>
+                        </Show>
                         <p>
                           招待コード <strong>{invite().code}</strong>
                         </p>

@@ -1,6 +1,6 @@
 import { createBoardChannel, type BoardChannelState } from "./board/channel";
 import type { ConfirmedInput, SurrenderInput } from "./board/protocol";
-import type { GameMode, LobbyCommand, RoomPreview, RoomView } from "./lobby/protocol";
+import type { GameMode, Invitation, LobbyCommand, RoomPreview, RoomView } from "./lobby/protocol";
 import { isStatistics, type StatisticsState } from "./lobby/statistics";
 import { passkeysAvailable, usePasskey } from "./passkeys";
 import { isMatchResult, sameMatchResult, type FinishedMatch } from "./result/protocol";
@@ -13,7 +13,7 @@ export type State = {
     registered?: boolean;
   } | null;
   room: RoomView | null;
-  invitation: { token: string; code: string } | null;
+  invitation: Invitation | null;
   preview: RoomPreview | null;
   busy: boolean;
   error: string;
@@ -205,6 +205,7 @@ export function createClient(onState: (state: State) => void) {
       disconnect();
       update({
         board,
+        invitation: null,
         busy: !!request,
         error: "接続が無効になりました。この端末で再開するには更新してください。",
       });
@@ -335,6 +336,7 @@ export function createClient(onState: (state: State) => void) {
       connectionId = message.connectionId;
       update({
         room: next,
+        invitation: next.status === "waiting" ? state.invitation : null,
         board: { snapshot: null, generation, connection: "connected" },
         error: "",
       });
@@ -742,18 +744,16 @@ export function createClient(onState: (state: State) => void) {
       const sameSeat = room?.roomId === next.roomId && room.seat === next.seat;
       if (sameSeat && state.room && stale(state.room, next)) return;
       const info = data.invitation;
-      let invitation = sameSeat && next.status === "waiting" ? state.invitation : null;
-      if (
-        type === "create" &&
-        next.seat === "A" &&
-        next.status === "waiting" &&
-        object(info) &&
-        typeof info.token === "string" &&
-        tokenPattern.test(info.token) &&
-        typeof info.code === "string" &&
-        codePattern.test(info.code)
-      ) {
-        invitation = { token: info.token, code: info.code };
+      let invitation: Invitation | null = null;
+      if (next.seat === "A" && next.status === "waiting") {
+        const current = sameSeat ? state.invitation : null;
+        if (type !== "create" && type !== "refresh") invitation = current;
+        else if (object(info) && typeof info.code === "string" && codePattern.test(info.code)) {
+          const { code, token } = info;
+          if (type === "refresh") invitation = current?.code === code ? current : { code };
+          else if (typeof token === "string" && tokenPattern.test(token))
+            invitation = { code, token };
+        }
       }
       const nickname = next.names[next.seat];
       if (nickname === null || !state.session) throw new Error();

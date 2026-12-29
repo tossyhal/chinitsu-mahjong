@@ -700,9 +700,13 @@ test("T13/T17/T21 パスキーで待機・対戦中の同じ席へ戻り、旧�
     { roomId, revision: room.revision, connectionId: first.connectionId },
     401,
   );
-  assert.deepEqual((await host.call("refresh")).room, room);
+  const waiting = await host.call("refresh");
+  assert.deepEqual(waiting.room, room);
+  assert.ok(waiting.invitation?.code === invitation.code);
+  assert.deepEqual(Object.keys(waiting.invitation), ["code"]);
   const visitor = await guest("相手");
-  const joined = await visitor.call("join", { roomId, invite: { code: invitation.code } });
+  const joined = await visitor.call("join", { roomId, invite: waiting.invitation });
+  assert.ok(!("invitation" in (await visitor.call("refresh"))));
   const revision = joined.room.revision;
   const a = host.connect(roomId);
   const b = visitor.connect(roomId);
@@ -720,7 +724,9 @@ test("T13/T17/T21 パスキーで待機・対戦中の同じ席へ戻り、旧�
   await host.call("refresh", {}, 401);
   await host.connect(roomId, before.generation).refused();
   await host.connect(roomId).refused();
-  assert.equal((await current.call("refresh")).room.roomId, roomId);
+  const playing = await current.call("refresh");
+  assert.equal(playing.room.roomId, roomId);
+  assert.ok(!("invitation" in playing));
   const resumed = current.connect(roomId);
   const after = await resumed.next("snapshot");
   assert.equal(after.generation, before.generation + 1);

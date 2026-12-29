@@ -240,6 +240,35 @@ export async function roomHasSeats(db: SeatDatabase, roomId: string): Promise<bo
 
 const sameSeat = "player_id = ? AND room_id = ? AND seat = ? AND reservation_id = ?";
 
+export async function currentHostCode(
+  db: SeatDatabase,
+  guest: Guest,
+  reservation: Reservation,
+  now: number,
+): Promise<string | null> {
+  if (reservation.playerId !== guest.playerId || reservation.seat !== "A") return null;
+  const { playerId, roomId, seat, reservationId } = reservation;
+  const row = await db
+    .prepare(
+      `SELECT code FROM seat_reservations WHERE ${sameSeat}
+       AND confirmed = 1 AND expires_at > ? AND ${activeGuest}`,
+    )
+    .bind(
+      playerId,
+      roomId,
+      seat,
+      reservationId,
+      now,
+      guest.sessionId,
+      guest.playerId,
+      guest.generation,
+      now,
+      guest.nickname,
+    )
+    .first<{ code: string }>();
+  return row?.code ?? null;
+}
+
 export async function confirmSeat(db: SeatDatabase, reservation: Reservation): Promise<boolean> {
   const { playerId, roomId, seat, reservationId } = reservation;
   const row = await db

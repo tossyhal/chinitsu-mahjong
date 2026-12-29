@@ -17,6 +17,6 @@ impl.Bind(ref.requirement("t13")) {
 }
 
 impl.Bind(ref.requirement("t10")) {
-    verified_by = [impl.file("src/lobby/Lobby.test.tsx", "コード照合後に参加を明示し、準備・退出の確認と古い表示の拒否を検査する。")]
+    verified_by = [impl.file("src/lobby/Lobby.test.tsx", "コード照合後に参加を明示し、準備・退出の確認と古い表示の拒否を検査する。部屋主の復帰時にはコードと注意を表示し、URL欄とコピー操作を出さない。")]
     unverified = [impl.Gap { reason = "実通信、二つのクライアントでの席予約・開始・削除・再戦と競合は未検証。" }]
 }

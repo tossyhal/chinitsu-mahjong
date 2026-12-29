@@ -8,12 +8,15 @@ impl.Bind(ref.component("gateway")) {
         impl.symbol("roomCommand", "worker/room-gateway.ts")
         impl.symbol("connect", "worker/room-gateway.ts")
     ]
-    verified_by = [impl.file("worker/room-gateway.test.ts", "送信元、公開セッション識別子、卓、確定した席予約と待機操作の接続IDの照合。")]
+    verified_by = [impl.file("worker/room-gateway.test.ts", "送信元、公開セッション識別子、卓、確定した席予約と待機操作の接続IDの照合。再読込時は同じ待機卓の部屋主本人であることを再照合して既存コードだけを返す。")]
 }
 
 impl.Bind(ref.component("gateway").operation("admit")) {
     code = [impl.symbol("roomCommand", "worker/room-gateway.ts"), impl.symbol("connect", "worker/room-gateway.ts")]
-    verified_by = [impl.file("tests/table.test.mjs", "ローカルD1のゲスト登録、招待の確認・参加、両席の準備から実卓を開始する。")]
+    verified_by = [
+        impl.file("tests/table.test.mjs", "ローカルD1のゲスト登録、招待の確認・参加、両席の準備から実卓を開始する。")
+        impl.file("worker/room-gateway.test.ts", "待機中の部屋主の復帰と、卓応答後の予約・セッション照合および非開示を検証する。")
+    ]
 }
 
 impl.Bind(ref.component("table")) {
@@ -31,10 +34,16 @@ impl.Bind(ref.component("table")) {
 }
 
 impl.Bind(ref.requirement("t10")) {
-    verified_by = [impl.file("tests/table.test.mjs", "招待確認、URLトークンとコードによる同時参加、二重着席の拒否、退出・再入室での準備解除、削除後の予約と招待の失効。最後の準備と削除は片方だけ成立し、両席の戦績と解放が結果に一致する。残り5秒の予約から復帰し、両席が接続中でも待機期限にAlarmで失効を通知し、戦績を付けず招待・両席・卓を解放することを確認する。")]
+    verified_by = [
+        impl.file("tests/table.test.mjs", "招待確認、URLトークンとコードによる同時参加、二重着席の拒否、退出・再入室での準備解除、削除後の予約と招待の失効。最後の準備と削除は片方だけ成立し、両席の戦績と解放が結果に一致する。残り5秒の予約から復帰し、両席が接続中でも待機期限にAlarmで失効を通知し、戦績を付けず招待・両席・卓を解放することを確認する。")
+        impl.file("worker/room-gateway.test.ts", "部屋主の待機室再読込で既存コードだけを返し、別タブの改名・着席や作成応答消失後の復帰と作成時の応答維持を確認する。")
+    ]
 }
 impl.Bind(ref.requirement("t12")) {
-    verified_by = [impl.file("tests/table.test.mjs", "初回・打牌・見送り摸牌・引き継ぎ後に相手の手牌IDと操作IDを送らない。座席の自己申告・他席の牌・改変点数・旧版・矛盾する再送を拒否し、同一操作の再送で二重進行や誤罰がないことを精算まで確認する。")]
+    verified_by = [
+        impl.file("tests/table.test.mjs", "初回・打牌・見送り摸牌・引き継ぎ後に相手の手牌IDと操作IDを送らない。座席の自己申告・他席の牌・改変点数・旧版・矛盾する再送を拒否し、同一操作の再送で二重進行や誤罰がないことを精算まで確認する。")
+        impl.file("worker/room-gateway.test.ts", "部屋主以外、異なる卓・席、待機以外、照合失敗にはコードを返さず、卓への送信に招待情報を含めない。")
+    ]
 }
 impl.Bind(ref.requirement("t13")) {
     verified_by = [impl.file("tests/table.test.mjs", "一時DBで対戦中にゲストセッションの期限を迎えると、HTTPでの再開・状態取得と卓への再接続を拒否する。")]
