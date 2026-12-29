@@ -122,8 +122,8 @@ PRのCI（[`.github/workflows/spec.yml`](../.github/workflows/spec.yml)、[`.git
 - **認証と公開範囲**：hostname-based AccessのメールOTPで個別明示許可し、アプリ側でもAccess JWTを検証します（Worker単位のAccessはWebSocket非対応のため不可）。`previewUrls: false` とします。
 - **環境変数（非公開で設定）**：`CHINITSU_TRIAL`（`closed`＝全拒否 / `players`＝許可者のみ）、`TRIAL_DB_ID`、`TRIAL_HOST`（ホスト名のみ）、`TEAM_DOMAIN`（`https://` から末尾スラッシュなし）、`POLICY_AUD`。`CHINITSU_TRIAL` が未指定ならローカル設定になります。試遊を指定して必要な値が欠けるとビルドに失敗します。
 - **D1移行と予算・Cron**：専用の空D1へ `.mise/tasks/db-local` と同順同名の `0001`〜`0021` に加え、`worker/accounts/trial-budget.sql` を `0022_trial-budget.sql` として追加し `cf d1 migrations apply` で適用します。受付はUTC日ごとに最大10対戦・同時2卓。書き込み予算は実残量ではなく、他用途や進行卓の予備を含む試算です。5分ごとのCronで席の照合・清掃を行い、日が変わったら予算の日付だけを更新します（`matches=0` の停止値は維持）。
-- **配信前後の確認**：`cf deploy --dry-run --no-provision` で成果物を確認します。初回は `closed` で配信し、未認証のページ・API・WebSocketがAccessで遮断され、プレビューURLが無効なことを確認してから `players` へ切り替えます。切替後も同じ検査をします。運用中の受付停止には `matches=0` を使い、進行卓が残る間は `closed` にしません。
-- **参加者への案内**：利用前にAccess許可が必要です。別端末は別ゲスト扱いとなり、招待URLが開けないときは6桁コードを使います。
+- **配信前後の確認**：未コミットの変更がなく `main` がリモートの先端と一致することを確認し、`mise run build-wasm` で裁定エンジンを作り直します。試遊用の環境変数を設定し、`cf deploy --dry-run --no-provision` で成果物を確認します。初回は `closed` で配信し、未認証のページ・API・WebSocketがAccessで遮断され、プレビューURLが無効なことを確認してから `players` へ切り替えます。切替後も同じ検査をします。運用中の受付停止には `matches=0` を使い、進行卓が残る間は `closed` にしません。
+- **参加者への案内**：利用前にAccess許可が必要です。別端末は別ゲスト扱いとなり、招待URLが開けないときは6桁コードを使います。Accessの有効期間は試遊時間より長く設定し、期限が近い場合は対戦前に再認証します。期限切れで再接続できない場合は、ページ自体を再読み込みしてメールで再認証してください。切断の猶予は延長されません。実機でも期限切れからの復帰を確認します。
 
 ### 現状のローカル専用設定と本番用に確認が必要な項目
 

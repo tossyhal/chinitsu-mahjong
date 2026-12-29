@@ -84,6 +84,7 @@ it("試遊ではHTMLや静的資産も先にWorkerで認証し、プレビュー
       workersDev: true,
       previewUrls: false,
       observability: { enabled: false },
+      triggers: [{ type: "scheduled", schedule: "*/5 * * * *" }],
       assets: { runWorkerFirst: true },
       env: {
         ASSETS: { type: "assets" },
