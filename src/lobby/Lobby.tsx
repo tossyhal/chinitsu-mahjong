@@ -505,9 +505,32 @@ export function Lobby(props: LobbyProps) {
         <Match when={!props.session}>
           <section class="lobby-section" aria-labelledby="guest-heading">
             <h2 id="guest-heading">ゲストで始める</h2>
-            <p>
-              同じブラウザのセッションで再開できます。ブラウザデータを削除すると復元できません。
-            </p>
+            <Show
+              when={props.guestBeta}
+              fallback={
+                <p>
+                  同じブラウザのセッションで再開できます。ブラウザデータを削除すると復元できません。
+                </p>
+              }
+            >
+              <p>公開βでは新しいゲストで始めます。試遊版の戦績は引き継ぎません。</p>
+              <p>
+                同じブラウザで再開できます。Cookieは発行から30日で失効し、延長されません。Cookieを削除すると元のゲストには戻れません。
+              </p>
+              <details class="lobby-settings">
+                <summary>ゲストIDと戦績は最終利用から30日経過後に自動削除</summary>
+                <p>
+                  最終利用日の翌日0時（UTC）から満30日後、定期処理でID・戦績・セッションを削除します。着席中や戦績の反映待ち、処理の停止中は削除が遅れます。
+                </p>
+                <p>
+                  結果は対戦終了から30分間確認できます。相手の集計は残り、二重集計を防ぐ照合記録は期限を設けず保存します。操作設定は端末に残ります。
+                </p>
+                <p>
+                  ゲーム独自の認証ログは保存しません。限定検証で使うCloudflare
+                  Accessのログは24時間残ります。アプリから削除しても、Cloudflareのバックアップにはデータが残る場合があります。復元可能な期間は、アカウント用DBは7日、卓は30日です。
+                </p>
+              </details>
+            </Show>
             <form
               novalidate
               onSubmit={(event) => {

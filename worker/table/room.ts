@@ -70,6 +70,9 @@ function replace(ws: WebSocket) {
   ws.close(4001, "replaced");
 }
 
+// 同じWorkerで試遊とβを切り替えても休止側の名前空間を残し、別のD1には接続させない。
+export class InactiveTable extends DurableObject {}
+
 export class GameTable extends DurableObject<{ DB: D1Database }> {
   private store = createHandStorage(this.ctx.storage, Date.now, async () => (hand) => {
     this.publish(hand);

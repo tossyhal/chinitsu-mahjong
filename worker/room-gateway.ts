@@ -9,7 +9,7 @@ import {
   type Invite,
   type Reservation,
 } from "./accounts/seats.ts";
-import { command, reply, sameOrigin } from "./gateway.ts";
+import { command, reply, sameOrigin, type TableContext } from "./gateway.ts";
 import { invalidNotice } from "./accounts/invalid.ts";
 import { finishedNotice } from "./accounts/finished.ts";
 import { rematchState, respondToRematch } from "./accounts/rematch.ts";
@@ -51,7 +51,7 @@ async function releasedRoom(db: D1Database, guest: Guest, target: string | null)
 export async function roomCommand(
   request: Request,
   db: D1Database,
-  ctx: ExecutionContext,
+  ctx: TableContext,
   recoveryOnly?: Response,
 ) {
   const input = await command(request);
@@ -208,7 +208,7 @@ export async function roomCommand(
   return reply(200, { room, invitation });
 }
 
-export async function connect(request: Request, db: D1Database, ctx: ExecutionContext) {
+export async function connect(request: Request, db: D1Database, ctx: TableContext) {
   if (!sameOrigin(request)) return reply(403);
   if (
     request.method !== "GET" ||
