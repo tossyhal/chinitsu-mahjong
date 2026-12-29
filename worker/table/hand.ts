@@ -97,7 +97,12 @@ function decisionView(hand: Hand, seat: Seat) {
 }
 
 /** 卓がイベントを直列化し、保存に失敗したら次の入力より先に永続状態を再読込する。 */
-export function createHandFlow(engine: Engine, store: HandStore, now: () => number) {
+export function createHandFlow(
+  engine: Engine,
+  store: HandStore,
+  now: () => number,
+  reserveNext?: (intervalId: number, at: number) => void,
+) {
   function replay(hand: Unsettled, declarations?: [boolean, boolean]): RoundState {
     if (hand.replay.actions.length !== hand.version) throw new Error("Hand version mismatch");
     const { mode, handNumber } = hand.match;
@@ -495,6 +500,8 @@ export function createHandFlow(engine: Engine, store: HandStore, now: () => numb
         await stop(hand, clock);
         return "ended" as const;
       }
+      // 再局では局番号が変わらず、保存前の再試行では新しい局IDが変わる。
+      reserveNext?.(hand.clock.lastReceiptId, at);
       const dealt = deal(
         clock,
         {

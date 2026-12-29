@@ -156,17 +156,23 @@ before(async () => {
     join(directory, "worker/accounts/capacity.sql"),
     `
     CREATE TRIGGER change_budget AFTER INSERT ON players
-    WHEN NEW.nickname IN ('一卓分', '予備不足', '一戦分', '制限解除')
+    WHEN NEW.nickname IN ('一卓分', '予備不足', '一戦分', '次局予備', '制限解除')
     BEGIN
       UPDATE admission_capacity SET budget = CASE WHEN NEW.nickname = '制限解除' THEN NULL
         ELSE json_object('day', unixepoch() / 86400, 'matches', starts + 1,
           'tables', CASE WHEN NEW.nickname = '一卓分' THEN 1 ELSE 10 END,
           'resources', json_array(json_object(
             'remaining', (starts + 1) * 100 + 10, 'perMatch', 100, 'perResume', 2,
+            'perNextHand', CASE WHEN NEW.nickname = '次局予備' THEN 1 ELSE 0 END,
             'reserved', CASE WHEN NEW.nickname = '予備不足' THEN 11 ELSE 10 END))) END
       WHERE id = 1;
       SELECT RAISE(ABORT, 'missing budget') WHERE changes() <> 1;
     END;
+    CREATE TRIGGER interrupt_reserve BEFORE UPDATE ON admission_capacity
+    WHEN NEW.budget IS OLD.budget AND OLD.budget IS NOT NULL
+      AND json_extract(OLD.budget, '$.resources[0].perNextHand') = 1
+      AND EXISTS (SELECT 1 FROM players WHERE nickname = '次局集計停止')
+    BEGIN SELECT RAISE(ABORT, 'accounting unavailable'); END;
   `,
   );
   execFileSync("./.mise/tasks/db-local", { cwd: directory, stdio: "ignore" });
@@ -220,6 +226,52 @@ const local = "http://localhost:8787";
 const session = (body, cookie = "", status = 200) => post("session", body, cookie, status, local);
 const pass = (body, cookie = "", status = 200) => post("passkey", body, cookie, status, local);
 const pair = (response) => response.headers.get("Set-Cookie").split(";", 1)[0];
+
+test("T22 デスマッチの再局で他卓の受付を見直し、集計障害中も再配牌・精算する", async () => {
+  const { a, b, active, initial, visitor } = await start();
+  async function replay(snapshot) {
+    const tiles = snapshot.board.hand.concealed;
+    const ids = [tiles[0], tiles[1], tiles[2], tiles.at(-1)].map((tile) => tile.id);
+    active.send(command(snapshot, "closedKan", ids));
+    const settled = await frames(a, b);
+    assert.equal(settled.A.board.status, "chombo");
+    a.send(command(settled.A, "nextHand"));
+    const waiting = await frames(a, b);
+    b.send(command(waiting.B, "nextHand"));
+    const next = await frames(a, b);
+    assert.notEqual(next.A.handId, snapshot.handId);
+    return next[snapshot.board.dealer];
+  }
+  const other = await guest("別卓");
+  await guest("次局予備");
+  try {
+    const { room } = await other.call("create");
+    const { roomId, revision } = room;
+    const { connectionId } = await other.connect(roomId).next("lobby");
+    await other.call("leave", { roomId, revision, connectionId });
+    const second = await replay(initial.snapshot);
+    // 非同期更新の完了だけを隔離したD1で確認し、受付可否は公開APIで試す。
+    const files = globSync(".cloudflare/state/v3/d1/*/*.sqlite", { cwd: directory });
+    const file = files.find((path) => {
+      using db = new DatabaseSync(join(directory, path), { readOnly: true });
+      return db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'admission_capacity'").get();
+    });
+    using db = new DatabaseSync(join(directory, file), { readOnly: true });
+    const count = db.prepare("SELECT next_hands FROM admission_capacity");
+    for (let i = 0; i < 100 && !count.get().next_hands; i++) await delay(10);
+    assert.equal(count.get().next_hands, 1);
+    assert.deepEqual(await other.call("create", {}, 503), { error: "capacity" });
+    assert.equal((await other.call("refresh")).room, null);
+    await guest("次局集計停止");
+    const { matchId, handId, version } = await replay(second);
+    a.send({ type: "surrender", matchId, handId, version });
+    await Promise.all([a.next("ended"), b.next("ended")]);
+    assert.equal((await visitor.statistics()).overall.wins, 1);
+    assert.equal(count.get().next_hands, 1);
+  } finally {
+    await guest("制限解除");
+  }
+});
 
 test("T22 模擬残量で作成・開始を止め、準備の再試行と進行卓の復帰・精算を認める", async () => {
   const host = await guest("部屋主");
