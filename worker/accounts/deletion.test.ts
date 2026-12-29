@@ -1517,13 +1517,19 @@ test("T21 復元候補で旧セッションの復活や未完の認証・予約�
     assert.equal(await authenticateGuest(restored, alice.cookie.split(";")[0], now), null);
     assert.ok(await authenticateGuest(restored, login.cookie.split(";")[0], now));
   }
-  assert.ok(await issueChallenge(store, login.guest, { challenge: "login" }, now));
-  await backup(current, candidate);
-  assert.equal(matchesRestore(current, candidate), false);
-  await purgeExpired(store, now + challengeLifetime);
-  assert.equal(matchesRestore(current, candidate), false);
-  await backup(current, candidate);
-  assert.equal(matchesRestore(current, candidate), true);
+  for (const issue of [
+    () => issueChallenge(store, login.guest, { challenge: "login" }, now),
+    () => issueKeyChallenge(store, login.guest, { type: "add" }, "manage", now),
+    () => issueDeletionChallenge(store, login.guest, "deletion", now),
+  ]) {
+    assert.ok(await issue());
+    await backup(current, candidate);
+    assert.equal(matchesRestore(current, candidate), false);
+    await purgeExpired(store, now + challengeLifetime);
+    assert.equal(matchesRestore(current, candidate), false);
+    await backup(current, candidate);
+    assert.equal(matchesRestore(current, candidate), true);
+  }
   const bob = await guest(store);
   const room = await createRoom(store, bob.guest, now);
   assert.ok(room);
@@ -1535,6 +1541,15 @@ test("T21 復元候補で旧セッションの復活や未完の認証・予約�
   );
   await backup(current, candidate);
   assert.equal(matchesRestore(current, candidate), false);
+
+  // 不完全な復旧で、対応する席がない申請だけが残った場合も拒否する。
+  using incomplete = restoreSource();
+  const orphan = await guest(sqlite(incomplete));
+  incomplete
+    .prepare("INSERT INTO pending_deletions VALUES (?, ?)")
+    .run(orphan.guest.playerId, "orphan");
+  await backup(incomplete, candidate);
+  assert.equal(matchesRestore(incomplete, candidate), false);
 });
 
 test("T21 復元候補が存在しない、壊れている、または照合元を読めない場合は中断する", async () => {
