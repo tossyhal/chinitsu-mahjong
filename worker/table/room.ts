@@ -264,15 +264,22 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     for (const seat of seats) {
       if (hand.clock.result) break;
       const { generation, disconnectedAt } = hand.clock.connections[seat];
-      if (disconnectedAt !== null) continue;
+      const sockets = this.ctx.getWebSockets(seat);
+      if (disconnectedAt !== null) {
+        const stale = sockets.filter((ws) => attachment(ws)?.generation !== generation);
+        if (stale.length) {
+          await this.ctx.storage.sync();
+          for (const ws of stale) replace(ws);
+        }
+        continue;
+      }
       if (closing?.seat === seat) {
         await this.flow.presence(hand, at, closing, "disconnect");
       } else {
-        const sockets = this.ctx.getWebSockets(seat);
         if (sockets.some((ws) => attachment(ws)?.generation === generation)) continue;
         // 同期応答を失った場合、読み戻した世代だけを根拠に旧接続を失効させない。
         await this.ctx.storage.sync();
-        await this.flow.presence(hand, at, { seat, generation }, "disconnect");
+        await this.flow.presence(hand, at, { seat, generation }, "missingSocket");
         for (const ws of sockets) replace(ws);
       }
       hand = this.store.load()!;
@@ -486,8 +493,10 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
       if (seat?.reservationId !== login.reservationId) return blocked();
     } else if (hand) {
       if (unpresented(hand)) return blocked(503);
-      const step = await this.flow.alarm(hand, at);
-      if (step !== "ignored" && (await this.finish(hand))) return blocked();
+      const checked = await this.reconcileSockets(hand, at);
+      const step = await this.flow.alarm(checked, at);
+      if ((checked.clock.result || step !== "ignored") && (await this.finish(hand)))
+        return blocked();
     }
     // D1の応答消失・卓の再起動をまたいで、交代の成否が判明するまで両端末を保留する。
     room.login = login;
@@ -580,7 +589,13 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     const link: Attachment = { ...identity, seat, generation: current + 1, windowAt: at, count: 0 };
     let notice: Notice | null = null;
     if (hand) {
-      const result = await this.flow.presence(hand, at, { seat, generation: current }, "reconnect");
+      const checked = await this.reconcileSockets(hand, at);
+      const result = await this.flow.presence(
+        checked,
+        at,
+        { seat, generation: current },
+        "reconnect",
+      );
       notice = await this.finish(hand);
       if (notice?.type === "ended") return endedSocket(notice.result);
       if (notice?.type === "pending") {

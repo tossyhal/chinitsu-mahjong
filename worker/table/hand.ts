@@ -427,7 +427,7 @@ export function createHandFlow(
     hand: Hand,
     at: number,
     connection: ReceiptContext["connection"],
-    type: "disconnect" | "reconnect",
+    type: "disconnect" | "missingSocket" | "reconnect",
   ): Promise<"accepted" | "ignored" | "held" | "ended"> {
     if (hand.clock.result || hand.kind === "cancelled") return "ended";
     const event = { ...connection, type, matchId: hand.clock.matchId };

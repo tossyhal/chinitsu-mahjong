@@ -147,6 +147,23 @@ test("T16 開始以上・期限未満を入口で確定し、保存後の時刻�
   }
 });
 
+test("T11/T22 相手の現世代の接続が確認できないときは片側の期限で敗北を付けない", () => {
+  const missing = { ...disconnectB, type: "missingSocket" } as const;
+  const before = send(missingA, 59_999, missing).clock;
+  assert.equal(before.connections.B.disconnectedAt, 59_999);
+  assert.deepEqual(nextDeadline(before), { ...invalid, at: 69_999 });
+  for (const at of [60_000, 60_001]) {
+    assert.deepEqual(send(missingA, at, missing).clock.result, {
+      kind: "invalid",
+      reason: "serviceFailure",
+      at: 60_000,
+    });
+    assert.deepEqual(send(missingA, at, disconnectB).clock.result, lostA);
+    assert.deepEqual(send(missingA, at, { ...missing, generation: 0 }).clock.result, lostA);
+    assert.deepEqual(send(missingA, at, { ...missing, seat: "A" }).clock.result, lostA);
+  }
+});
+
 test("T11 59秒・59.999秒なら復帰。重複切断・旧世代通知では元の60秒期限を変えない", () => {
   const open = send(missingA, 1_000, response).clock;
   const duplicate = send(open, 2_000, connection("disconnect", "A"));

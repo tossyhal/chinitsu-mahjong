@@ -34,7 +34,7 @@ impl.Bind(ref.component("table")) {
 }
 
 impl.Bind(ref.component("table").operation("presence_changed")) {
-    code = [impl.file("worker/table/room.ts", "復帰保存後に現世代の接続がなければ、受け入れ失敗時・巡回・切断通知・Alarmで照合する。")]
+    code = [impl.file("worker/table/room.ts", "復帰保存後に現世代の接続がなければ、受け入れ失敗時・巡回・切断通知・Alarm・再接続・ログイン時に照合する。")]
     verified_by = [impl.file("tests/table.test.mjs", "一時環境で復帰保存後に同期応答を失わせ、旧世代に操作権を戻さず接続状態を復旧する。")]
 }
 
@@ -66,7 +66,7 @@ impl.Bind(ref.requirement("t21")) {
     verified_by = [impl.file("tests/table.test.mjs", "接続済みでもセッション期限後の降参には失効を通知し、相手の有効な降参だけを戦績に反映する。")]
 }
 impl.Bind(ref.requirement("t22")) {
-    verified_by = [impl.file("tests/table.test.mjs", "復帰直後の同期不能で残った現世代の不在を、独立巡回または相手の切断で検出する。")]
+    verified_by = [impl.file("tests/table.test.mjs", "復帰直後の同期不能で残った現世代の不在を、独立巡回または相手の切断で検出する。片側の期限にAlarmで初めて検出した場合は障害無効とし戦績を加算しない。")]
 }
 impl.Bind(ref.requirement("t23")) {
     verified_by = [impl.file("tests/table.test.mjs", "ローカルの実接続を双方とも閉じ、10秒経過後の無効と両者の再着席を確認する。復帰保存後に新しい接続がないときも、双方不在で無効となり戦績に反映しない。")]

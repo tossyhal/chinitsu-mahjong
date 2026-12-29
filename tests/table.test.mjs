@@ -58,8 +58,10 @@ before(async () => {
         const storage = this.ctx.storage;
         const lobby = storage.kv.get("room")?.lobby;
         const name = lobby?.members.B?.nickname;
-        if (lobby?.status !== "starting" || !["復帰保存障害", "復帰巡回待ち"].includes(name))
+        if (lobby?.status !== "starting" || !["復帰保存障害", "復帰巡回待ち", "復帰期限"].includes(name))
           return super.fetch(request);
+        const [seat] = storage.sql.exec("SELECT json_extract(snapshot, '$.clock.connections.B.generation') AS generation FROM current_hand").toArray();
+        if (seat?.generation !== 1) return super.fetch(request);
         const sync = storage.sync;
         storage.sync = async () => {
           await sync.call(storage);
@@ -67,7 +69,14 @@ before(async () => {
           throw Error("sync reply lost");
         };
         try { return await super.fetch(request); }
-        finally { storage.sync = sync; }
+        finally {
+          storage.sync = sync;
+          if (name === "復帰期限") {
+            const deadline = Date.now() + 1000;
+            storage.sql.exec("UPDATE current_hand SET snapshot = json_set(snapshot, '$.clock.connections.A.disconnectedAt', ?) WHERE json_extract(snapshot, '$.clock.connections.A.disconnectedAt') IS NOT NULL", deadline - 60000);
+            await storage.setAlarm(deadline);
+          }
+        }
       }
     }`,
   );
@@ -948,7 +957,17 @@ async function trackTable(create) {
     }
     return { room: count("_cf_KV"), hand: count("current_hand") };
   }
-  return { ...result, stored };
+  function absentA() {
+    using db = new DatabaseSync(join(directory, added[0]), { readOnly: true });
+    return (
+      db
+        .prepare(
+          "SELECT json_extract(snapshot, '$.clock.connections.A.disconnectedAt') IS NOT NULL AS absent FROM current_hand",
+        )
+        .get()?.absent === 1
+    );
+  }
+  return { ...result, stored, absentA };
 }
 
 async function scheduled(expected = "ok") {
@@ -1728,6 +1747,21 @@ test("T11/T17/T22 復帰の保存直後に同期応答を失っても旧接続�
   resumed.send({ type: "surrender", matchId, handId, version });
   assert.equal((await resumed.next("ended")).result.loser, "B");
   assert.equal((await a.next("ended")).result.loser, "B");
+});
+
+test("T11/T22 片側の期限にAlarmで相手の復帰失敗を検出したら切断負けにしない", async () => {
+  const { roomId, host, visitor, a, b, absentA } = await trackTable(() => start("復帰期限"));
+  a.close();
+  for (let i = 0; i < 80 && !absentA(); i++) await delay(25);
+  assert.ok(absentA());
+  await visitor.connect(roomId).refused();
+  await b.next("replaced");
+  for (const client of [host, visitor]) {
+    const { invalid, room } = await client.call("refresh");
+    assert.ok(room === null && invalid?.reason === "serviceFailure");
+    const { wins, losses, draws, scoredGames } = (await client.statistics()).overall;
+    assert.deepEqual([wins, losses, draws, scoredGames], [0, 0, 0, 0]);
+  }
 });
 
 test("T11/T17/T22/T23 同期不能後の巡回または相手の切断で現世代の不在を検出する", async () => {
