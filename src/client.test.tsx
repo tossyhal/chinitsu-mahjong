@@ -1176,6 +1176,52 @@ it("先頭ゼロのコードと確認した部屋IDを渡し、競合時は再�
   expect(sockets).toHaveLength(1);
 });
 
+it("待機室の再読込では部屋主にコードだけを戻し、接続を引き継がれたら消す", async () => {
+  const app = setup();
+  const host = { ...room, seat: "A" };
+  const code = "001234";
+  app.reply(session);
+  app.reply({ room: host, invitation: { code } });
+  await app.client.start();
+  expect(app.state.invitation).toEqual({ code });
+  sockets[0].message({ type: "lobby", connectionId, room: host, generation: 1 });
+  expect(app.state.invitation).toEqual({ code });
+  sockets[0].message({ type: "replaced" });
+  expect(app.state.invitation).toBeNull();
+});
+
+it("更新では別卓にURLを持ち越さず、応答に紛れたトークンや不正なコードも使わない", async () => {
+  const app = setup();
+  const host = { ...room, seat: "A" };
+  const code = "001234";
+  app.reply(session);
+  app.reply({ room: null });
+  await app.client.start();
+  app.reply({ room: host, invitation: { code, token } });
+  await app.client.run({ type: "create" });
+  app.reply({ room: host, invitation: { code } });
+  await app.client.run({ type: "refresh" });
+  expect(app.state.invitation).toEqual({ code, token });
+  const other = { ...host, roomId: crypto.randomUUID() };
+  app.reply({ room: other, invitation: { code, token } });
+  await app.client.run({ type: "refresh" });
+  expect(app.state.invitation).toEqual({ code });
+  app.reply({ room: other, invitation: { code: "12345" } });
+  await app.client.run({ type: "refresh" });
+  expect(app.state.invitation).toBeNull();
+});
+
+it.each([room, { ...room, seat: "A", status: "starting" }])(
+  "参加者や開始後の復帰では招待を表示しない（$seat・$status）",
+  async (view) => {
+    const app = setup();
+    app.reply(session);
+    app.reply({ room: view, invitation: { code: "001234" } });
+    await app.client.start();
+    expect(app.state.invitation).toBeNull();
+  },
+);
+
 it("作成者の招待は待機中だけ保ち、削除の通知を遅いHTTP応答で覆さない", async () => {
   vi.useFakeTimers();
   const app = setup();
@@ -1202,7 +1248,7 @@ it("作成者の招待は待機中だけ保ち、削除の通知を遅いHTTP応
   app.reply({ room: { ...host, roomId: crypto.randomUUID() }, invitation });
   await app.client.run({ type: "create" });
   const current = app.state;
-  send(Response.json({ room: host }));
+  send(Response.json({ room: host, invitation: { code: invitation.code } }));
   await pending;
   vi.runAllTimers();
   expect(sockets).toHaveLength(2);

@@ -565,6 +565,16 @@ it("接続の確認前は準備と退出を禁止し、状況の更新は許可�
   expect(html).toMatch(/<button type="button">状況を更新<\/button>/);
 });
 
+it("部屋主の復帰時はコードと注意を残し、URL欄とコピー操作を出さない", () => {
+  vi.stubGlobal("location", { origin: "https://game.example" });
+  const html = render({ room: room(), invitation: { code: "001234" } });
+  expect(html).toContain("001234");
+  expect(html).toContain("本人確認はできません");
+  expect(html).not.toContain("lobby-url");
+  expect(html).not.toContain("#invite=");
+  expect(html).not.toContain("URLをコピー");
+});
+
 it("招待は部屋主だけに表示し、名前はテキストとして扱い、通信中・失敗を示す", () => {
   vi.stubGlobal("location", { origin: "https://game.example" });
   const invitation = { token: "a_b-c", code: "001234" };

@@ -57,7 +57,7 @@ impl.Bind(ref.requirement("t13")) {
         impl.file("worker/accounts/passkeys.test.ts", "初回登録と別IDへの切替で双方の戦績を維持し、切替元の着席や失効後は拒否する。")
         impl.file("src/lobby/Passkey.test.tsx", "ゲスト利用、未登録時の警告と切替・取消・登録の選択肢を確認する。")
         impl.file("src/client.test.tsx", "登録成功後は交代後のセッションで再取得し、取消・検証失敗では元のゲストを維持する。")
-        impl.file("tests/table.test.mjs", "初回登録、未着席・待機・対戦中の別セッションでの復帰、本人確認・署名・Origin・RP IDの不一致を検査する。")
+        impl.file("tests/table.test.mjs", "初回登録、未着席・待機・対戦中の別セッションでの復帰、本人確認・署名・Origin・RP IDの不一致を検査する。待機中の部屋主にだけ元のコードを再提示し、そのコードで参加できることを確認する。")
         impl.file("tests/passkey.mjs", "実通信試験だけで使う一時鍵で登録・認証応答を作る。")
     ]
     unverified = [impl.Gap { reason = "本番ドメインと実機間の認証は未検証。" }]

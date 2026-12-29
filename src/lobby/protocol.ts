@@ -4,6 +4,8 @@ export type GameMode = "deathmatch" | "east" | "half";
 
 export type RoomPreview = { roomId: string; nickname: string; expiresAt: number; mode: GameMode };
 
+export type Invitation = { code: string; token?: string };
+
 export type RoomView = {
   roomId: string;
   mode: GameMode;
@@ -31,7 +33,7 @@ export type LobbyProps = {
   passkeysAvailable?: boolean;
   keySlots?: readonly number[] | null;
   room: RoomView | null;
-  invitation: { token: string; code: string } | null;
+  invitation: Invitation | null;
   preview: RoomPreview | null;
   connected: boolean;
   busy: boolean;

@@ -2,6 +2,7 @@ import { admit, CapacityUnavailable } from "./accounts/admission.ts";
 import { authenticateGuest } from "./accounts/guests.ts";
 import {
   createRoom,
+  currentHostCode,
   currentSeat,
   previewRoom,
   reserveSeat,
@@ -11,6 +12,7 @@ import {
 import { command, reply, sameOrigin } from "./gateway.ts";
 import { invalidNotice } from "./accounts/invalid.ts";
 import { finishedNotice } from "./accounts/finished.ts";
+import type { LobbyView } from "./table/lobby.ts";
 import { endedSocket, socketIntent } from "./table/transport.ts";
 
 function inviteOf(value: unknown): Invite | null {
@@ -62,7 +64,7 @@ export async function roomCommand(request: Request, db: D1Database, ctx: Executi
   let nickname = guest.nickname;
   const now = Date.now();
   let seat: Reservation | null;
-  let invitation: { code: string; token: string } | undefined;
+  let invitation: { code: string; token?: string } | undefined;
   if (type === "create") {
     if (mode !== "deathmatch" && mode !== "east" && mode !== "half") return reply(400);
     if (!(await admit(db, playerId, "create", now))) return reply(429);
@@ -124,7 +126,20 @@ export async function roomCommand(request: Request, db: D1Database, ctx: Executi
     return releasedRoom(db, playerId, typeof roomId === "string" ? roomId : seat.roomId);
   }
   if (!response.ok) return reply(response.status);
-  return reply(200, { room: await response.json(), invitation });
+  const room = await response.json<LobbyView | null>();
+  if (
+    type === "refresh" &&
+    seat.seat === "A" &&
+    room?.roomId === seat.roomId &&
+    room.status === "waiting" &&
+    room.seat === "A" &&
+    typeof room.names?.A === "string"
+  ) {
+    // 認証後に別タブで改名・着席が完了し得るため、卓に確定した名前で照合する。
+    const code = await currentHostCode(db, { ...guest, nickname: room.names.A }, seat, Date.now());
+    if (code !== null) invitation = { code };
+  }
+  return reply(200, { room, invitation });
 }
 
 export async function connect(request: Request, db: D1Database, ctx: ExecutionContext) {

@@ -10,6 +10,7 @@ import { authenticateGuest, createGuest, renameGuest } from "./guests.ts";
 import {
   confirmSeat,
   createRoom,
+  currentHostCode,
   currentSeat,
   previewRoom,
   releaseSeat,
@@ -58,6 +59,89 @@ async function guest(db: DatabaseSync) {
   assert.ok(issued);
   return issued.guest;
 }
+
+test("T10/T12 有効なセッションと確定済みの予約を持つ部屋主だけが既存コードを読める", async () => {
+  using db = setup();
+  const store = sqlite(db);
+  const host = await guest(db);
+  const visitor = await guest(db);
+  const room = await createRoom(store, host, now);
+  assert.ok(room);
+  const { reservation } = room;
+  const read = (subject = host, held = reservation, at = now) =>
+    currentHostCode(store, subject, held, at);
+
+  assert.ok((await read()) === null);
+  assert.ok(await confirmSeat(store, reservation));
+  assert.ok((await read()) === room.code);
+  assert.ok((await read(host, reservation, expiresAt - 1)) === room.code);
+  assert.ok((await read(host, reservation, expiresAt)) === null);
+  assert.ok((await read(visitor, reservation)) === null);
+  assert.ok((await read({ ...host, sessionId: visitor.sessionId })) === null);
+  assert.ok((await read({ ...host, generation: host.generation + 1 })) === null);
+  assert.ok((await read({ ...host, nickname: "別名" })) === null);
+  for (const stale of [
+    { ...reservation, playerId: visitor.playerId },
+    { ...reservation, roomId: crypto.randomUUID() },
+    { ...reservation, reservationId: crypto.randomUUID() },
+    { ...reservation, seat: "B" as const },
+  ]) {
+    assert.ok((await read(host, stale)) === null);
+  }
+  const other = await reserveSeat(store, visitor, reservation.roomId, { code: room.code }, now);
+  assert.ok(other && (await confirmSeat(store, other)));
+  assert.ok((await read(host, reservation)) === room.code);
+  assert.ok((await read(visitor, other)) === null);
+  db.prepare("UPDATE seat_reservations SET reservation_id = ? WHERE player_id = ?").run(
+    crypto.randomUUID(),
+    host.playerId,
+  );
+  assert.ok((await read()) === null);
+});
+
+test("T12/T13 卓の応答までに期限切れ・世代交代・失効した本人へコードを返さない", async () => {
+  using db = setup();
+  const store = sqlite(db);
+  const host = await guest(db);
+  const room = await createRoom(store, host, now);
+  assert.ok(room && (await confirmSeat(store, room.reservation)));
+  for (const revoke of [
+    `UPDATE sessions SET expires_at = ${now} WHERE player_id = ?`,
+    "UPDATE players SET session_generation = session_generation + 1 WHERE player_id = ?",
+    "UPDATE sessions SET generation = generation + 1 WHERE player_id = ?",
+    "DELETE FROM sessions WHERE player_id = ?",
+    "UPDATE players SET nickname = '別名' WHERE player_id = ?",
+    "UPDATE seat_reservations SET confirmed = 0 WHERE player_id = ?",
+    `UPDATE seat_reservations SET expires_at = ${now} WHERE player_id = ?`,
+    "DELETE FROM seat_reservations WHERE player_id = ?",
+  ]) {
+    db.exec("SAVEPOINT change_before_lookup");
+    db.prepare(revoke).run(host.playerId);
+    assert.ok((await currentHostCode(store, host, room.reservation, now)) === null);
+    db.exec("ROLLBACK TO change_before_lookup; RELEASE change_before_lookup");
+  }
+  assert.ok((await currentHostCode(store, host, room.reservation, now)) === room.code);
+  db.exec("DROP TABLE seat_reservations");
+  await assert.rejects(currentHostCode(store, host, room.reservation, now), /no such table/);
+});
+
+test("T10/T22 作成応答の消失後も確定した同じ予約からコードだけを回復する", async () => {
+  using db = setup();
+  const store = sqlite(db);
+  const host = await guest(db);
+  await assert.rejects(createRoom(sqlite(db, true), host, now), /reply lost/);
+  const pending = await currentSeat(store, host.playerId);
+  assert.ok(pending && !pending.confirmed);
+  assert.ok((await currentHostCode(store, host, pending, now)) === null);
+  await assert.rejects(confirmSeat(sqlite(db, true), pending), /reply lost/);
+  const recovered = await currentHostCode(store, host, pending, now);
+  const stored = db
+    .prepare("SELECT code FROM seat_reservations WHERE player_id = ?")
+    .get(host.playerId);
+  assert.ok(
+    typeof recovered === "string" && /^\d{6}$/.test(recovered) && recovered === stored?.code,
+  );
+});
 
 test("T10 全モードを招待と双方の予約に維持し、形式を省略した作成はデスマッチにする", async () => {
   for (const mode of [undefined, "deathmatch", "east", "half"] as const) {

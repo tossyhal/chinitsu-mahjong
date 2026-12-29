@@ -7,7 +7,7 @@ impl.Bind(ref.component("client")) {
 }
 
 impl.Bind(ref.requirement("t10")) {
-    verified_by = [impl.file("src/client.test.tsx", "URLと6桁コードの招待確認を明示参加から分け、競合後の更新、準備・退出と削除通知を確認する。招待URLからの再開は本人の席を先に照合し、席がなければ招待確認に進み、照合失敗時は明示更新で再確認する。")]
+    verified_by = [impl.file("src/client.test.tsx", "URLと6桁コードの招待確認を明示参加から分け、競合後の更新、準備・退出と削除通知を確認する。招待URLからの再開は本人の席を先に照合し、席がなければ招待確認に進み、照合失敗時は明示更新で再確認する。待機室の再読込で部屋主にコードだけを戻し、別卓にURLを持ち越さず、接続交代で招待を消す。")]
     unverified = [impl.Gap { reason = "独立した端末と実卓での参加・削除の競合、対戦完走と再戦は対象外。" }]
 }
 

@@ -3,7 +3,13 @@ import { CapacityUnavailable } from "./accounts/admission.ts";
 import { authenticateGuest } from "./accounts/guests.ts";
 import { finishedNotice } from "./accounts/finished.ts";
 import { invalidNotice } from "./accounts/invalid.ts";
-import { createRoom, currentSeat, previewRoom, reserveSeat } from "./accounts/seats.ts";
+import {
+  createRoom,
+  currentHostCode,
+  currentSeat,
+  previewRoom,
+  reserveSeat,
+} from "./accounts/seats.ts";
 import gateway from "./index";
 
 vi.mock("./accounts/guests.ts", () => ({ authenticateGuest: vi.fn() }));
@@ -11,6 +17,7 @@ vi.mock("./accounts/finished.ts", () => ({ finishedNotice: vi.fn() }));
 vi.mock("./accounts/invalid.ts", () => ({ invalidNotice: vi.fn() }));
 vi.mock("./accounts/seats.ts", () => ({
   createRoom: vi.fn(),
+  currentHostCode: vi.fn(),
   currentSeat: vi.fn(),
   previewRoom: vi.fn(),
   reserveSeat: vi.fn(),
@@ -73,6 +80,7 @@ function post(input: object) {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(authenticateGuest).mockResolvedValue(guest);
+  vi.mocked(currentHostCode).mockReset();
   vi.mocked(currentSeat).mockResolvedValue(seat);
 });
 
@@ -119,6 +127,152 @@ it("T22 作成・開始の枠不足だけを通信障害と区別し、残量や
   expect(await blocked.json()).toEqual({ error: "capacity" });
   send.mockResolvedValueOnce(new Response("private", { status: 503 }));
   expect(await (await post(ready)).json()).toEqual({ error: "request_failed" });
+});
+
+describe("部屋主の待機室への復帰", () => {
+  const waiting = { roomId, status: "waiting", seat: "A", names: { A: guest.nickname, B: null } };
+
+  it("T10/T12 卓の応答後に本人の予約を再照合し、既存コードだけを返す", async () => {
+    const host = { ...seat, seat: "A" as const };
+    const code = "000001";
+    vi.mocked(currentSeat).mockResolvedValueOnce(host);
+    vi.mocked(currentHostCode).mockResolvedValueOnce(code);
+    send.mockResolvedValueOnce(Response.json(waiting));
+
+    const response = await post({ type: "refresh" });
+    const body = await response.json<{ invitation?: { code: string; token?: string } }>();
+    expect(response.status).toBe(200);
+    expect(body.invitation?.code === code).toBe(true);
+    expect(Object.keys(body.invitation ?? {})).toEqual(["code"]);
+    expect(
+      vi.mocked(currentHostCode).mock.invocationCallOrder[0] > send.mock.invocationCallOrder[0],
+    ).toBe(true);
+    const [checkedDb, checkedGuest, checkedSeat] = vi.mocked(currentHostCode).mock.lastCall ?? [];
+    expect(
+      checkedDb === env.DB &&
+        checkedGuest?.playerId === guest.playerId &&
+        checkedGuest?.sessionId === guest.sessionId &&
+        checkedGuest?.generation === guest.generation &&
+        checkedSeat === host,
+    ).toBe(true);
+    const forwarded = await send.mock.lastCall![0].json<{ seat: Record<string, unknown> }>();
+    expect(!Object.hasOwn(forwarded.seat, "code")).toBe(true);
+    expect(!Object.hasOwn(forwarded.seat, "token")).toBe(true);
+  });
+
+  it("T10/T12 待機中の同一卓・A席以外と失敗した卓応答では照会しない", async () => {
+    const host = { ...seat, seat: "A" as const };
+    for (const [reservation, view] of [
+      [seat, waiting],
+      [host, { ...waiting, seat: "B" }],
+      [host, { ...waiting, roomId: crypto.randomUUID() }],
+      [host, { ...waiting, status: "starting" }],
+      [host, { ...waiting, status: "deleted" }],
+      [host, { ...waiting, status: "expired" }],
+      [host, { ...waiting, names: null }],
+      [host, null],
+      [host, "unexpected"],
+    ] as const) {
+      vi.mocked(currentSeat).mockResolvedValueOnce(reservation);
+      send.mockResolvedValueOnce(Response.json(view));
+      const response = await post({ type: "refresh" });
+      expect(response.status).toBe(200);
+      const body = await response.json<Record<string, unknown>>();
+      expect(!Object.hasOwn(body, "invitation")).toBe(true);
+    }
+    vi.mocked(currentSeat).mockResolvedValueOnce(host);
+    send.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    expect((await post({ type: "refresh" })).status).toBe(503);
+    expect(currentHostCode).not.toHaveBeenCalled();
+  });
+
+  it("T12 失効・別セッション・席の自己申告では卓もコードも照会しない", async () => {
+    vi.mocked(authenticateGuest).mockResolvedValueOnce(null);
+    expect((await post({ type: "refresh" })).status).toBe(401);
+    expect((await post({ type: "refresh", sessionId: "old" })).status).toBe(401);
+    expect((await post({ type: "refresh", seat: "A" })).status).toBe(400);
+    expect(currentSeat).not.toHaveBeenCalled();
+    expect(currentHostCode).not.toHaveBeenCalled();
+    expect(getByName).not.toHaveBeenCalled();
+  });
+
+  it("T10/T12 応答中に予約やセッションが失効した場合は後の時刻で再照合し非開示にする", async () => {
+    const host = { ...seat, seat: "A" as const };
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(10_000);
+      vi.mocked(currentSeat).mockResolvedValueOnce(host);
+      vi.mocked(currentHostCode).mockResolvedValueOnce(null);
+      send.mockImplementationOnce(async () => {
+        vi.setSystemTime(20_000);
+        return Response.json(waiting);
+      });
+      const response = await post({ type: "refresh" });
+      const body = await response.json<Record<string, unknown>>();
+      expect(response.status).toBe(200);
+      expect(!Object.hasOwn(body, "invitation")).toBe(true);
+      expect(vi.mocked(currentHostCode).mock.lastCall?.[3]).toBe(20_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("T10 認証後に別タブで改名と部屋作成が済んだら卓に確定した名前で照合する", async () => {
+    vi.mocked(currentSeat).mockResolvedValueOnce({ ...seat, seat: "A", confirmed: true });
+    vi.mocked(currentHostCode).mockResolvedValueOnce("000001");
+    send.mockResolvedValueOnce(Response.json({ ...waiting, names: { A: "変更後", B: null } }));
+    const response = await post({ type: "refresh" });
+    expect(response.status).toBe(200);
+    expect(vi.mocked(currentHostCode).mock.lastCall?.[1].nickname).toBe("変更後");
+  });
+
+  it("T10/T22 作成応答消失後の未確定予約も卓で確定してからコードを回復する", async () => {
+    const pending = { ...seat, seat: "A" as const, confirmed: false };
+    const code = "000001";
+    vi.mocked(currentSeat).mockResolvedValueOnce(pending);
+    vi.mocked(authenticateGuest)
+      .mockResolvedValueOnce(guest)
+      .mockResolvedValueOnce({ ...guest, nickname: "変更後" });
+    vi.mocked(currentHostCode).mockResolvedValueOnce(code);
+    send.mockResolvedValueOnce(Response.json({ ...waiting, names: { A: "変更後", B: null } }));
+    const response = await post({ type: "refresh" });
+    const body = await response.json<{ invitation?: { code: string; token?: string } }>();
+    expect(response.status).toBe(200);
+    expect(body.invitation?.code === code).toBe(true);
+    expect(Object.keys(body.invitation ?? {})).toEqual(["code"]);
+    expect(vi.mocked(currentHostCode).mock.lastCall?.[1].nickname).toBe("変更後");
+    expect(vi.mocked(currentHostCode).mock.lastCall?.[2].confirmed).toBe(false);
+    expect(await send.mock.lastCall![0].json()).toMatchObject({ nickname: "変更後" });
+  });
+
+  it("T12 照合障害は非公開のまま失敗させ、作成と待機操作は従来通りとする", async () => {
+    const host = { ...seat, seat: "A" as const };
+    const result = { reservation: host, token: "test-token", code: "000001" };
+    vi.mocked(createRoom).mockResolvedValueOnce(result);
+    send.mockResolvedValueOnce(Response.json({ roomId, status: "waiting", seat: "A" }));
+    const created = await (
+      await post({ type: "create" })
+    ).json<{
+      invitation?: { code: string; token: string };
+    }>();
+    expect(created.invitation?.code === result.code).toBe(true);
+    expect(created.invitation?.token === result.token).toBe(true);
+    expect(currentHostCode).not.toHaveBeenCalled();
+
+    vi.mocked(currentSeat).mockResolvedValueOnce(host);
+    send.mockResolvedValueOnce(Response.json({ roomId, status: "waiting", seat: "A" }));
+    const ready = { type: "ready", roomId, revision: 1, connectionId: crypto.randomUUID() };
+    const acted = await (await post(ready)).json<Record<string, unknown>>();
+    expect(!Object.hasOwn(acted, "invitation")).toBe(true);
+    expect(currentHostCode).not.toHaveBeenCalled();
+
+    vi.mocked(currentSeat).mockResolvedValueOnce(host);
+    vi.mocked(currentHostCode).mockRejectedValueOnce(new Error("private"));
+    send.mockResolvedValueOnce(Response.json(waiting));
+    const failed = await post({ type: "refresh" });
+    expect(failed.status).toBe(503);
+    expect(await failed.json()).toEqual({ error: "request_failed" });
+  });
 });
 
 describe("卓への接続", () => {
