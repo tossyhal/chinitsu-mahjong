@@ -10,6 +10,7 @@ import {
 } from "../accounts/seats.ts";
 import { admitStart, reserveNextHand } from "../accounts/admission.ts";
 import type { RecoveryReservation } from "../accounts/recovery.ts";
+import { rematchPair } from "../accounts/rematch.ts";
 import {
   activeSeatSession,
   commitSeatLogin,
@@ -287,8 +288,10 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     return hand;
   }
 
-  private async start(room: Room, at: number) {
+  private async start(room: Room) {
     if (this.store.load()) return;
+    // 卓の復元・保存に要した時間を開始後の双方不在に含めない。
+    const at = Date.now();
     const clock = createClock(crypto.randomUUID(), room.generations);
     for (const seat of seats) {
       if (!this.online(room, seat, room.generations[seat], at))
@@ -304,11 +307,31 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     });
   }
 
+  // 再戦は卓への初回到着より先にD1で両席と開始枠が確定する。待機室や再計上を経由しない。
+  private async restoreRematch(seat: RecoveryReservation): Promise<Room | undefined> {
+    if (this.store.load()) throw Error("Missing saved room");
+    const pair = await rematchPair(this.env.DB, seat);
+    if (!pair) return;
+    const room: Room = {
+      lobby: {
+        ...pair,
+        roomId: seat.roomId,
+        status: "starting",
+        expiresAt: 0,
+        revision: 0,
+        ready: { A: true, B: true },
+      },
+      generations: { A: 0, B: 0 },
+    };
+    await this.saveRoom(room);
+    return room;
+  }
+
   private async recover({ playerId, roomId, reservationId }: RecoveryReservation, at: number) {
     // 巡回から卓への到着までに、退室や別卓への再着席が先行し得る。
     const seat = await currentSeat(this.env.DB, playerId);
     if (seat?.reservationId !== reservationId || seat.roomId !== roomId) return;
-    const room = this.room();
+    const room = this.room() ?? (seat.confirmed ? await this.restoreRematch(seat) : undefined);
     if (!room) {
       if (seat.confirmed || this.store.load()) throw Error("Missing saved room");
       if (at >= seat.expiresAt) await releaseSeat(this.env.DB, seat);
@@ -332,7 +355,7 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     }
     const saved = this.store.load();
     if (!saved) {
-      await this.start(room, at);
+      await this.start(room);
       return;
     }
     const hand = await this.reconcileSockets(saved, at);
@@ -368,6 +391,7 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     const { seat, type } = command;
     const { playerId, reservationId, roomId } = seat;
     let room = this.room();
+    if (!room && type === "refresh" && seat.confirmed) room = await this.restoreRematch(seat);
     if (room && (await this.expire(room, at, seat))) return Response.json(null);
     if (type === "ready" || type === "leave") {
       if (
@@ -427,7 +451,7 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
         return Response.json(null);
       }
     }
-    if (room.lobby.status === "starting") await this.start(room, at);
+    if (room.lobby.status === "starting") await this.start(room);
     else if (type !== "refresh" || !seat.confirmed) this.publish(null);
     return Response.json(lobbyView(room.lobby, playerId, reservationId));
   }
@@ -476,7 +500,7 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
   }
 
   private async login(login: SeatLogin, at: number) {
-    const room = this.room();
+    const room = this.room() ?? (await this.restoreRematch(login));
     if (!room || room.lobby.roomId !== login.roomId || (await this.expire(room, at)))
       return blocked();
     const member = room.lobby.members[login.seat];
@@ -486,7 +510,11 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
       (member.sessionGeneration !== undefined && member.sessionGeneration !== login.generation)
     )
       return blocked();
-    const hand = this.store.load();
+    let hand = this.store.load();
+    if (!hand && room.lobby.status === "starting") {
+      await this.start(room);
+      hand = this.store.load();
+    }
     if (hand?.clock.result) {
       // 認証の準備から卓への到着までに戦績反映と席解放が完了している場合がある。
       const seat = await currentSeat(this.env.DB, login.playerId);
@@ -734,7 +762,7 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
       }
       const saved = this.store.load();
       if (!saved) {
-        await this.start(room, at);
+        await this.start(room);
         return;
       }
       const hand = await this.reconcileSockets(saved, at);

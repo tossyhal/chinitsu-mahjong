@@ -1,5 +1,5 @@
 import { admit, CapacityUnavailable } from "./accounts/admission.ts";
-import { authenticateGuest } from "./accounts/guests.ts";
+import { authenticateGuest, type Guest } from "./accounts/guests.ts";
 import {
   createRoom,
   currentHostCode,
@@ -12,8 +12,11 @@ import {
 import { command, reply, sameOrigin } from "./gateway.ts";
 import { invalidNotice } from "./accounts/invalid.ts";
 import { finishedNotice } from "./accounts/finished.ts";
+import { rematchState, respondToRematch } from "./accounts/rematch.ts";
 import type { LobbyView } from "./table/lobby.ts";
 import { endedSocket, socketIntent } from "./table/transport.ts";
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 function inviteOf(value: unknown): Invite | null {
   if (!value || typeof value !== "object" || Object.keys(value).length !== 1) return null;
@@ -24,28 +27,45 @@ function inviteOf(value: unknown): Invite | null {
   return null;
 }
 
-async function releasedRoom(db: D1Database, playerId: string, target: string | null) {
+async function releasedRoom(db: D1Database, guest: Guest, target: string | null) {
   const now = Date.now();
-  const finished = await finishedNotice(db, playerId, target, now);
-  const invalid = finished ? null : await invalidNotice(db, playerId, target, now);
-  return reply(200, {
+  const finished = await finishedNotice(db, guest.playerId, target, now);
+  const invalid = finished ? null : await invalidNotice(db, guest.playerId, target, now);
+  const result = {
     room: null,
     finished,
     invalid: invalid ?? undefined,
     released: target === null ? undefined : true,
-  });
+  };
+  if (finished || invalid) return reply(200, result);
+  // 反映が30分以上遅れると、結果の閲覧期限を過ぎてから再戦の受付が始まる。
+  const rematch = await rematchState(db, guest, target);
+  if (!rematch) return reply(401);
+  if (rematch.status === "started") return reply(409);
+  return reply(
+    200,
+    "expiresAt" in rematch ? { ...result, rematch, serverNow: Date.now() } : result,
+  );
 }
 
 export async function roomCommand(request: Request, db: D1Database, ctx: ExecutionContext) {
   const input = await command(request);
+  const receivedAt = Date.now();
   if (input instanceof Response) return input;
-  const { type, sessionId, roomId, revision, connectionId } = input;
+  const { type, sessionId, roomId, revision, connectionId, choice } = input;
   const size = Object.keys(input).length;
   const invite = inviteOf(input.invite);
   const mode = input.mode === undefined ? "deathmatch" : input.mode;
+  const isRematch =
+    type === "rematch" &&
+    size === 4 &&
+    typeof roomId === "string" &&
+    uuid.test(roomId) &&
+    (choice === "accept" || choice === "decline" || choice === "status");
   if (!(
     typeof sessionId === "string" &&
     ((type === "create" && (size === 2 || (size === 3 && "mode" in input))) ||
+      isRematch ||
       (type === "refresh" && size === 2) ||
       (type === "refresh" && typeof roomId === "string" && size === 3) ||
       (type === "preview" && invite && size === 3) ||
@@ -54,7 +74,7 @@ export async function roomCommand(request: Request, db: D1Database, ctx: Executi
         typeof roomId === "string" &&
         Number.isSafeInteger(revision) &&
         typeof connectionId === "string" &&
-        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(connectionId) &&
+        uuid.test(connectionId) &&
         size === 5))
   ))
     return reply(400);
@@ -65,7 +85,18 @@ export async function roomCommand(request: Request, db: D1Database, ctx: Executi
   const now = Date.now();
   let seat: Reservation | null;
   let invitation: { code: string; token?: string } | undefined;
-  if (type === "create") {
+  if (isRematch) {
+    if (choice === "accept" && !(await admit(db, playerId, "create", receivedAt)))
+      return reply(429);
+    const rematch =
+      choice === "status"
+        ? await rematchState(db, guest, roomId)
+        : await respondToRematch(db, guest, roomId, choice, receivedAt);
+    if (!rematch) return reply(401);
+    if (rematch.status !== "started") return reply(200, { rematch, serverNow: Date.now() });
+    seat = await currentSeat(db, playerId);
+    if (!seat?.confirmed || seat.roomId !== rematch.roomId) return reply(409);
+  } else if (type === "create") {
     if (mode !== "deathmatch" && mode !== "east" && mode !== "half") return reply(400);
     if (!(await admit(db, playerId, "create", now))) return reply(429);
     try {
@@ -90,7 +121,7 @@ export async function roomCommand(request: Request, db: D1Database, ctx: Executi
     seat = await currentSeat(db, playerId);
     if (!seat) {
       if (type !== "refresh") return reply(409);
-      return releasedRoom(db, playerId, typeof roomId === "string" ? roomId : null);
+      return releasedRoom(db, guest, typeof roomId === "string" ? roomId : null);
     }
     if (type !== "refresh" && (seat.roomId !== roomId || !seat.confirmed)) return reply(409);
     if (!seat.confirmed) {
@@ -108,7 +139,7 @@ export async function roomCommand(request: Request, db: D1Database, ctx: Executi
       body: JSON.stringify(
         type === "ready" || type === "leave"
           ? { type, seat, revision, connectionId, sessionId, sessionGeneration: guest.generation }
-          : { type, seat, nickname },
+          : { type: isRematch ? "refresh" : type, seat, nickname },
       ),
     }),
   );
@@ -123,10 +154,35 @@ export async function roomCommand(request: Request, db: D1Database, ctx: Executi
     const current = await authenticateGuest(db, request.headers.get("Cookie"), Date.now());
     if (!current || current.sessionId !== sessionId || current.playerId !== playerId)
       return reply(401);
-    return releasedRoom(db, playerId, typeof roomId === "string" ? roomId : seat.roomId);
+    return releasedRoom(db, current, typeof roomId === "string" ? roomId : seat.roomId);
   }
   if (!response.ok) return reply(response.status);
   const room = await response.json<LobbyView | null>();
+  if (isRematch) {
+    if (
+      room?.roomId !== seat.roomId ||
+      room.seat !== seat.seat ||
+      room.mode !== seat.mode ||
+      room.status !== "starting" ||
+      !room.ready.A ||
+      !room.ready.B
+    )
+      return reply(409);
+    return reply(200, {
+      rematch: { status: "started", roomId: seat.roomId },
+      serverNow: Date.now(),
+      room: {
+        roomId: room.roomId,
+        mode: room.mode,
+        status: room.status,
+        expiresAt: room.expiresAt,
+        revision: room.revision,
+        seat: room.seat,
+        names: { A: room.names.A, B: room.names.B },
+        ready: { A: true, B: true },
+      },
+    });
+  }
   if (
     type === "refresh" &&
     seat.seat === "A" &&

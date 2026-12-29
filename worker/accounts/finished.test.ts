@@ -274,8 +274,16 @@ test("T11・T20 確定済み対戦は勝敗を一度反映して両席を解放�
     ],
   );
   assert.equal(db.prepare("SELECT count(*) AS n FROM seat_reservations").get()?.n, 0);
-  assert.deepEqual(await finishedNotice(store, "alice", "room", result.at), { seat: "A", result });
-  assert.deepEqual(await finishedNotice(store, "bob", null, result.at), { seat: "B", result });
+  assert.deepEqual(await finishedNotice(store, "alice", "room", result.at), {
+    roomId: "room",
+    seat: "A",
+    result,
+  });
+  assert.deepEqual(await finishedNotice(store, "bob", null, result.at), {
+    roomId: "room",
+    seat: "B",
+    result,
+  });
 });
 
 test("T11・T20 各段階の失敗や応答消失は席を保留し、同じ結果の再送で収束する", async () => {
@@ -299,6 +307,7 @@ test("T11・T20 各段階の失敗や応答消失は席を保留し、同じ結�
       ],
     );
     assert.deepEqual(await finishedNotice(sqlite(db), "alice", null, result.at), {
+      roomId: "room",
       seat: "A",
       result,
     });
@@ -399,10 +408,12 @@ test("T20 古い再送は同じ卓の新しい席と、同時刻に終了した�
     ],
   );
   assert.deepEqual(await finishedNotice(store, "alice", "room", result.at), {
+    roomId: "room",
     seat: "A",
     result: nextResult,
   });
   assert.deepEqual(await finishedNotice(store, "bob", null, result.at), {
+    roomId: "room",
     seat: "B",
     result: nextResult,
   });
@@ -422,7 +433,11 @@ test("T20 予約ID・本人・席・卓のすべてが一致した側だけを�
     [{ player_id: "alice", reservation_id: "new-ra" }],
   );
   assert.equal(await finishedNotice(store, "alice", null, result.at), null);
-  assert.deepEqual(await finishedNotice(store, "bob", null, result.at), { seat: "B", result });
+  assert.deepEqual(await finishedNotice(store, "bob", null, result.at), {
+    roomId: "room",
+    seat: "B",
+    result,
+  });
 });
 
 test("T20 予約が別の卓・別の席・別の本人に属するときは解放しない", async () => {
@@ -454,10 +469,12 @@ test("T20 参加者IDの並びが席と逆でも両席を解放する", async ()
   await finishMatch(sqlite(db), "room", "match", reversed, result);
   assert.deepEqual(counts(db), { seats: 0, receipts: 1, notices: 2 });
   assert.deepEqual(await finishedNotice(sqlite(db), "bob", "room", result.at), {
+    roomId: "room",
     seat: "A",
     result,
   });
   assert.deepEqual(await finishedNotice(sqlite(db), "alice", "room", result.at), {
+    roomId: "room",
     seat: "B",
     result,
   });
@@ -476,7 +493,11 @@ test("T21 退会後の再送で本人の戦績や通知を復活させない", a
     0,
   );
   assert.equal(await finishedNotice(store, "alice", null, result.at), null);
-  assert.deepEqual(await finishedNotice(store, "bob", null, result.at), { seat: "B", result });
+  assert.deepEqual(await finishedNotice(store, "bob", null, result.at), {
+    roomId: "room",
+    seat: "B",
+    result,
+  });
 });
 
 test("T20 同一IDは勝敗だけでなく対象卓・予約・時刻・全結果が同じ再送だけを受け付ける", async () => {
@@ -499,7 +520,11 @@ test("T20 同一IDは勝敗だけでなく対象卓・予約・時刻・全結�
     await assert.rejects(finishMatch(store, room, "match", matchMembers, matchResult));
   await finishMatch(store, "room", "match", members, result);
   assert.deepEqual(counts(db), { seats: 0, receipts: 1, notices: 2 });
-  assert.deepEqual(await finishedNotice(store, "alice", null, result.at), { seat: "A", result });
+  assert.deepEqual(await finishedNotice(store, "alice", null, result.at), {
+    roomId: "room",
+    seat: "A",
+    result,
+  });
 });
 
 test("T20 過去に戦績だけ登録され全結果を照合できない対戦は席を解放しない", async () => {
@@ -579,11 +604,20 @@ test("T20 反映が確定するまで次の席を取れず、勝・敗・勝の�
   );
 });
 
+test("T10 終了通知は結果に対応する卓IDを返す", async () => {
+  using db = fixture();
+  const store = sqlite(db);
+  await finishMatch(store, "room", "match", members, result);
+  const notice = await finishedNotice(store, "alice", null, result.at);
+  assert.equal(notice?.roomId, "room");
+  assert.equal(await finishedNotice(store, "bob", "other", result.at), null);
+});
+
 test("通知は本人の最新1件のみ、対象卓または無指定で終了から30分未満に限る", async () => {
   using db = fixture();
   const store = sqlite(db);
   await finishMatch(store, "room", "match", members, result);
-  const expected = { seat: "A", result };
+  const expected = { roomId: "room", seat: "A", result };
   assert.equal(await finishedNotice(store, "alice", null, result.at - 1), null);
   assert.deepEqual(await finishedNotice(store, "alice", null, result.at), expected);
   assert.deepEqual(
@@ -703,7 +737,11 @@ test("T23 有効・無効をまたいだ直近の通知だけを残し、古い�
   await finishMatch(store, "room3", "third", next, result);
   await releaseInvalid(store, "room2", ["ra2", "rb2"], result.at);
   assert.equal(await invalidNotice(store, "alice", "room2", result.at), null);
-  assert.deepEqual(await finishedNotice(store, "alice", null, result.at), { seat: "A", result });
+  assert.deepEqual(await finishedNotice(store, "alice", null, result.at), {
+    roomId: "room3",
+    seat: "A",
+    result,
+  });
 });
 
 test("通知は終了結果の定義済み項目だけを返す", async () => {
@@ -715,7 +753,11 @@ test("通知は終了結果の定義済み項目だけを返す", async () => {
     privateData: "hidden",
   };
   await finishMatch(store, "room", "match", members, richer);
-  assert.deepEqual(await finishedNotice(store, "alice", null, result.at), { seat: "A", result });
+  assert.deepEqual(await finishedNotice(store, "alice", null, result.at), {
+    roomId: "room",
+    seat: "A",
+    result,
+  });
 });
 
 test("不正な勝敗・数値・本人の重複は戦績と席に触れる前に拒否する", async () => {

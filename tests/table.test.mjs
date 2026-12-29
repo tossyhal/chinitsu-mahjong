@@ -53,6 +53,20 @@ before(async () => {
     import { GameTable as Table } from "./original.ts";
     export class GameTable extends Table {
       async fetch(request) {
+        if (new URL(request.url).pathname === "/lobby" && !this.ctx.storage.kv.get("room")) {
+          const { seat, nickname } = await request.clone().json();
+          if (seat.confirmed && nickname === "再戦未到着") return new Response(null, { status: 503 });
+          if (seat.confirmed && nickname === "再戦保存後") {
+            const storage = this.ctx.storage;
+            const sync = storage.sync;
+            storage.sync = async () => {
+              await sync.call(storage);
+              throw Error("room save reply lost");
+            };
+            try { return await super.fetch(request); }
+            finally { storage.sync = sync; }
+          }
+        }
         if (request.headers.get("Upgrade") !== "websocket" || !this.ctx.getWebSockets("B").length)
           return super.fetch(request);
         const storage = this.ctx.storage;
@@ -347,12 +361,7 @@ test("T22 デスマッチの再局で他卓の受付を見直し、集計障害�
     const { connectionId } = await other.connect(roomId).next("lobby");
     await other.call("leave", { roomId, revision, connectionId });
     // 非同期更新の完了だけを隔離したD1で確認し、受付可否は公開APIで試す。
-    const files = globSync(".cloudflare/state/v3/d1/*/*.sqlite", { cwd: directory });
-    const file = files.find((path) => {
-      using db = new DatabaseSync(join(directory, path), { readOnly: true });
-      return db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'admission_capacity'").get();
-    });
-    using db = new DatabaseSync(join(directory, file), { readOnly: true });
+    using db = localAccounts();
     const count = db.prepare(`SELECT CASE WHEN next_hand_day = unixepoch() / 86400
       THEN next_hands ELSE 0 END AS n FROM admission_capacity`);
     const before = count.get().n;
@@ -978,6 +987,157 @@ async function scheduled(expected = "ok") {
   assert.equal((await response.json()).outcome, expected);
 }
 
+function localAccounts() {
+  const files = globSync(".cloudflare/state/v3/d1/*/*.sqlite", { cwd: directory });
+  const file = files.find((path) => {
+    using db = new DatabaseSync(join(directory, path), { readOnly: true });
+    return db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'admission_capacity'").get();
+  });
+  return new DatabaseSync(join(directory, file), { readOnly: true });
+}
+
+async function finishedPair(mode, name = "西", player) {
+  const { roomId, host, visitor, a, b, initial } = await start(name, mode, player);
+  const { matchId, handId, version } = initial.snapshot;
+  const surrender = { type: "surrender", matchId, handId, version };
+  a.send(surrender);
+  await Promise.all([a.next("ended"), b.next("ended")]);
+  const rematch = (actor, choice, status = 200) =>
+    actor.call("rematch", { roomId, choice }, status);
+  return { roomId, host, visitor, rematch, surrender };
+}
+
+for (const mode of ["deathmatch", "east", "half"]) {
+  test(`T10/T17 ${mode} 招待なしの再戦は同じ2人で初局から始まり、前の降参は無効`, async () => {
+    const { roomId, host, visitor, rematch, surrender } = await finishedPair(mode);
+    const prior = await visitor.call("refresh");
+    assert.equal(prior.finished.roomId, roomId);
+    const open = await rematch(visitor, "status");
+    assert.equal(open.rematch.status, "open");
+    assert.equal(open.rematch.mode, mode);
+    assert.ok(
+      open.rematch.expiresAt > open.serverNow && open.rematch.expiresAt <= open.serverNow + 60_000,
+    );
+    assert.equal((await rematch(host, "accept")).rematch.status, "waiting");
+    assert.equal((await rematch(visitor, "status")).rematch.status, "offered");
+    const right = await rematch(visitor, "accept");
+    const left = await rematch(host, "status");
+    const next = right.room.roomId;
+    assert.notEqual(next, roomId);
+    for (const [data, seat] of [
+      [left, "A"],
+      [right, "B"],
+    ]) {
+      assert.deepEqual(data.rematch, { status: "started", roomId: next });
+      assert.equal(data.room.roomId, next);
+      assert.equal(data.room.seat, seat);
+      assert.equal(data.room.status, "starting");
+      assert.deepEqual(data.room.ready, { A: true, B: true });
+      assert.deepEqual(data.room.names, { A: "東", B: "西" });
+      assert.ok(!("invitation" in data));
+    }
+    assert.equal((await rematch(visitor, "accept")).room.roomId, next);
+    const a = host.connect(next),
+      b = visitor.connect(next);
+    const [first, second] = await Promise.all([a.next("snapshot"), b.next("snapshot")]);
+    assertPrivate(first, second);
+    assertPrivate(second, first);
+    assert.equal(first.snapshot.matchId, second.snapshot.matchId);
+    assert.equal(first.snapshot.handId, second.snapshot.handId);
+    for (const { snapshot } of [first, second]) {
+      assert.notEqual(snapshot.matchId, surrender.matchId);
+      assert.notEqual(snapshot.handId, surrender.handId);
+      assert.equal(snapshot.mode, mode);
+      assert.equal(snapshot.handNumber, 1);
+      assert.equal(snapshot.board.players.A.points, 100000);
+      assert.equal(snapshot.board.players.B.points, 100000);
+      assert.deepEqual(snapshot.reserveMs, { A: 40000, B: 40000 });
+      assert.equal(snapshot.decision.deadline - snapshot.decision.openedAt, 60_000);
+    }
+    a.send(surrender);
+    await a.next("rejected");
+    assert.ok(isDeepStrictEqual((await a.next("snapshot")).snapshot, first.snapshot));
+    const { matchId, handId, version } = second.snapshot;
+    b.send({ type: "surrender", matchId, handId, version });
+    await Promise.all([a.next("ended"), b.next("ended")]);
+    for (const actor of [host, visitor]) {
+      assert.equal((await rematch(actor, "accept")).rematch.status, "closed");
+      const stats = (await actor.statistics())[mode];
+      assert.equal(stats.wins, 1);
+      assert.equal(stats.losses, 1);
+    }
+  });
+}
+
+test("T10/T22 再戦の枠不足は予約せず、辞退後の同意は無効", async () => {
+  const { host, visitor, rematch } = await finishedPair("east");
+  await rematch(host, "accept");
+  await guest("予備不足");
+  try {
+    assert.equal((await rematch(visitor, "accept")).rematch.status, "capacity");
+    for (const player of [host, visitor]) assert.equal((await player.call("refresh")).room, null);
+    assert.equal((await rematch(host, "decline")).rematch.status, "closed");
+  } finally {
+    await guest("制限解除");
+  }
+  assert.equal((await rematch(visitor, "accept")).rematch.status, "closed");
+});
+
+test("T10/T17 再戦の卓に未到着でもパスキーで同じ席に戻り、旧端末の同意と辞退を拒否する", async () => {
+  const { original, login } = await passkeyPlayer("再戦未到着");
+  const { host, rematch } = await finishedPair("east", "再戦未到着", original);
+  await rematch(host, "accept");
+  await rematch(original, "accept", 503);
+  const current = await login();
+  await rematch(original, "decline", 401);
+  await rematch(original, "accept", 401);
+  const { room } = await rematch(current, "status");
+  assert.equal(room.status, "starting");
+  assert.equal(room.seat, "B");
+  const a = host.connect(room.roomId),
+    b = current.connect(room.roomId);
+  const { B } = await frames(a, b);
+  const { matchId, handId, version } = B;
+  b.send({ type: "surrender", matchId, handId, version });
+  await Promise.all([a.next("ended"), b.next("ended")]);
+  assert.equal((await current.statistics()).overall.losses, 1);
+});
+
+for (const fault of ["再戦未到着", "再戦保存後"]) {
+  test(`T22 ${fault}の障害は独立巡回が開始枠を取り直さず復旧する`, async () => {
+    const { host, visitor, rematch } = await finishedPair("half", fault);
+    using db = localAccounts();
+    const starts = db.prepare("SELECT day, starts FROM admission_capacity");
+    const before = starts.get();
+    await rematch(host, "accept");
+    await rematch(visitor, "accept", 503);
+    const admitted = starts.get();
+    assert.equal(admitted.starts, before.day === admitted.day ? before.starts + 1 : 1);
+    await guest("予備不足");
+    try {
+      for (let i = 0; i < 4; i++) await scheduled();
+      assert.deepEqual(starts.get(), admitted);
+      const { roomId } = db
+        .prepare(`SELECT room_id AS roomId FROM seat_reservations
+        JOIN players USING (player_id) WHERE nickname = ? AND rematch_of IS NOT NULL`)
+        .get(fault);
+      // refreshを先に送ると、巡回が何もしなくても開始できてしまう。
+      const a = host.connect(roomId),
+        b = visitor.connect(roomId);
+      const { A, B } = await frames(a, b);
+      assert.equal(A.matchId, B.matchId);
+      assert.equal(A.mode, "half");
+      assert.equal((await rematch(host, "accept")).room.roomId, roomId);
+      const { matchId, handId, version } = A;
+      a.send({ type: "surrender", matchId, handId, version });
+      await Promise.all([a.next("ended"), b.next("ended")]);
+      assert.equal((await host.statistics()).overall.losses, 2);
+    } finally {
+      await guest("制限解除");
+    }
+  });
+}
+
 test("T20/T22 定期照合で期限切れの終了通知だけを削除し、両者の戦績を残す", async () => {
   const { host, visitor, a, b, initial } = await start("通知回収");
   const { matchId, handId, version } = initial.snapshot;
@@ -1538,6 +1698,10 @@ test("T11/T20 降参保存後のD1障害で次戦を止め、再接続で戦績�
   for (const client of [host, visitor]) {
     await client.call("create", {}, 409);
     assert.equal((await client.call("refresh")).room.roomId, roomId);
+    assert.equal(
+      (await client.call("rematch", { roomId, choice: "accept" })).rematch.status,
+      "closed",
+    );
   }
   assert.deepEqual(stored(), { room: 1, hand: 1 });
   const stranger = await guest("復旧");
@@ -1550,7 +1714,10 @@ test("T11/T20 降参保存後のD1障害で次戦を止め、再接続で戦績�
     [host, "A"],
     [visitor, "B"],
   ]) {
-    assert.deepEqual(await client.call("refresh"), { room: null, finished: { seat, result } });
+    assert.deepEqual(await client.call("refresh"), {
+      room: null,
+      finished: { roomId, seat, result },
+    });
     const unrelated = await client.call("refresh", { roomId: crypto.randomUUID() });
     assert.equal(unrelated.finished, null);
     assert.equal(unrelated.released, true);
