@@ -41,11 +41,10 @@ For seven pairs, `winning_pair` indexes the sorted ranks. The shape does not
 own physical tiles: a ron tile remains in the discarder’s river.
 
 `Phase::RobKan` leaves the pon, the selected tile, ippatsu and the wall
-unchanged. Only the opponent may respond. `Pass` completes the kan; `Ron`
-uses the same furiten check as a discard. Under §4.2 the opponent necessarily
-discarded the tile claimed for the pon, and claimed discards count toward
-furiten. Therefore a successful chankan is unreachable in this two-player
-ruleset. A confirmed ron here is `InvalidRon`, not `InvalidKan`, and does
+unchanged. Only the opponent may respond. `Pass` completes the kan. The
+opponent discarded the tile claimed for the pon, and claimed discards count
+toward furiten under §4.2. This ruleset excludes chankan. A confirmed `Ron`
+here is always `InvalidRon`, not `InvalidKan`, and does
 not draw a replacement tile. Always offer the response, regardless of waits.
 
 `round::finalize(points, deposits)` computes final match balances and identifies

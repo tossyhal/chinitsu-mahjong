@@ -74,5 +74,4 @@ impl.Bind(ref.requirement("t19")) {
         impl.file("engine/tests/round/scoring.rs", "七対子と二盃口の同額時の選択、和了牌割当、鳴きでの一発消滅と槓なしの3倍・4倍役満を検証する。")
         impl.file("engine/tests/round.rs", "天和と純正九蓮宝燈を複合した親3倍役満の支払いと負の残高を検証する。")
     ]
-    unverified = [impl.Gap { reason = "二人制では加槓のポン元が必ず応答者の自河にあり、§4.2のフリテンとT19の正当な搶槓を同時に満たす局面は作れない。裁定変更は承認待ち。" }]
 }

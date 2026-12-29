@@ -33,7 +33,7 @@ impl.Bind(ref.requirement("t17")) {
 }
 impl.Bind(ref.requirement("t05")) {
     verified_by = [impl.file("src/board/Board.test.tsx", "チー・ポン・3種の槓は正誤を問わず同じ手順で選択し、加槓にはロンまたは見送りで応答する。")]
-    unverified = [impl.Gap { reason = "全種の槓と搶槓応答の実通信を通した対照は未検証。" }]
+    unverified = [impl.Gap { reason = "全種の槓と加槓への応答の実通信を通した対照は未検証。" }]
 }
 
 impl.Bind(ref.requirement("t14")) {

@@ -39,7 +39,6 @@ const yakuNames: Record<string, string> = {
   iipeikou: "一盃口",
   tanyao: "断么九",
   rinshan: "嶺上開花",
-  chankan: "搶槓",
   haitei: "海底摸月",
   houtei: "河底撈魚",
   double_riichi: "ダブルリーチ",

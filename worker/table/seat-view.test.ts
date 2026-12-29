@@ -339,7 +339,7 @@ test("T02 ツモ精算後は理牌した両手牌、和了牌、許可した役�
   assert.throws(() => seatView(settled, "B", context), invalid);
 });
 
-test("T04 宣言牌ロンは河の牌を二重計上せず、繰越供託の回収額と支払いを区別", () => {
+test("T04/T19 宣言牌ロンは河の牌を二重計上せず、供託と支払いを区別し、不採用の搶槓は拒否する", () => {
   const state = response(B, C, true);
   const tile = state.players[0].river[0].tile;
   const scoring: Scoring = {
@@ -388,6 +388,8 @@ test("T04 宣言牌ロンは河の牌を二重計上せず、繰越供託の回�
       shape: scoring.shape,
     },
   });
+  scoring.yaku.push("chankan");
+  assert.throws(() => seatView(settled, "A", { ...context, honba: 2 }), invalid);
 });
 
 test("T02 チョンボは罰金を示すがツモ牌を区別しない", () => {

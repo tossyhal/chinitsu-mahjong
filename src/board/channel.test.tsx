@@ -451,7 +451,7 @@ it("手牌が異なっても確定前には送らず、確定と復帰の通信�
   }
 });
 
-it("槓の副露・搶槓局面・誤槓の結果を受信し、不正な形式を無視する", () => {
+it("槓の副露・加槓の応答局面・誤槓の結果を受信し、不正な形式を無視する", () => {
   const initial = snapshot();
   const melds = [
     { kind: "chi", tiles: [1, 2, 3] },
@@ -574,7 +574,7 @@ it("槓の和了形は面子を3枚で受け取り、4枚の和了形を拒否�
   expect(channel.state.snapshot).toEqual(win);
 });
 
-it("槓と搶槓は選択中に通信せず、確定または見送りを一度だけ送る", () => {
+it("槓と加槓への応答は選択中に通信せず、確定または見送りを一度だけ送る", () => {
   for (const action of ["openKan", "closedKan", "addedKan", "ron", "pass"] as const) {
     const view = snapshot();
     if (view.board.status !== "ongoing" || !view.decision) throw new Error("fixture");

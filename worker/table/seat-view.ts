@@ -151,7 +151,6 @@ const yaku = [
   "iipeikou",
   "tanyao",
   "rinshan",
-  "chankan",
   "haitei",
   "houtei",
   "double_riichi",

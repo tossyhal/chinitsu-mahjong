@@ -227,7 +227,6 @@ fn yaku_name(yaku: &Yaku) -> &'static str {
         Yaku::Iipeikou => "iipeikou",
         Yaku::Tanyao => "tanyao",
         Yaku::Rinshan => "rinshan",
-        Yaku::Chankan => "chankan",
         Yaku::Haitei => "haitei",
         Yaku::Houtei => "houtei",
         Yaku::DoubleRiichi => "double_riichi",

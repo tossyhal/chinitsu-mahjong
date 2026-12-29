@@ -434,7 +434,7 @@ impl Round {
                 pon,
             } if declarer.other() == actor => {
                 match action {
-                    Action::Ron => self.ron(actor, tile),
+                    Action::Ron => self.chombo(actor, ChomboReason::InvalidRon),
                     Action::Pass => {
                         self.players[actor.index()].miss_ron(tile);
                         self.complete_added_kan(declarer, tile, pon);

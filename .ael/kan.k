@@ -30,6 +30,7 @@ impl.Bind(ref.requirement("t05")) {
     verified_by = [
         impl.file("engine/tests/hand.rs", "槓子を1面子と数え、4枚使った牌を待ちから除く。")
         impl.file("engine/tests/round/kan.rs", "リーチ後の全分解と待ち、4槓の上限、実牌・ポンの指定を確認する。")
+        impl.file("engine/tests/round/kan_state.rs", "親子それぞれで和了形の有無を変え、加槓への誤ロンと見送りを対照する。")
         impl.file("engine-wasm/tests/wasm.test.mjs", "3種の槓、リーチ後の暗槓と不正なバイナリ入力をネイティブ版と比較する。")
         impl.file("worker/table/round-actions.test.ts", "ポンの指定、槓の総数、残り山、リーチだけで決まる受付と、実牌の所有・重複を検証する。")
         impl.file("worker/table/hand.wasm.test.mts", "3種の槓、リーチ後の暗槓の対照、加槓の見送り・時間切れ・誤ロンを実Wasmで照合する。")
@@ -49,6 +50,7 @@ impl.Bind(ref.requirement("t18")) {
 impl.Bind(ref.requirement("t19")) {
     verified_by = [
         impl.file("engine/tests/round/kan.rs", "槓と一発、嶺上開花と海底・河底、三槓子と四槓子を検証する。")
+        impl.file("engine/tests/round/kan_state.rs", "加槓へのロンでは応答者だけが誤ロンとなり、ポン・一発・山を維持する。見送り時だけ槓を成立させる。")
         impl.file("src/result/Result.test.tsx", "四槓子で飛び終了した対戦結果に暗槓4組の実牌を表示する。")
         impl.file("engine-wasm/tests/wasm.test.mjs", "4倍役満と最終嶺上・河底の採点をネイティブ版と比較する。")
         impl.file("worker/table/hand.wasm.test.mts", "4倍役満と飛び、加槓への誤ロン時にポンと山を維持することを確認する。")
