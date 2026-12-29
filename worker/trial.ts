@@ -1,0 +1,34 @@
+import { rollTrialBudget } from "./accounts/trial-budget.ts";
+import gateway from "./index.ts";
+import { allowsTrial } from "./trial-access.ts";
+
+export { GameTable } from "./table/room.ts";
+
+type Env = {
+  DB: D1Database;
+  ASSETS: Fetcher;
+  CHINITSU_TRIAL: string;
+  TRIAL_HOST: string;
+  TEAM_DOMAIN: string;
+  POLICY_AUD: string;
+};
+
+export default {
+  async fetch(request: Request, env, ctx) {
+    if (env.CHINITSU_TRIAL !== "players" || !(await allowsTrial(request, env)))
+      return new Response(null, { status: 403, headers: { "Cache-Control": "no-store" } });
+    if (new URL(request.url).pathname.startsWith("/api/")) return gateway.fetch(request, env, ctx);
+    if (request.method !== "GET" && request.method !== "HEAD")
+      return new Response(null, { status: 405, headers: { Allow: "GET, HEAD" } });
+    return env.ASSETS.fetch(request);
+  },
+
+  async scheduled(controller, env, ctx) {
+    const results = await Promise.allSettled([
+      gateway.scheduled(controller, env, ctx),
+      rollTrialBudget(env.DB, Date.now()),
+    ]);
+    if (results.some((result) => result.status === "rejected"))
+      throw Error("Trial maintenance incomplete");
+  },
+} satisfies ExportedHandler<Env>;

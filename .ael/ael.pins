@@ -283,7 +283,7 @@
           "content_hash": "1d996b8231902019912e6c692edefd96ef06881d9a6c21d00a2c97b5c65615c5"
         },
         "src/pwa.test.tsx": {
-          "content_hash": "bbda8f9d04625ff0bf8388136b35a1ef778b2f38fdf5a2ab362c62fae8a17f59"
+          "content_hash": "fcf7ec223ca64a302a8f6830332e6cc2f807e66d4851e44be7c1050c8d1b67d3"
         }
       }
     },
@@ -532,6 +532,9 @@
         },
         "worker/accounts/rematch.test.ts": {
           "content_hash": "e794211671c925f28e02c8decc0cdebd3b6fdc97afe6b8f073bb11e35b8f2b00"
+        },
+        "worker/accounts/trial-budget.test.ts": {
+          "content_hash": "2d803b9936cd9c0e16f1ef150ad548f4f8d1a198922c51eab6a01a7fcf50aaba"
         }
       }
     },
@@ -623,6 +626,10 @@
         "worker::accounts::seats::roomHasSeats": {
           "file": "worker/accounts/seats.ts",
           "signature_hash": "6518d76567e872d2bd19a3b2a2a5dd17c4082979cfc645bebb31e4c20eabc712"
+        },
+        "worker::accounts::trial-budget::rollTrialBudget": {
+          "file": "worker/accounts/trial-budget.ts",
+          "signature_hash": "c39bc1bc81896a3812358c753ccfb877b97b2343a17d940b4658108d3cf89284"
         }
       },
       "verifier_files": {
@@ -774,7 +781,7 @@
           "content_hash": "173935955811ff67e67d5a44c56171b54c20b4205cec2d0b45e22cd709aa531c"
         },
         "src/pwa.test.tsx": {
-          "content_hash": "bbda8f9d04625ff0bf8388136b35a1ef778b2f38fdf5a2ab362c62fae8a17f59"
+          "content_hash": "fcf7ec223ca64a302a8f6830332e6cc2f807e66d4851e44be7c1050c8d1b67d3"
         },
         "src/result/Appearance.test.tsx": {
           "content_hash": "c2ecfcf4f0dbe01f56d9139801cf36cca19ce1fede83204b5578843b14c32e6a"
@@ -809,6 +816,10 @@
         "worker::room-gateway::roomCommand": {
           "file": "worker/room-gateway.ts",
           "signature_hash": "b4faeac1253ae50fc345375f92eeef03624ab13f71e6986283131de2bda091bd"
+        },
+        "worker::trial-access::allowsTrial": {
+          "file": "worker/trial-access.ts",
+          "signature_hash": "a393bc83b7e2e83d11a561654a15f993c61139e3d28dbc17d93770dc71d29135"
         }
       },
       "verifier_files": {
@@ -826,6 +837,12 @@
         },
         "worker/room-gateway.test.ts": {
           "content_hash": "c634c3f368267e7a70a38da4bc67484766eae598bd015c25cec63605d4fc5859"
+        },
+        "worker/trial-access.test.ts": {
+          "content_hash": "60a8c55887933a5a723e015c17ba8947119acd14e66a43b1a9d9714cec4dc366"
+        },
+        "worker/trial.test.ts": {
+          "content_hash": "b04f78200264dede39be6de3daf01711fad96e0415ba95397064c5451a172228"
         }
       }
     },

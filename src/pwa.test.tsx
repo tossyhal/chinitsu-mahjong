@@ -4,7 +4,9 @@ import { expect, it } from "vitest";
 it("起動ページからマニフェストとiOS用のホーム画面アイコンを参照する", () => {
   const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 
-  expect(html).toContain('<link rel="manifest" href="/manifest.webmanifest" />');
+  expect(html).toContain(
+    '<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />',
+  );
   expect(html).toContain(
     '<link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />',
   );
