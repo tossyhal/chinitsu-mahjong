@@ -1,7 +1,7 @@
 import type { Seat } from "./deadlines.ts";
 import type { EndResult } from "./hand.ts";
 
-type Identity = { playerId: string; reservationId: string };
+type Identity = { playerId: string; reservationId: string; sessionGeneration?: number };
 export type Attachment = Identity & {
   sessionId: string;
   sessionGeneration: number;
@@ -45,6 +45,8 @@ export function isCurrent(
     member !== null &&
     member.playerId === link.playerId &&
     member.reservationId === link.reservationId &&
+    (member.sessionGeneration === undefined ||
+      member.sessionGeneration === link.sessionGeneration) &&
     link.generation === generation &&
     at < link.expiresAt
   );

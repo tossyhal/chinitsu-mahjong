@@ -370,6 +370,7 @@ export function createBoardChannel(onState: (state: BoardChannelState) => void) 
       return;
     }
     if (message.type === "rejected") {
+      surrendered = null;
       pending = null;
       attempted = null;
       if (current.generation === null) {

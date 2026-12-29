@@ -57,6 +57,20 @@ function input(): ConfirmedInput {
   };
 }
 
+it("T17 権限照合で降参が拒否されても、局面の再受信後は同じ受付で打牌できる", () => {
+  const channel = createBoardChannel(() => {});
+  const socket = new Socket();
+  channel.attach(socket);
+  const frame = { type: "snapshot", snapshot: snapshot(), generation: 1 };
+  socket.message(frame);
+  expect(channel.surrender({ matchId: "match-1", handId: "hand-1", version: 2 })).toBe(true);
+  socket.message({ type: "rejected" });
+  expect(channel.confirm(input())).toBe(false);
+  socket.message(frame);
+  expect(socket.sent).toHaveLength(1);
+  expect(channel.confirm(input())).toBe(true);
+});
+
 it("降参は手番外や精算後も現局面と有効な接続に限り一度だけ送り、再送しない", () => {
   const channel = createBoardChannel(() => {});
   const first = new Socket();

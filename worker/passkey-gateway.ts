@@ -8,7 +8,13 @@ import {
 } from "@simplewebauthn/server";
 import { challengeLifetime, consumeChallenge, issueChallenge } from "./accounts/challenges.ts";
 import { authenticateGuest } from "./accounts/guests.ts";
-import { findPasskey, hasPasskey, loginWithPasskey, registerPasskey } from "./accounts/passkeys.ts";
+import {
+  findPasskey,
+  hasPasskey,
+  loginWithPasskey,
+  prepareSeatLogin,
+  registerPasskey,
+} from "./accounts/passkeys.ts";
 import { currentSeat } from "./accounts/seats.ts";
 import { command, passkeyOrigin, reply, sessionView } from "./gateway.ts";
 
@@ -54,7 +60,11 @@ function credential(
   );
 }
 
-export async function passkey(request: Request, db: D1Database | undefined): Promise<Response> {
+export async function passkey(
+  request: Request,
+  db: D1Database | undefined,
+  ctx?: ExecutionContext,
+): Promise<Response> {
   if (new URL(request.url).origin !== passkeyOrigin) return reply(403);
   const input = await command(request, 32_768);
   if (input instanceof Response) return input;
@@ -137,12 +147,25 @@ export async function passkey(request: Request, db: D1Database | undefined): Pro
     credential: { id: key.id, publicKey: new Uint8Array(key.publicKey), counter: key.counter },
   }).catch(() => null);
   if (!verified?.verified) return reply(400);
-  const result = await loginWithPasskey(
-    db,
-    guest,
-    key,
-    verified.authenticationInfo.newCounter,
-    Date.now(),
-  );
+  const { newCounter } = verified.authenticationInfo;
+  const seat = await currentSeat(db, key.playerId);
+  if (seat) {
+    if (!seat.confirmed) return reply(409);
+    if (!ctx) return reply(503);
+    const pending = await prepareSeatLogin(db, guest, key, newCounter, seat, Date.now());
+    if (!pending) return reply(409);
+    const table = ctx.exports.GameTable.getByName(seat.roomId);
+    const response = await table.fetch(
+      new Request("https://table.invalid/login", {
+        method: "POST",
+        body: JSON.stringify(pending.login),
+      }),
+    );
+    if (!response.ok) return reply(response.status);
+    const current = await authenticateGuest(db, pending.cookie.split(";", 1)[0], Date.now());
+    if (!current || current.sessionId !== pending.login.sessionId) return reply(409);
+    return reply(200, sessionView(current, true), pending.cookie);
+  }
+  const result = await loginWithPasskey(db, guest, key, newCounter, Date.now());
   return result ? reply(200, sessionView(result.guest, true), result.cookie) : reply(409);
 }

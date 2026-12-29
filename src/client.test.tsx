@@ -213,13 +213,17 @@ it("T13 招待からのログインで確定応答が失われても、再試行
     app.reply({}, 503);
     const current = { ...session, registered: true };
     app.reply(committed ? current : {}, committed ? 200 : 401);
-    if (committed) app.reply({ preview });
+    if (committed) {
+      app.reply({ room: null });
+      app.reply({ preview });
+    }
     await app.client.run({ type: "loginPasskey" });
     if (!committed) {
       expect(app.state.session).toBeNull();
       expect(app.state.error).not.toBe("");
       app.reply({ challenge: "two" });
       app.reply(current);
+      app.reply({ room: null });
       app.reply({ preview });
       await app.client.run({ type: "loginPasskey" });
     }
@@ -236,6 +240,7 @@ it("T13 未ログインからの認証で新規ゲストを作らず招待を引
   await app.client.start();
   app.reply({ challenge: "login" });
   app.reply({ ...session, registered: true });
+  app.reply({ room: null });
   app.reply({ preview });
   await app.client.run({ type: "loginPasskey" });
   expect(credentials.get).toHaveBeenCalledOnce();
@@ -244,7 +249,24 @@ it("T13 未ログインからの認証で新規ゲストを作らず招待を引
     body: { type: "login", sessionId: null },
   });
   expect(app.state.preview).toEqual(preview);
-  expect(app.requests).toHaveLength(4);
+  expect(app.requests).toHaveLength(5);
+});
+
+it("T13/T17 招待経由でもパスキーで元の席に戻り、別卓の招待は照会しない", async () => {
+  const app = setup();
+  virtualBrowser();
+  vi.stubGlobal("location", new URL(`http://localhost:8787/#invite=${token}`));
+  app.reply({}, 401);
+  await app.client.start();
+  app.reply({ challenge: "login" });
+  app.reply({ ...session, registered: true });
+  const seated = { ...room, roomId: crypto.randomUUID(), status: "starting" };
+  app.reply({ room: seated });
+  await app.client.run({ type: "loginPasskey" });
+  expect(app.requests.at(-1)?.body).toEqual({ type: "refresh", sessionId: session.sessionId });
+  expect(app.state.preview).toBeNull();
+  expect(app.state.room).toEqual(seated);
+  expect(sockets[0].protocols).toContain(`r.${seated.roomId}`);
 });
 
 const rename = { type: "rename", nickname: "新しい名前" } as const;

@@ -39,6 +39,9 @@ test("T17 予約や世代の違い、失効時刻以降の接続には表示も�
   assert.ok(isCurrent(attachment, member, 2, 999));
   assert.ok(!isCurrent(attachment, member, 2, 1000));
   assert.ok(!isCurrent(attachment, member, 3, 999));
+  const rotated = { ...member, sessionGeneration: 2 };
+  assert.ok(!isCurrent(attachment, rotated, 2, 999));
+  assert.ok(isCurrent({ ...attachment, sessionGeneration: 2 }, rotated, 2, 999));
   assert.ok(!isCurrent(attachment, null, 2, 999));
   assert.ok(!isCurrent(attachment, { ...member, playerId: "other" }, 2, 999));
   assert.ok(!isCurrent(attachment, { ...member, reservationId: "other" }, 2, 999));
