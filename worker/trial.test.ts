@@ -30,7 +30,7 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-const asset = vi.fn(async () => new Response("static"));
+const asset = vi.fn(async (_request: Request) => new Response("static"));
 const env = { ...settings, ASSETS: { fetch: asset } as unknown as Fetcher, DB: {} as D1Database };
 const ctx = {} as ExecutionContext;
 const paths = ["/", "/assets/app.js", "/api/health", "/api/session", "/api/socket"];
@@ -80,6 +80,166 @@ const guarded = {
   TURNSTILE_SECRET: "synthetic",
   USAGE_SQL: { query: vi.fn() },
 };
+
+function policy(response: Response) {
+  const value = response.headers.get("Content-Security-Policy");
+  expect.assert(value);
+  const directives: Record<string, string[]> = {};
+  for (const part of value.split(";")) {
+    const [name, ...sources] = part.trim().split(/\s+/);
+    if (!name) continue;
+    expect(directives).not.toHaveProperty(name);
+    directives[name] = sources;
+  }
+  return directives;
+}
+
+it.each([env, guarded])("$CHINITSU_TRIAL の静的資産に通常用の制限を付ける", async (bindings) => {
+  vi.mocked(allowsTrial).mockResolvedValue(true);
+  for (const path of ["/", "/assets/app.js", "/manifest.webmanifest", "/guest-check.html/other"]) {
+    const res = await trial.fetch(request(path), bindings, ctx);
+    expect(res.headers.get("Referrer-Policy")).toBe("no-referrer");
+    expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(res.headers.get("X-Frame-Options")).toBe("DENY");
+    expect(policy(res)).toEqual({
+      "default-src": ["'self'"],
+      "script-src": ["'self'"],
+      "style-src": ["'self'"],
+      "img-src": ["'self'", "data:"],
+      "connect-src": ["'self'", `wss://${settings.TRIAL_HOST}`],
+      "frame-src": ["'self'"],
+      "manifest-src": ["'self'"],
+      "base-uri": ["'none'"],
+      "object-src": ["'none'"],
+      "form-action": ["'self'"],
+      "frame-ancestors": ["'none'"],
+    });
+  }
+});
+
+it.each([env, guarded])(
+  "$CHINITSU_TRIAL のゲスト確認ページだけに同一オリジンの親とTurnstileを許可する",
+  async (bindings) => {
+    vi.mocked(allowsTrial).mockResolvedValue(true);
+    for (const path of [
+      "/guest-check.html",
+      "/guest-check",
+      "/guest-check.html?check=1",
+      "/other/../guest-check",
+    ]) {
+      const res = await trial.fetch(request(path), bindings, ctx);
+      expect(res.headers.get("Referrer-Policy")).toBe("no-referrer");
+      expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+      expect(res.headers.get("X-Frame-Options")).toBe("SAMEORIGIN");
+      expect(policy(res)).toEqual({
+        "default-src": ["'none'"],
+        "script-src": ["https://challenges.cloudflare.com"],
+        "style-src-attr": ["'unsafe-inline'"],
+        "frame-src": ["https://challenges.cloudflare.com"],
+        "base-uri": ["'none'"],
+        "form-action": ["'none'"],
+        "frame-ancestors": ["'self'"],
+      });
+    }
+    for (const path of [
+      "/guest-check/",
+      "/guest-checkx",
+      "/guest-check.html.evil",
+      "/guest-check%2Ehtml",
+    ]) {
+      const res = await trial.fetch(request(path), bindings, ctx);
+      expect(res.headers.get("X-Frame-Options")).toBe("DENY");
+      expect(policy(res)["frame-ancestors"]).toEqual(["'none'"]);
+      expect(policy(res)["script-src"]).toEqual(["'self'"]);
+    }
+  },
+);
+
+it("静的応答の状態、本文、既存ヘッダーとHEAD・304を保持して制限を上書きする", async () => {
+  vi.mocked(allowsTrial).mockResolvedValue(true);
+  asset.mockImplementation(
+    async (req) =>
+      new Response(req.method === "HEAD" ? null : "partial", {
+        status: 206,
+        statusText: "Partial Content",
+        headers: {
+          "Content-Type": "text/plain",
+          "Cache-Control": "max-age=60",
+          ETag: '"synthetic"',
+          "Content-Security-Policy": "default-src *",
+          "Referrer-Policy": "unsafe-url",
+          "X-Content-Type-Options": "other",
+          "X-Frame-Options": "ALLOWALL",
+        },
+      }),
+  );
+  for (const method of ["GET", "HEAD"]) {
+    const req = new Request(request("/assets/file.txt"), { method });
+    const res = await trial.fetch(req, env, ctx);
+    expect(asset).toHaveBeenLastCalledWith(req);
+    expect(res.status).toBe(206);
+    expect(res.statusText).toBe("Partial Content");
+    expect(res.headers.get("Content-Type")).toBe("text/plain");
+    expect(res.headers.get("Cache-Control")).toBe("max-age=60");
+    expect(res.headers.get("ETag")).toBe('"synthetic"');
+    expect(res.headers.get("Referrer-Policy")).toBe("no-referrer");
+    expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(res.headers.get("X-Frame-Options")).toBe("DENY");
+    expect(policy(res)["default-src"]).toEqual(["'self'"]);
+    expect(await res.text()).toBe(method === "GET" ? "partial" : "");
+  }
+  for (const method of ["GET", "HEAD"]) {
+    asset.mockResolvedValueOnce(
+      new Response(null, { status: 304, headers: { ETag: '"synthetic"' } }),
+    );
+    const res = await trial.fetch(new Request(request("/"), { method }), env, ctx);
+    expect(res.status).toBe(304);
+    expect(res.body).toBeNull();
+    expect(res.headers.get("ETag")).toBe('"synthetic"');
+    expect(res.headers.get("X-Frame-Options")).toBe("DENY");
+    expect(policy(res)["frame-ancestors"]).toEqual(["'none'"]);
+  }
+  asset.mockResolvedValueOnce(Response.redirect("https://example.test/asset", 302));
+  const redirect = await trial.fetch(request("/"), env, ctx);
+  expect(redirect.status).toBe(302);
+  expect(redirect.headers.get("Location")).toBe("https://example.test/asset");
+  expect(redirect.headers.get("X-Frame-Options")).toBe("DENY");
+});
+
+it("接続先のWSSは認証済みの試遊ホストを使う", async () => {
+  vi.mocked(allowsTrial).mockResolvedValue(true);
+  const host = "chinitsu-mahjong-trial.another.workers.dev";
+  const res = await trial.fetch(new Request(`https://${host}/`), { ...env, TRIAL_HOST: host }, ctx);
+  expect(policy(res)["connect-src"]).toEqual(["'self'", `wss://${host}`]);
+});
+
+it.each([env, guarded])(
+  "$CHINITSU_TRIAL のAPI・WebSocketや認証拒否の応答は変更しない",
+  async (bindings) => {
+    vi.mocked(allowsTrial).mockResolvedValue(true);
+    vi.mocked(limitApi).mockResolvedValue(null);
+    for (const path of ["/api/health", "/api/socket"]) {
+      const original = new Response("game", { headers: { "X-Test": "unchanged" } });
+      vi.mocked(gateway.fetch).mockReturnValueOnce(original);
+      const res = await trial.fetch(request(path), bindings, ctx);
+      expect(res).toBe(original);
+      expect(res.headers.get("X-Test")).toBe("unchanged");
+      expect(res.headers.has("Content-Security-Policy")).toBe(false);
+    }
+    const rejected = new Response(null, { status: 429 });
+    vi.mocked(limitApi).mockResolvedValueOnce(rejected);
+    if (bindings.CHINITSU_TRIAL === "guarded")
+      expect(await trial.fetch(request("/api/socket"), bindings, ctx)).toBe(rejected);
+    const method = await trial.fetch(new Request(request("/"), { method: "POST" }), bindings, ctx);
+    expect(method.status).toBe(405);
+    expect(method.headers.has("Content-Security-Policy")).toBe(false);
+    vi.mocked(allowsTrial).mockResolvedValue(false);
+    const denied = await trial.fetch(request("/"), bindings, ctx);
+    expect(denied.status).toBe(403);
+    expect(denied.headers.has("Content-Security-Policy")).toBe(false);
+    expect(asset).not.toHaveBeenCalled();
+  },
+);
 
 it("保護機能の実地検査でもAccessが必須で、APIとWebSocketはDBより先に流量を検査する", async () => {
   vi.mocked(allowsTrial).mockResolvedValue(false);
