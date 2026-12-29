@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { nextRecoveryBatch } from "./accounts/recovery.ts";
-import { purgeExpired } from "./accounts/retention.ts";
+import { purgeExpired, purgeInactiveGuests } from "./accounts/retention.ts";
 import gateway from "./index";
 
 vi.mock("./accounts/recovery.ts", () => ({ nextRecoveryBatch: vi.fn() }));
-vi.mock("./accounts/retention.ts", () => ({ purgeExpired: vi.fn() }));
+vi.mock("./accounts/retention.ts", () => ({ purgeExpired: vi.fn(), purgeInactiveGuests: vi.fn() }));
 
 describe("gateway", () => {
   it("T22 期限切れ行の削除に失敗しても予約を照合し、次の巡回で削除を再試行する", async () => {
@@ -21,6 +21,28 @@ describe("gateway", () => {
     await run();
     expect(purgeExpired).toHaveBeenCalledTimes(2);
     expect(purgeExpired).toHaveBeenLastCalledWith(db, expect.any(Number));
+  });
+
+  it("T21 公開βの自動削除は明示設定時のみ実行し、失敗時にも他の巡回を止めない", async () => {
+    const db = {} as D1Database;
+    const run = (mode?: string) =>
+      gateway.scheduled(
+        {} as ScheduledController,
+        { DB: db, GUEST_RETENTION: mode },
+        {} as ExecutionContext,
+      );
+    vi.mocked(nextRecoveryBatch).mockResolvedValue([]).mockClear();
+    vi.mocked(purgeExpired).mockClear();
+    vi.mocked(purgeInactiveGuests).mockClear().mockRejectedValueOnce(Error("private"));
+    await run();
+    await run("unknown");
+    expect(purgeInactiveGuests).not.toHaveBeenCalled();
+    await expect(run("beta-30d")).rejects.toThrow(/^Expired data cleanup incomplete$/);
+    await run("beta-30d");
+    expect(purgeInactiveGuests).toHaveBeenCalledTimes(2);
+    expect(purgeInactiveGuests).toHaveBeenLastCalledWith(db, expect.any(Number));
+    expect(nextRecoveryBatch).toHaveBeenCalledTimes(4);
+    expect(purgeExpired).toHaveBeenCalledTimes(4);
   });
 
   it("T22 一部の卓が応答不能でも残りを照合し、障害の詳細を出さない", async () => {

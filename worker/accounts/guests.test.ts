@@ -345,6 +345,43 @@ test("T13 再起動後も期限の1ms前まで復帰でき、照合で期限を�
   assert.equal(reopened.prepare("SELECT total_changes() AS writes").get()?.writes, 0);
 });
 
+test("T21 公開βの利用日は有効な認証でのみ進み、同日・遅着では書き込まず期限も延ばさない", async () => {
+  using db = setup();
+  const store = sqlite(db);
+  const day = 86_400_000;
+  const today = Math.floor(now / day);
+  db.function("unixepoch", () => Math.floor(now / 1000));
+  const legacy = await createGuest(store, "移行前", now);
+  assert.ok(legacy);
+  for (const name of ["passkeys", "deletion", "pending-deletion", "guest-retention"]) {
+    db.exec(readFileSync(new URL(`./${name}.sql`, import.meta.url), "utf8"));
+  }
+  const issued = await createGuest(store, "移行後", now);
+  assert.ok(issued);
+  const lastDay = (guest: typeof issued.guest) =>
+    db.prepare("SELECT guest_last_day FROM players WHERE player_id = ?").get(guest.playerId)
+      ?.guest_last_day;
+  const writes = () => db.prepare("SELECT total_changes() AS n").get()?.n;
+  const pair = issued.cookie.split(";")[0];
+  assert.equal(lastDay(issued.guest), today);
+  assert.equal(lastDay(legacy.guest), null);
+  const tomorrow = (today + 1) * day;
+  await authenticateGuest(store, legacy.cookie.split(";")[0], tomorrow);
+  assert.equal(lastDay(legacy.guest), today + 1);
+  const before = Number(writes());
+  for (const time of [tomorrow - 1, tomorrow, tomorrow + 1, now]) {
+    assert.deepEqual(await authenticateGuest(store, pair, time), issued.guest);
+  }
+  assert.equal(lastDay(issued.guest), today + 1);
+  assert.equal(writes(), before + 1);
+  assert.equal(await authenticateGuest(store, pair, issued.guest.expiresAt), null);
+  assert.equal(lastDay(issued.guest), today + 1);
+  db.exec(`CREATE TRIGGER fail_touch BEFORE UPDATE OF guest_last_day ON players
+           BEGIN SELECT RAISE(ABORT, 'write failed'); END`);
+  await assert.rejects(authenticateGuest(store, pair, tomorrow + day), /write failed/);
+  assert.equal(lastDay(issued.guest), today + 1);
+});
+
 test("T21 本人の世代変更・個別セッション削除・本人削除で旧Cookieは失効する", async () => {
   using db = setup();
   const store = sqlite(db);

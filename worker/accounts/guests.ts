@@ -17,6 +17,7 @@ interface GuestDatabase {
 }
 
 const cookieName = "__Host-guest";
+const guestGeneration = 1;
 const maxAge = 30 * 24 * 60 * 60;
 const graphemes = new Intl.Segmenter("ja", { granularity: "grapheme" });
 
@@ -61,7 +62,7 @@ export async function createGuest(
     nickname,
     nicknameVersion: 0,
     sessionId,
-    generation: 1,
+    generation: guestGeneration,
     expiresAt,
   };
   await db
@@ -128,13 +129,47 @@ export async function authenticateGuest(
 ): Promise<Guest | null> {
   const token = sessionToken(cookie);
   if (token === null) return null;
-  return db
+  // 公開β専用の列がないDBでも同じ照会を使い、認証結果には必要な列だけを渡す。
+  const row = await db
     .prepare(
-      `SELECT p.player_id AS playerId, p.nickname, p.nickname_version AS nicknameVersion,
-              s.session_id AS sessionId, s.generation, s.expires_at AS expiresAt
+      `SELECT p.*, s.session_id, s.generation, s.expires_at
        FROM sessions s JOIN players p ON p.player_id = s.player_id
        WHERE s.token_hash = ? AND s.expires_at > ? AND s.generation = p.session_generation`,
     )
     .bind(await tokenHash(token), now)
-    .first<Guest>();
+    .first<{
+      player_id: string;
+      nickname: string;
+      nickname_version: number;
+      session_id: string;
+      generation: number;
+      expires_at: number;
+      guest_last_day?: number | null;
+    }>();
+  if (!row) return null;
+  const day = Math.floor(now / 86_400_000);
+  // 登録時に世代が進む。利用日がNULLの旧ゲストと登録者を区別し、更新時にも登録を照合する。
+  const lastDay = row.guest_last_day;
+  if (
+    lastDay === null ? row.generation === guestGeneration : lastDay !== undefined && lastDay < day
+  ) {
+    await db
+      .prepare(
+        `UPDATE players SET guest_last_day = ?
+         WHERE player_id = ? AND (guest_last_day IS NULL OR guest_last_day < ?)
+           AND NOT EXISTS (SELECT 1 FROM passkey_users WHERE player_id = players.player_id)
+           AND EXISTS (SELECT 1 FROM sessions WHERE session_id = ? AND player_id = players.player_id
+                       AND generation = players.session_generation AND expires_at > ?)`,
+      )
+      .bind(day, row.player_id, day, row.session_id, now)
+      .run();
+  }
+  return {
+    playerId: row.player_id,
+    nickname: row.nickname,
+    nicknameVersion: row.nickname_version,
+    sessionId: row.session_id,
+    generation: row.generation,
+    expiresAt: row.expires_at,
+  };
 }
