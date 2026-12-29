@@ -109,8 +109,10 @@ export async function deleteAccount(
       AND c.challenge = ? AND c.consumed = 1 AND c.issued_at <= ? AND c.expires_at > ?
       AND ((k.counter = 0 AND ? = 0) OR ? > k.counter)
   )`;
+  // 退会用の表と戦績削除トリガーは同じ移行で作る。移行前のDBではゲストも削除しない。
   const unregistered = `NOT EXISTS (SELECT 1 FROM passkey_users WHERE player_id = players.player_id)
-    AND NOT EXISTS (SELECT 1 FROM passkeys WHERE player_id = players.player_id)`;
+    AND NOT EXISTS (SELECT 1 FROM passkeys WHERE player_id = players.player_id)
+    AND NOT EXISTS (SELECT 1 FROM deletion_challenges WHERE binding = ?)`;
 
   const row = await db
     .prepare(
@@ -143,7 +145,7 @@ export async function deleteAccount(
             proof.newCounter,
             proof.newCounter,
           ]
-        : []),
+        : [guest.sessionId]),
     )
     .first();
   return row !== null;

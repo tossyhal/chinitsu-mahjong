@@ -288,6 +288,14 @@ it("T13 ゲストの退会を一度だけ送り、成功時に本人の表示を
   expect(app.state.session).toBeNull();
   expect(app.state.ended).toContain("削除しました");
   expect(app.state.busy).toBe(false);
+  const fresh = { ...session, sessionId: crypto.randomUUID() };
+  app.reply(fresh, 201);
+  await app.client.run({ type: "guest", nickname: fresh.nickname });
+  expect(app.state.ended).toBeNull();
+  app.reply({ room: { ...room, seat: "A" }, invitation: { token, code: "000001" } });
+  await app.client.run({ type: "create" });
+  expect(app.requests.at(-1)?.body).toEqual({ type: "create", sessionId: fresh.sessionId });
+  expect(sockets).toHaveLength(1);
 });
 
 it("T21 登録者は退会専用の再認証を中止でき、確定応答を失っても再送しない", async () => {

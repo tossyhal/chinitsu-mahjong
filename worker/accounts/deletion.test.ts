@@ -123,6 +123,18 @@ test("T13 未登録の未着席本人を削除し旧セッションを拒否す�
   assert.equal(db.prepare("PRAGMA foreign_key_check").all().length, 0);
 });
 
+test("T21 移行0016の前にはゲストの戦績を残して本人だけを削除しない", async () => {
+  using db = setup(":memory:", false);
+  const store = sqlite(db);
+  const account = await guest(store);
+  await assert.rejects(deleteAccount(store, account.guest, null, now), /no such table/);
+  assert.ok(await authenticateGuest(store, account.cookie.split(";")[0], now));
+  assert.ok(await playerStatistics(store, account.guest, now));
+  migrate(db);
+  assert.equal(await deleteAccount(store, account.guest, null, now), true);
+  assert.equal(count(db, "player_stats", "player_id", account.guest.playerId), 0);
+});
+
 test("T13 0016移行は既存の鍵と戦績を維持し、以降の削除でのみ消す", async () => {
   using db = setup(":memory:", false);
   const store = sqlite(db);
