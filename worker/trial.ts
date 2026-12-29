@@ -17,6 +17,32 @@ type Env = {
   | ({ CHINITSU_TRIAL: "guarded"; USAGE_SQL: AnalyticsSQLBinding } & AbuseEnv)
 );
 
+const guestPolicy = [
+  "default-src 'none'",
+  "script-src https://challenges.cloudflare.com",
+  "frame-src https://challenges.cloudflare.com",
+  "style-src-attr 'unsafe-inline'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'self'",
+].join("; ");
+
+function gamePolicy(host: string) {
+  return [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self'",
+    "img-src 'self' data:",
+    `connect-src 'self' wss://${host}`,
+    "frame-src 'self'",
+    "manifest-src 'self'",
+    "base-uri 'none'",
+    "object-src 'none'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+  ].join("; ");
+}
+
 async function monitorUsage(env: Env, now: number) {
   if (env.CHINITSU_TRIAL !== "guarded") return;
   const status = await readUsage(env.USAGE_SQL, now);
@@ -54,7 +80,18 @@ export default {
     }
     if (request.method !== "GET" && request.method !== "HEAD")
       return new Response(null, { status: 405, headers: { Allow: "GET, HEAD" } });
-    return env.ASSETS.fetch(request);
+    // 静的配信で .html が省略されたURLにリダイレクトされる場合もある。
+    const guestCheck = path === "/guest-check.html" || path === "/guest-check";
+    const asset = await env.ASSETS.fetch(request);
+    const response = new Response(asset.body, asset);
+    response.headers.set(
+      "Content-Security-Policy",
+      guestCheck ? guestPolicy : gamePolicy(env.TRIAL_HOST),
+    );
+    response.headers.set("Referrer-Policy", "no-referrer");
+    response.headers.set("X-Content-Type-Options", "nosniff");
+    response.headers.set("X-Frame-Options", guestCheck ? "SAMEORIGIN" : "DENY");
+    return response;
   },
 
   async scheduled(controller, env, ctx) {
