@@ -56,6 +56,7 @@ function setup(path = ":memory:", includeDeletion = true) {
   if (includeDeletion) migrate(db);
   db.exec(readFileSync(new URL("./capacity.sql", import.meta.url), "utf8"));
   db.exec(readFileSync(new URL("./next-hand.sql", import.meta.url), "utf8"));
+  db.exec(readFileSync(new URL("./rematch.sql", import.meta.url), "utf8"));
   return db;
 }
 
@@ -813,6 +814,7 @@ test("T20・T21・T22 一人または二人の申請は反映・解放の障害�
       assert.equal(db.prepare("SELECT count(*) n FROM players").get()?.n, 2 - applicants);
       assert.equal(db.prepare("SELECT count(*) n FROM player_stats").get()?.n, 2 - applicants);
       assert.equal(db.prepare("SELECT count(*) n FROM finished_notices").get()?.n, 2 - applicants);
+      assert.equal(db.prepare("SELECT count(*) n FROM rematch_offers").get()?.n, 0);
       if (applicants === 1)
         assert.equal((await playerStatistics(store, bob.guest, now))?.overall.wins, 1);
       await finish();
@@ -1359,6 +1361,7 @@ test("T21 終局後の退会は本人だけを消し、結果の遅延再送で�
   const bobStats = await playerStatistics(store, bob.guest, now);
   const bobNotice = await finishedNotice(store, bob.guest.playerId, null, now);
   assert.ok(bobStats && bobNotice);
+  assert.equal(count(db, "rematch_offers", "room_id", room.reservation.roomId), 1);
   assert.ok(await finishedNotice(store, alice.guest.playerId, null, now));
   db.prepare("INSERT INTO admission_windows VALUES (?, 'create', 0, 1), (?, 'create', 0, 1)").run(
     alice.guest.playerId,
@@ -1392,6 +1395,7 @@ test("T21 終局後の退会は本人だけを消し、結果の遅延再送で�
   assert.equal(await finishedNotice(store, alice.guest.playerId, null, now), null);
   assert.deepEqual(await playerStatistics(store, bob.guest, now), bobStats);
   assert.deepEqual(await finishedNotice(store, bob.guest.playerId, null, now), bobNotice);
+  assert.equal(count(db, "rematch_offers", "room_id", room.reservation.roomId), 0);
   assert.equal(count(db, "player_stats", "player_id", alice.guest.playerId), 0);
   assert.equal(count(db, "mode_stats", "player_id", alice.guest.playerId), 0);
   await assert.rejects(

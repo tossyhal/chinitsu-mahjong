@@ -85,7 +85,9 @@ function counts(db: DatabaseSync) {
 }
 
 function reserve(db: DatabaseSync, room: string, a: string, b: string, code: string) {
-  db.prepare(`INSERT INTO seat_reservations VALUES (?, ?, ?, 'A', 9999, 1, ?, ?),
+  db.prepare(`INSERT INTO seat_reservations
+    (player_id, reservation_id, room_id, seat, expires_at, confirmed, token_hash, code)
+    VALUES (?, ?, ?, 'A', 9999, 1, ?, ?),
     (?, ?, ?, 'B', 9999, 1, NULL, NULL)`).run(
     "alice",
     a,
@@ -601,6 +603,10 @@ function cleanupStore(db: DatabaseSync) {
     "key-management",
     "deletion",
     "retention",
+    "room-mode",
+    "capacity",
+    "next-hand",
+    "rematch",
   ])
     db.exec(readFileSync(new URL(`./${file}.sql`, import.meta.url), "utf8"));
   return {
