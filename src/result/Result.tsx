@@ -222,31 +222,51 @@ export function Result(props: ResultProps) {
   return (
     <main class="match-result">
       <h1>対戦結果</h1>
-      <section aria-label="勝敗" aria-live="polite">
+      <section class="result-summary" aria-label="勝敗" aria-live="polite">
         <h2>{outcome()}</h2>
         <p>{reason()}</p>
         <p>所要時間 {duration(result().durationMs)}</p>
       </section>
-      <table>
+      <table class="result-table" role="table">
         <caption>最終成績</caption>
-        <thead>
-          <tr>
-            <th scope="col">参加者</th>
-            <th scope="col">最終点</th>
-            <th scope="col">収支</th>
-            <th scope="col">和了</th>
-            <th scope="col">チョンボ</th>
+        <thead role="rowgroup">
+          <tr role="row">
+            <th scope="col" role="columnheader">
+              参加者
+            </th>
+            <th scope="col" role="columnheader">
+              最終点
+            </th>
+            <th scope="col" role="columnheader">
+              収支
+            </th>
+            <th scope="col" role="columnheader">
+              和了
+            </th>
+            <th scope="col" role="columnheader">
+              チョンボ
+            </th>
           </tr>
         </thead>
-        <tbody>
+        <tbody role="rowgroup">
           <For each={[seat(), other()]}>
             {(player) => (
-              <tr>
-                <th scope="row">{player === seat() ? "自分" : "相手"}</th>
-                <td>{result().points[player].toLocaleString("ja-JP")}点</td>
-                <td>{delta(result().points[player])}</td>
-                <td>{result().wins[player]}回</td>
-                <td>{result().chombos[player]}回</td>
+              <tr role="row">
+                <th scope="row" role="rowheader">
+                  {player === seat() ? "自分" : "相手"}
+                </th>
+                <td role="cell" data-label="最終点">
+                  {result().points[player].toLocaleString("ja-JP")}点
+                </td>
+                <td role="cell" data-label="収支">
+                  {delta(result().points[player])}
+                </td>
+                <td role="cell" data-label="和了">
+                  {result().wins[player]}回
+                </td>
+                <td role="cell" data-label="チョンボ">
+                  {result().chombos[player]}回
+                </td>
               </tr>
             )}
           </For>
@@ -261,7 +281,7 @@ export function Result(props: ResultProps) {
           <Show
             when={props.rematch}
             fallback={
-              <section>
+              <section class="result-followup">
                 <p>戦績に反映しました。ロビーから新しい部屋を作れます。</p>
                 <button type="button" onClick={props.onLobby}>
                   ロビーに戻る
@@ -278,7 +298,7 @@ export function Result(props: ResultProps) {
           </Show>
         }
       >
-        <section aria-live="polite">
+        <section class="result-followup" aria-live="polite">
           <p>戦績への反映待ちです。反映が完了するまで次の対戦を始められません。</p>
           <Show when={error()}>
             <p role="alert">{error()}</p>

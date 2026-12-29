@@ -18,7 +18,7 @@ const context: SurrenderContext = {
   connected: true,
 };
 
-it("仮対局盤から降参を選択でき、未接続ならボタンを無効にする", () => {
+it("対局盤から降参を選択でき、未接続ならボタンを無効にする", () => {
   const player = { points: 100_000, handCount: 13, riichi: null, river: [], melds: [] } as const;
   const snapshot: BoardSnapshot = {
     matchId: "match",
@@ -47,7 +47,7 @@ it("仮対局盤から降参を選択でき、未接続ならボタンを無効�
       onSurrender={() => false}
     />
   ));
-  expect(html).toContain("仮対局盤");
+  expect(html).toContain('aria-label="対局盤"');
   expect(html).toMatch(/<button[^>]*disabled[^>]*>降参<\/button>/);
   expect(html).not.toContain("降参を確定");
 });

@@ -26,12 +26,18 @@ const modeLabels: Record<GameMode, string> = {
   half: "半荘戦",
 };
 
+const modeDescriptions: Record<GameMode, string> = {
+  deathmatch: "いずれかが飛ぶまで続行。降参・切断や局間の合意でも終了します。",
+  east: "東1局・東2局。連荘あり、飛びで途中終了。",
+  half: "東・南の全4局。連荘あり、飛びで途中終了。",
+};
+
 function Rules(props: { mode: GameMode }) {
   return (
     <div class="lobby-rules">
       <strong>{modeLabels[props.mode]}</strong>
+      <span>{modeDescriptions[props.mode]}</span>
       <span>各100,000点・鳴きあり</span>
-      <span>動作検証版です。</span>
       <span>持ち時間 1回20秒＋局内40秒</span>
     </div>
   );
@@ -398,7 +404,7 @@ export function Lobby(props: LobbyProps) {
 
   return (
     <main
-      class="temporary-lobby"
+      class="lobby"
       onKeyDown={(event) => {
         if (event.key === "Escape") dispatch({ type: "cancel" });
       }}
@@ -406,7 +412,7 @@ export function Lobby(props: LobbyProps) {
       <header class="lobby-header">
         <div>
           <h1>CHINITSU</h1>
-          <p>二人対戦・動作検証用</p>
+          <p>索子だけの二人麻雀</p>
         </div>
         <Show when={props.session}>
           {(session) => <p class="lobby-current-user">{session().nickname} で参加中</p>}
@@ -460,7 +466,7 @@ export function Lobby(props: LobbyProps) {
               <p id="lobby-nickname-error" class="lobby-error" aria-live="polite">
                 {nicknameError()}
               </p>
-              <button type="submit" disabled={disabled()}>
+              <button class="primary" type="submit" disabled={disabled()}>
                 ゲストで始める
               </button>
             </form>
@@ -562,6 +568,7 @@ export function Lobby(props: LobbyProps) {
                   </p>
                   <div class="lobby-actions">
                     <button
+                      class="primary"
                       type="button"
                       disabled={
                         disabled() ||
@@ -666,6 +673,7 @@ export function Lobby(props: LobbyProps) {
               </p>
               <div class="lobby-actions">
                 <button
+                  class="primary"
                   type="button"
                   disabled={disabled()}
                   onClick={() => dispatch({ type: "request", command: { type: "join" }, key })}
@@ -786,78 +794,85 @@ export function Lobby(props: LobbyProps) {
           )}
         </Match>
         <Match when={props.session}>
-          <section class="lobby-section" aria-labelledby="create-heading">
-            <h2 id="create-heading">対局を始める</h2>
-            <button type="button" disabled={disabled()} onClick={openStatistics}>
-              自分の戦績を見る
-            </button>
-            <label for="lobby-mode">対局形式</label>
-            <select
-              id="lobby-mode"
-              disabled={disabled()}
-              value={mode()}
-              onChange={(event) => setMode(event.currentTarget.value as GameMode)}
-            >
-              <option value="deathmatch" selected={mode() === "deathmatch"}>
-                デスマッチ
-              </option>
-              <option value="east" selected={mode() === "east"}>
-                東風戦
-              </option>
-              <option value="half" selected={mode() === "half"}>
-                半荘戦
-              </option>
-            </select>
-            <Rules mode={mode()} />
-            <button
-              type="button"
-              disabled={disabled()}
-              onClick={() =>
-                dispatch({ type: "request", command: { type: "create", mode: mode() } })
-              }
-            >
-              部屋を作る
-            </button>
-            <form
-              class="lobby-code-form"
-              novalidate
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (!/^[0-9]{6}$/.test(code())) {
-                  setCodeError("半角数字6桁で入力してください。");
-                  return;
-                }
-                setCodeError("");
-                dispatch({ type: "request", command: { type: "preview", code: code() } });
-              }}
-            >
-              <label for="lobby-code">招待コード</label>
-              <p id="lobby-code-hint" class="lobby-hint">
-                友人から受け取った半角数字6桁
-              </p>
-              <input
-                id="lobby-code"
-                inputmode="numeric"
-                autocomplete="off"
-                maxlength={6}
-                value={code()}
-                aria-invalid={codeError() !== ""}
-                aria-describedby="lobby-code-hint lobby-code-error"
-                disabled={disabled()}
-                onInput={(event) => {
-                  setCode(event.currentTarget.value);
-                  setCodeError("");
-                }}
-              />
-              <p id="lobby-code-error" class="lobby-error" aria-live="polite">
-                {codeError()}
-              </p>
-              <button type="submit" disabled={disabled()}>
-                部屋を確認
+          <section class="lobby-section lobby-home" aria-labelledby="create-heading">
+            <div class="lobby-section-heading">
+              <h2 id="create-heading">対局を始める</h2>
+              <button type="button" disabled={disabled()} onClick={openStatistics}>
+                自分の戦績を見る
               </button>
-            </form>
-            <div class="lobby-code-form">
-              <h3>設定</h3>
+            </div>
+            <div class="lobby-home-grid">
+              <div class="lobby-create">
+                <label for="lobby-mode">対局形式</label>
+                <select
+                  id="lobby-mode"
+                  disabled={disabled()}
+                  value={mode()}
+                  onChange={(event) => setMode(event.currentTarget.value as GameMode)}
+                >
+                  <option value="deathmatch" selected={mode() === "deathmatch"}>
+                    デスマッチ
+                  </option>
+                  <option value="east" selected={mode() === "east"}>
+                    東風戦
+                  </option>
+                  <option value="half" selected={mode() === "half"}>
+                    半荘戦
+                  </option>
+                </select>
+                <Rules mode={mode()} />
+                <button
+                  class="primary"
+                  type="button"
+                  disabled={disabled()}
+                  onClick={() =>
+                    dispatch({ type: "request", command: { type: "create", mode: mode() } })
+                  }
+                >
+                  部屋を作る
+                </button>
+              </div>
+              <form
+                class="lobby-join"
+                novalidate
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (!/^[0-9]{6}$/.test(code())) {
+                    setCodeError("半角数字6桁で入力してください。");
+                    return;
+                  }
+                  setCodeError("");
+                  dispatch({ type: "request", command: { type: "preview", code: code() } });
+                }}
+              >
+                <label for="lobby-code">招待コード</label>
+                <p id="lobby-code-hint" class="lobby-hint">
+                  友人から受け取った半角数字6桁
+                </p>
+                <input
+                  id="lobby-code"
+                  inputmode="numeric"
+                  autocomplete="off"
+                  maxlength={6}
+                  value={code()}
+                  aria-invalid={codeError() !== ""}
+                  aria-describedby="lobby-code-hint lobby-code-error"
+                  disabled={disabled()}
+                  onInput={(event) => {
+                    setCode(event.currentTarget.value);
+                    setCodeError("");
+                  }}
+                />
+                <p id="lobby-code-error" class="lobby-error" aria-live="polite">
+                  {codeError()}
+                </p>
+                <button type="submit" disabled={disabled()}>
+                  部屋を確認
+                </button>
+              </form>
+            </div>
+            <details class="lobby-settings">
+              <summary>設定</summary>
               <div class="lobby-actions">
                 <button
                   type="button"
@@ -909,7 +924,7 @@ export function Lobby(props: LobbyProps) {
                 </Show>
               </div>
               <InputSettings />
-            </div>
+            </details>
           </section>
         </Match>
       </Switch>

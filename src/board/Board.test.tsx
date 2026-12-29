@@ -1,5 +1,5 @@
 import { renderToString } from "solid-js/web";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { Board } from "./Board";
 import {
   decisionKey,
@@ -583,6 +583,35 @@ it("本人の牌が異なっても操作ボタンの表示と活性は同じ", (
     rank: 9,
   }));
   expect(controls(render(responseA))).toEqual(controls(render(responseB)));
+});
+
+it("山の残り枚数と判断時計を示し、基本時間の後だけ考慮時間を減らす", () => {
+  const view = snapshot("response");
+  if (!view.decision) throw new Error("fixture");
+  view.decision.openedAt = 1000;
+  view.decision.deadline = 60500;
+  view.reserveMs = { A: 39500, B: 32000 };
+  const render = (now: number) => {
+    vi.setSystemTime(now);
+    return renderToString(() => (
+      <Board snapshot={view} connected={true} onConfirm={() => {}} />
+    )).replace(/<!--.*?-->/g, "");
+  };
+  vi.useFakeTimers();
+  try {
+    const start = render(7000);
+    expect(start).toContain("山 8枚");
+    expect(start).toContain("残り 約14秒");
+    expect(start).toContain("考慮 40秒");
+    expect(start).toContain("考慮 32秒");
+    const overtime = render(28000);
+    expect(overtime).toContain("残り 約0秒");
+    expect(overtime).toContain("考慮 33秒");
+    expect(render(61000)).toContain("考慮 0秒");
+    expect(permissions(view, true).draw).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("九種類の牌を異なる図柄と読み上げ名で表し、数字を併記しない", () => {

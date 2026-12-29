@@ -30,11 +30,13 @@ impl.Bind(ref.component("client")) {
         impl.symbol("surrenderTransition", "src/board/surrender.ts")
         impl.symbol("isMatchResult", "src/result/protocol.ts")
         impl.symbol("Result", "src/result/Result.tsx")
+        impl.file("src/result/result.css", "対戦結果、最終成績表、再戦と戦績反映の配置。")
     ]
     verified_by = [
         impl.file("src/board/Surrender.test.tsx", "確認中に接続や局面が変わると降参を取り消す。")
         impl.file("src/board/surrender-channel.test.tsx", "現接続での降参を一度だけ送り、復帰時に再送しない。")
         impl.file("src/result/Result.test.tsx", "勝敗・両者の最終点・収支・回数・時間と戦績反映待ちを表示する。")
+        impl.file("src/result/Appearance.test.tsx", "最終成績表の行見出しと狭い画面用の項目名を確認する。")
     ]
 }
 
