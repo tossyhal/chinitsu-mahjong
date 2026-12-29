@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempDisposableSync, readFileSync } from "node:fs";
+import { mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { backup, DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { test } from "node:test";
-import { URL } from "node:url";
-import { consumeChallenge, issueChallenge } from "./challenges.ts";
+import { pathToFileURL, URL } from "node:url";
+import { challengeLifetime, consumeChallenge, issueChallenge } from "./challenges.ts";
 import * as deletion from "./deletion.ts";
 import { finishMatch, finishedNotice, type FinishedResult } from "./finished.ts";
 import { authenticateGuest, createGuest, type Guest } from "./guests.ts";
@@ -1324,26 +1324,16 @@ test("T21 別接続の登録と削除の順序で旧要求を拒否する", asyn
   assert.equal(await createRoom(right, fourth.guest, now), null);
 });
 
-test("T21 終局後の退会は本人だけを消し、結果の遅延再送でも復活させない", async () => {
-  using db = setup();
-  const store = sqlite(db);
-  const alice = await enrolled(store);
-  const bob = await guest(store, "西");
-  const room = await createRoom(store, alice.guest, now);
+async function finishEastMatch(store: Store, alice: Guest, bob: Guest) {
+  const room = await createRoom(store, alice, now);
   assert.ok(room);
   assert.ok(await confirmSeat(store, room.reservation));
-  const joined = await reserveSeat(
-    store,
-    bob.guest,
-    room.reservation.roomId,
-    { token: room.token },
-    now,
-  );
+  const joined = await reserveSeat(store, bob, room.reservation.roomId, { token: room.token }, now);
   assert.ok(joined);
   assert.ok(await confirmSeat(store, joined));
   const members = {
-    A: { playerId: alice.guest.playerId, reservationId: room.reservation.reservationId },
-    B: { playerId: bob.guest.playerId, reservationId: joined.reservationId },
+    A: { playerId: alice.playerId, reservationId: room.reservation.reservationId },
+    B: { playerId: bob.playerId, reservationId: joined.reservationId },
   };
   const result: FinishedResult = {
     kind: "settled",
@@ -1355,6 +1345,15 @@ test("T21 終局後の退会は本人だけを消し、結果の遅延再送で�
     durationMs: 30_000,
   };
   await finishMatch(store, room.reservation.roomId, "match", members, result, "east");
+  return { room, members, result };
+}
+
+test("T21 終局後の退会は本人だけを消し、結果の遅延再送でも復活させない", async () => {
+  using db = setup();
+  const store = sqlite(db);
+  const alice = await enrolled(store);
+  const bob = await guest(store, "西");
+  const { room, members, result } = await finishEastMatch(store, alice.guest, bob.guest);
   const bobStats = await playerStatistics(store, bob.guest, now);
   const bobNotice = await finishedNotice(store, bob.guest.playerId, null, now);
   assert.ok(bobStats && bobNotice);
@@ -1406,6 +1405,164 @@ test("T21 終局後の退会は本人だけを消し、結果の遅延再送で�
   assert.equal(count(db, "result_receipts", "match_id", "unknown-match"), 0);
   assert.deepEqual(await playerStatistics(store, bob.guest, now), bobStats);
   assert.equal(db.prepare("PRAGMA foreign_key_check").all().length, 0);
+});
+
+function restoreSource() {
+  const db = setup();
+  db.exec(readFileSync(new URL("./retention.sql", import.meta.url), "utf8"));
+  return db;
+}
+
+// 演習の正本は書き込みを止めたテスト内のDB。候補自身から鮮度は判定できない。
+function matchesRestore(current: DatabaseSync, path: string): boolean {
+  current.prepare("ATTACH DATABASE ? AS candidate").run(`${pathToFileURL(path).href}?mode=ro`);
+  try {
+    for (const db of ["main", "candidate"]) {
+      if (current.prepare(`PRAGMA ${db}.integrity_check`).get()?.integrity_check !== "ok")
+        return false;
+      if (current.prepare(`PRAGMA ${db}.foreign_key_check`).get()) return false;
+    }
+    // 全表に主キーがあるため、双方向の差集合で追加・欠落・内容の変更を検出できる。
+    function differs(table: string, columns = "*") {
+      const original = `SELECT ${columns} FROM main.${table}`;
+      const copy = `SELECT ${columns} FROM candidate.${table}`;
+      return (
+        current
+          .prepare(`SELECT 1 WHERE EXISTS (${original} EXCEPT ${copy})
+        OR EXISTS (${copy} EXCEPT ${original})`)
+          .get() !== undefined
+      );
+    }
+    if (differs("sqlite_schema", "type, name, tbl_name, sql")) return false;
+    for (const table of [
+      "seat_reservations",
+      "pending_deletions",
+      "seat_logins",
+      ...retentionChallenges,
+    ]) {
+      if (current.prepare(`SELECT 1 FROM main.${table} LIMIT 1`).get()) return false;
+    }
+    const tables = current
+      .prepare("SELECT name FROM main.sqlite_schema WHERE type = 'table'")
+      .all();
+    return tables.every(
+      ({ name }) => typeof name === "string" && /^[a-z_]+$/.test(name) && !differs(name),
+    );
+  } finally {
+    current.exec("DETACH DATABASE candidate");
+  }
+}
+
+test("T21 復元候補で退会や相手の戦績が巻き戻るものを拒否し、再送でも復活させない", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "restore-"));
+  using current = restoreSource();
+  const store = sqlite(current);
+  const alice = await enrolled(store);
+  const bob = await guest(store, "西");
+  const beforeMatch = join(dir.path, "before-match.sqlite");
+  const beforeDeletion = join(dir.path, "before-deletion.sqlite");
+  const candidate = join(dir.path, "candidate.sqlite");
+  await backup(current, beforeMatch);
+  const { room, members, result } = await finishEastMatch(store, alice.guest, bob.guest);
+  await backup(current, beforeDeletion);
+  await consumed(store, alice.guest);
+  assert.equal(await deleteAccount(store, alice.guest, proof(alice.key), now), true);
+  const stats = await playerStatistics(store, bob.guest, now);
+  assert.equal(stats?.overall.losses, 1);
+  assert.equal(matchesRestore(current, beforeMatch), false);
+  assert.equal(matchesRestore(current, beforeDeletion), false);
+
+  await backup(current, candidate);
+  assert.equal(matchesRestore(current, candidate), true);
+  {
+    using copy = new DatabaseSync(candidate);
+    const restored = sqlite(copy);
+    await finishMatch(restored, room.reservation.roomId, "match", members, result, "east");
+    assert.equal(await authenticateGuest(restored, alice.cookie.split(";")[0], now), null);
+    assert.equal(await findPasskey(restored, alice.key.id), null);
+    assert.equal(count(copy, "players", "player_id", alice.guest.playerId), 0);
+    assert.equal(count(copy, "player_stats", "player_id", alice.guest.playerId), 0);
+    assert.deepEqual(await playerStatistics(restored, bob.guest, now), stats);
+  }
+  assert.equal(matchesRestore(current, candidate), true);
+  for (const sql of [
+    "UPDATE player_stats SET losses = 0",
+    "UPDATE mode_stats SET net_points = 0",
+    "DELETE FROM result_receipts",
+    "UPDATE result_receipts SET fingerprint = zeroblob(32)",
+    "DROP TRIGGER delete_player_data",
+  ]) {
+    await backup(current, candidate);
+    using copy = new DatabaseSync(candidate);
+    copy.exec(sql);
+    assert.equal(matchesRestore(current, candidate), false, sql);
+  }
+});
+
+test("T21 復元候補で旧セッションの復活や未完の認証・予約・削除を認めない", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "restore-"));
+  using current = restoreSource();
+  const store = sqlite(current);
+  const alice = await enrolled(store);
+  const candidate = join(dir.path, "candidate.sqlite");
+  await backup(current, candidate);
+  const login = await loginWithPasskey(store, null, alice.key, 1, now);
+  assert.ok(login);
+  assert.equal(matchesRestore(current, candidate), false);
+  await backup(current, candidate);
+  assert.equal(matchesRestore(current, candidate), true);
+  {
+    using copy = new DatabaseSync(candidate, { readOnly: true });
+    const restored = sqlite(copy);
+    assert.equal(await authenticateGuest(restored, alice.cookie.split(";")[0], now), null);
+    assert.ok(await authenticateGuest(restored, login.cookie.split(";")[0], now));
+  }
+  for (const issue of [
+    () => issueChallenge(store, login.guest, { challenge: "login" }, now),
+    () => issueKeyChallenge(store, login.guest, { type: "add" }, "manage", now),
+    () => issueDeletionChallenge(store, login.guest, "deletion", now),
+  ]) {
+    assert.ok(await issue());
+    await backup(current, candidate);
+    assert.equal(matchesRestore(current, candidate), false);
+    await purgeExpired(store, now + challengeLifetime);
+    assert.equal(matchesRestore(current, candidate), false);
+    await backup(current, candidate);
+    assert.equal(matchesRestore(current, candidate), true);
+  }
+  const bob = await guest(store);
+  const room = await createRoom(store, bob.guest, now);
+  assert.ok(room);
+  await backup(current, candidate);
+  assert.equal(matchesRestore(current, candidate), false);
+  assert.ok(await confirmSeat(store, room.reservation));
+  assert.ok(
+    await deletion.requestDeletion(store, bob.guest, null, room.reservation.reservationId, now),
+  );
+  await backup(current, candidate);
+  assert.equal(matchesRestore(current, candidate), false);
+
+  // 不完全な復旧で、対応する席がない申請だけが残った場合も拒否する。
+  using incomplete = restoreSource();
+  const orphan = await guest(sqlite(incomplete));
+  incomplete
+    .prepare("INSERT INTO pending_deletions VALUES (?, ?)")
+    .run(orphan.guest.playerId, "orphan");
+  await backup(incomplete, candidate);
+  assert.equal(matchesRestore(incomplete, candidate), false);
+});
+
+test("T21 復元候補が存在しない、壊れている、または照合元を読めない場合は中断する", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "restore-"));
+  using current = restoreSource();
+  const candidate = join(dir.path, "candidate.sqlite");
+  assert.throws(() => matchesRestore(current, candidate));
+  writeFileSync(candidate, "invalid");
+  assert.throws(() => matchesRestore(current, candidate));
+  const valid = join(dir.path, "valid.sqlite");
+  await backup(current, valid);
+  current.close();
+  assert.throws(() => matchesRestore(current, valid));
 });
 
 test("T21 チャレンジ消費と削除の応答消失は再送で重複確定しない", async () => {

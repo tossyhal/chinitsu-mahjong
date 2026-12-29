@@ -34,6 +34,7 @@ impl.Bind(ref.requirement("t13")) {
 impl.Bind(ref.requirement("t21")) {
     verified_by = [
         impl.file("worker/accounts/deletion.test.ts", "退会時に本人の戦績を削除し、結果の再送でも復活させず、相手の戦績を維持する。")
+        impl.file("worker/accounts/deletion.test.ts", "合成データの復元候補を停止時点のSQLiteと照合し、退会・失効の巻き戻りや未完の処理を拒否する。")
         impl.file("worker/gateway.test.ts", "ゲストの退会で送信元・現セッションと明示的な再確認を要求する。")
         impl.file("worker/passkey-gateway.test.ts", "登録済みの退会要求は本人のセッションと用途ごとの項目だけを受け付ける。")
         impl.file("tests/table.test.mjs", "登録済みの本人には退会専用の再認証を求め、別人の鍵と再利用を拒否し、対戦相手の戦績を保つ。")

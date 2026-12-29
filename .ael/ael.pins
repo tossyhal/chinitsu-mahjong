@@ -380,7 +380,7 @@
           "content_hash": "da36588923c56731ffeb73fbf37542027562ae3ce02fe6e4cd5690fed0e6f88f"
         },
         "worker/accounts/deletion.test.ts": {
-          "content_hash": "9e55d66e6079012ef6119c3d42e5bc19463d12c668af052511ecfd055c3baa0e"
+          "content_hash": "4c4edbadba2fceadc344db9edd8b3c64ff149f3781e4359e1ca2909f6d0eb1bc"
         },
         "worker/accounts/guests.test.ts": {
           "content_hash": "abf8b41b2fbe2bfc77b06f7650f9673d5f644290375f2454e214c37446182608"
@@ -489,7 +489,7 @@
           "content_hash": "62647e5e54be62551a88c2e3ac2342fcb1a61eea0169e8210ec16e260bf855d8"
         },
         "worker/accounts/deletion.test.ts": {
-          "content_hash": "9e55d66e6079012ef6119c3d42e5bc19463d12c668af052511ecfd055c3baa0e"
+          "content_hash": "4c4edbadba2fceadc344db9edd8b3c64ff149f3781e4359e1ca2909f6d0eb1bc"
         },
         "worker/accounts/finished.test.ts": {
           "content_hash": "965b9ea60dd4ee98734a2ff74351ec94e0cdfceae6d677f2545ee3f25c95c353"
@@ -535,7 +535,7 @@
           "content_hash": "62647e5e54be62551a88c2e3ac2342fcb1a61eea0169e8210ec16e260bf855d8"
         },
         "worker/accounts/deletion.test.ts": {
-          "content_hash": "9e55d66e6079012ef6119c3d42e5bc19463d12c668af052511ecfd055c3baa0e"
+          "content_hash": "4c4edbadba2fceadc344db9edd8b3c64ff149f3781e4359e1ca2909f6d0eb1bc"
         },
         "worker/accounts/finished.test.ts": {
           "content_hash": "965b9ea60dd4ee98734a2ff74351ec94e0cdfceae6d677f2545ee3f25c95c353"
@@ -967,7 +967,7 @@
           "content_hash": "da36588923c56731ffeb73fbf37542027562ae3ce02fe6e4cd5690fed0e6f88f"
         },
         "worker/accounts/deletion.test.ts": {
-          "content_hash": "9e55d66e6079012ef6119c3d42e5bc19463d12c668af052511ecfd055c3baa0e"
+          "content_hash": "4c4edbadba2fceadc344db9edd8b3c64ff149f3781e4359e1ca2909f6d0eb1bc"
         },
         "worker/accounts/finished.test.ts": {
           "content_hash": "965b9ea60dd4ee98734a2ff74351ec94e0cdfceae6d677f2545ee3f25c95c353"
