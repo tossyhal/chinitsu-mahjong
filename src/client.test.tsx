@@ -120,6 +120,133 @@ afterEach(() => {
   sockets.length = 0;
 });
 
+function virtualBrowser() {
+  class PublicKey {
+    static parseCreationOptionsFromJSON = vi.fn((options) => options);
+    static parseRequestOptionsFromJSON = vi.fn((options) => options);
+    toJSON() {
+      return { type: "public-key" };
+    }
+  }
+  const credentials = {
+    create: vi.fn(async () => new PublicKey()),
+    get: vi.fn(async () => new PublicKey()),
+  };
+  vi.stubGlobal("location", new URL("http://localhost:8787/"));
+  vi.stubGlobal("PublicKeyCredential", PublicKey);
+  vi.stubGlobal("navigator", { credentials });
+  return credentials;
+}
+
+it("T13 パスキー登録は連打を無視し、交代後のセッションでのみ状態を再取得する", async () => {
+  const app = setup();
+  const credentials = virtualBrowser();
+  app.reply(session);
+  app.reply({ room: null });
+  await app.client.start();
+  const registered = { ...session, registered: true, sessionId: "new" };
+  const start = { type: "register", sessionId: session.sessionId };
+  app.reply({ challenge: "first" });
+  app.reply(registered);
+  app.reply({ room: null });
+  const pending = app.client.run({ type: "registerPasskey" });
+  await app.client.run({ type: "loginPasskey" });
+  await pending;
+  await app.client.run({ type: "registerPasskey" });
+  expect(credentials.create).toHaveBeenCalledOnce();
+  expect(credentials.get).not.toHaveBeenCalled();
+  expect(app.requests.slice(2)).toEqual([
+    { path: "/api/passkey", body: start },
+    {
+      path: "/api/passkey",
+      body: { ...start, challenge: "first", response: { type: "public-key" } },
+    },
+    { path: "/api/room", body: { type: "refresh", sessionId: registered.sessionId } },
+  ]);
+  expect(app.state.session).toEqual(registered);
+});
+
+it("T13 切替の取消は送信せず、検証失敗後も元のゲストを維持する", async () => {
+  const app = setup();
+  const credentials = virtualBrowser();
+  app.reply(session);
+  app.reply({ room: null });
+  await app.client.start();
+  credentials.get.mockRejectedValueOnce(new Error("private"));
+  app.reply({ challenge: "one" });
+  await app.client.run({ type: "loginPasskey" });
+  expect(app.requests).toHaveLength(3);
+  expect(app.state.error).not.toContain("private");
+  expect(app.state.session).toEqual(session);
+  app.reply({ challenge: "two" });
+  app.reply({}, 400);
+  await app.client.run({ type: "loginPasskey" });
+  expect(app.state.session).toEqual(session);
+  expect(app.state.busy).toBe(false);
+});
+
+it("T21 確定応答消失時は自動再送せず、セッションが交代していたら旧画面を破棄する", async () => {
+  const app = setup();
+  virtualBrowser();
+  app.reply(session);
+  app.reply({ room: null });
+  await app.client.start();
+  for (const current of [session, { ...session, sessionId: "new" }]) {
+    app.reply({ challenge: "once" });
+    app.reply({}, 503);
+    app.reply(current);
+    await app.client.run({ type: "registerPasskey" });
+    expect(app.requests.at(-1)).toEqual({ path: "/api/session", body: { type: "resume" } });
+    expect(app.state.session).toEqual(current === session ? session : null);
+  }
+  expect(app.requests).toHaveLength(8);
+});
+
+it("T13 招待からのログインで確定応答が失われても、再試行や更新で招待に戻れる", async () => {
+  for (const committed of [false, true]) {
+    const app = setup();
+    virtualBrowser();
+    vi.stubGlobal("location", new URL(`http://localhost:8787/#invite=${token}`));
+    app.reply({}, 401);
+    await app.client.start();
+    app.reply({ challenge: "one" });
+    app.reply({}, 503);
+    const current = { ...session, registered: true };
+    app.reply(committed ? current : {}, committed ? 200 : 401);
+    if (committed) app.reply({ preview });
+    await app.client.run({ type: "loginPasskey" });
+    if (!committed) {
+      expect(app.state.session).toBeNull();
+      expect(app.state.error).not.toBe("");
+      app.reply({ challenge: "two" });
+      app.reply(current);
+      app.reply({ preview });
+      await app.client.run({ type: "loginPasskey" });
+    }
+    expect(app.state.session).toEqual(current);
+    expect(app.state.preview).toEqual(preview);
+  }
+});
+
+it("T13 未ログインからの認証で新規ゲストを作らず招待を引き継ぐ", async () => {
+  const app = setup(`#invite=${token}`);
+  const credentials = virtualBrowser();
+  vi.stubGlobal("location", new URL(`http://localhost:8787/#invite=${token}`));
+  app.reply({}, 401);
+  await app.client.start();
+  app.reply({ challenge: "login" });
+  app.reply({ ...session, registered: true });
+  app.reply({ preview });
+  await app.client.run({ type: "loginPasskey" });
+  expect(credentials.get).toHaveBeenCalledOnce();
+  expect(app.requests[1]).toEqual({
+    path: "/api/passkey",
+    body: { type: "login", sessionId: null },
+  });
+  expect(app.state.preview).toEqual(preview);
+  expect(app.requests).toHaveLength(4);
+});
+
 const rename = { type: "rename", nickname: "新しい名前" } as const;
 
 it("名前変更は本人のセッションに一度だけ送り、成功を確認して反映する", async () => {

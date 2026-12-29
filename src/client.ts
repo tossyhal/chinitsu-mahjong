@@ -2,10 +2,16 @@ import { createBoardChannel, type BoardChannelState } from "./board/channel";
 import type { ConfirmedInput, SurrenderInput } from "./board/protocol";
 import type { GameMode, LobbyCommand, RoomPreview, RoomView } from "./lobby/protocol";
 import { isStatistics, type StatisticsState } from "./lobby/statistics";
+import { passkeysAvailable, usePasskey } from "./passkeys";
 import { isMatchResult, sameMatchResult, type FinishedMatch } from "./result/protocol";
 
 export type State = {
-  session: { nickname: string; nicknameVersion: number; sessionId: string } | null;
+  session: {
+    nickname: string;
+    nicknameVersion: number;
+    sessionId: string;
+    registered?: boolean;
+  } | null;
   room: RoomView | null;
   invitation: { token: string; code: string } | null;
   preview: RoomPreview | null;
@@ -36,7 +42,12 @@ function readSession(data: Record<string, unknown>) {
     nicknameVersion < 0
   )
     throw new Error();
-  return { nickname, nicknameVersion, sessionId };
+  return {
+    nickname,
+    nicknameVersion,
+    sessionId,
+    ...(data.registered === true && { registered: true }),
+  };
 }
 
 function isGameMode(value: unknown): value is GameMode {
@@ -338,11 +349,94 @@ export function createClient(onState: (state: State) => void) {
     });
   }
 
-  async function run(command: LobbyCommand) {
+  async function authenticate(type: "registerPasskey" | "loginPasskey") {
+    const { session } = state;
+    const register = type === "registerPasskey";
+    if (
+      state.room ||
+      state.preview ||
+      state.finished ||
+      !passkeysAvailable() ||
+      (register && (!session || session.registered))
+    )
+      return;
+    closeStatistics();
+    request = { controller: new AbortController(), type };
+    const { signal } = request.controller;
+    update({ busy: true, error: "" });
+    const start = {
+      type: register ? "register" : "login",
+      sessionId: session?.sessionId ?? null,
+    } as const;
+    let submitted = false;
+    try {
+      const options = await post("/api/passkey", start, signal, "no-store");
+      signal.throwIfAborted();
+      const proof = await usePasskey(start.type, options, signal);
+      submitted = true;
+      const next = readSession(
+        await post("/api/passkey", { ...start, ...proof }, signal, "no-store"),
+      );
+      signal.throwIfAborted();
+      if (!next.registered || next.sessionId === start.sessionId) throw new Error();
+      update({ session: next, ended: null });
+    } catch (error) {
+      if (signal.aborted) return;
+      const status = error instanceof Response ? error.status : 0;
+      const uncertain = submitted && (!status || status >= 500);
+      if (status === 401) {
+        reset({ session: null, error: "セッションが変わりました。更新してください。" });
+        return;
+      }
+      if (uncertain && session) {
+        // 確定後に応答だけを失った場合、失効したセッションで操作を続けない。
+        try {
+          const current = readSession(
+            await post("/api/session", { type: "resume" }, signal, "no-store"),
+          );
+          if (current.sessionId === start.sessionId) {
+            update({ error: "パスキーの手続きが完了しませんでした。もう一度お試しください。" });
+            return;
+          }
+        } catch {
+          if (signal.aborted) return;
+        }
+        reset({
+          session: null,
+          error: "結果を確認できませんでした。更新し、必要ならパスキーでログインしてください。",
+        });
+        return;
+      }
+      if (!uncertain) {
+        if (status === 429) update({ error: "少し待ってからもう一度お試しください。" });
+        else if (register && submitted && (status === 400 || status === 409))
+          update({
+            error:
+              "登録できませんでした。端末に保存されたパスキーは使えない場合があります。登録状況を確認してください。",
+          });
+        else if (status === 409)
+          update({ error: "着席中、または状態が変わったため手続きできません。更新してください。" });
+        else update({ error: "パスキーの手続きを完了できませんでした。" });
+        return;
+      }
+    } finally {
+      if (!signal.aborted) {
+        request = null;
+        update({ busy: false });
+      }
+    }
+    // 未ログイン時の応答消失でも、招待は残して初期表示をやり直す。認証自体は再送しない。
+    await run({ type: "refresh" });
+    if (!state.session && !state.error)
+      update({ error: "ログインを確認できません。もう一度お試しください。" });
+  }
+
+  async function run(command: LobbyCommand): Promise<void> {
     if (disposed || state.busy) return;
     const { type } = command;
     const { room, preview, session } = state;
     if (state.finished?.status === "pending" && type !== "refresh") return;
+    if (type === "registerPasskey" || type === "loginPasskey") return authenticate(type);
     if (type === "cancelPreview") {
       invite = null;
       update({ preview: null, error: "" });

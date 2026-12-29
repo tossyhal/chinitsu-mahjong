@@ -1,7 +1,8 @@
 import { authenticateGuest, createGuest, renameGuest, type Guest } from "./accounts/guests.ts";
+import { hasPasskey } from "./accounts/passkeys.ts";
 import { playerStatistics } from "./accounts/statistics.ts";
 
-const MAX_BODY_BYTES = 2048;
+export const passkeyOrigin = "http://localhost:8787";
 
 export function reply(
   status: number,
@@ -18,21 +19,26 @@ export function sameOrigin(request: Request) {
   const url = new URL(request.url);
   const site = request.headers.get("Sec-Fetch-Site");
   return (
-    (url.protocol === "https:" || url.origin === "http://127.0.0.1:8787") &&
+    (url.protocol === "https:" ||
+      url.origin === "http://127.0.0.1:8787" ||
+      url.origin === passkeyOrigin) &&
     request.headers.get("Origin") === url.origin &&
     (site === null || site === "same-origin")
   );
 }
 
-export async function command(request: Request): Promise<Response | Record<string, unknown>> {
+export async function command(
+  request: Request,
+  maxBytes = 2048,
+): Promise<Response | Record<string, unknown>> {
   if (request.method !== "POST") return reply(405);
   if (!sameOrigin(request) || request.headers.get("X-Chinitsu") !== "1") return reply(403);
   const mime = request.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();
   if (mime !== "application/json" || request.headers.has("Content-Encoding")) return reply(415);
   if (new URL(request.url).search || !request.body) return reply(400);
-  if (Number(request.headers.get("Content-Length")) > MAX_BODY_BYTES) return reply(413);
+  if (Number(request.headers.get("Content-Length")) > maxBytes) return reply(413);
   const reader = request.body.getReader();
-  const buffer = new Uint8Array(MAX_BODY_BYTES);
+  const buffer = new Uint8Array(maxBytes);
   let length = 0;
   try {
     for (;;) {
@@ -67,8 +73,18 @@ export async function statistics(request: Request, db: D1Database | undefined): 
   return summary ? reply(200, summary) : reply(401);
 }
 
-function sessionView({ nickname, nicknameVersion, sessionId, generation, expiresAt }: Guest) {
-  return { nickname, nicknameVersion, sessionId, generation, expiresAt };
+export function sessionView(
+  { nickname, nicknameVersion, sessionId, generation, expiresAt }: Guest,
+  registered = false,
+) {
+  return {
+    nickname,
+    nicknameVersion,
+    sessionId,
+    generation,
+    expiresAt,
+    ...(registered && { registered }),
+  };
 }
 
 export async function session(request: Request, db: D1Database | undefined): Promise<Response> {
@@ -88,21 +104,22 @@ export async function session(request: Request, db: D1Database | undefined): Pro
   try {
     const now = Date.now();
     const current = await authenticateGuest(db, request.headers.get("Cookie"), now);
-    if (rename) {
-      if (!current || current.sessionId !== sessionId) return reply(401);
-      if (input.nicknameVersion !== current.nicknameVersion) return reply(409);
-      if (nickname === current.nickname) return reply(200, sessionView(current));
-      const nicknameVersion = Date.now();
-      if (nicknameVersion - current.nicknameVersion < 5_000) return reply(429);
-      const result = await renameGuest(db, current, nickname, nicknameVersion);
-      if (result === "invalid") return reply(400);
-      if (result !== "renamed") return reply(409);
-      return reply(200, sessionView({ ...current, nickname, nicknameVersion }));
+    if (register) {
+      if (current) return reply(409);
+      const result = await createGuest(db, nickname, now);
+      return result ? reply(201, sessionView(result.guest), result.cookie) : reply(400);
     }
-    if (!register) return current ? reply(200, sessionView(current)) : reply(401);
-    if (current) return reply(409);
-    const result = await createGuest(db, nickname, now);
-    return result ? reply(201, sessionView(result.guest), result.cookie) : reply(400);
+    if (!current || (rename && current.sessionId !== sessionId)) return reply(401);
+    if (rename && input.nicknameVersion !== current.nicknameVersion) return reply(409);
+    const registered = await hasPasskey(db, current);
+    if (!rename || nickname === current.nickname)
+      return reply(200, sessionView(current, registered));
+    const nicknameVersion = Date.now();
+    if (nicknameVersion - current.nicknameVersion < 5_000) return reply(429);
+    const result = await renameGuest(db, current, nickname, nicknameVersion);
+    if (result === "invalid") return reply(400);
+    if (result !== "renamed") return reply(409);
+    return reply(200, sessionView({ ...current, nickname, nicknameVersion }, registered));
   } catch {
     return reply(503);
   }

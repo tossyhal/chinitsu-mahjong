@@ -36,6 +36,18 @@ async function tokenHash(token: string) {
   return new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)));
 }
 
+export async function newSession(now: number) {
+  const token = Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+  return {
+    sessionId: crypto.randomUUID(),
+    expiresAt: now + maxAge * 1000,
+    hash: await tokenHash(token),
+    cookie: `${cookieName}=${token}; Max-Age=${maxAge}; Path=/; Secure; HttpOnly; SameSite=Strict`,
+  };
+}
+
 export async function createGuest(
   db: GuestDatabase,
   nickname: unknown,
@@ -43,32 +55,22 @@ export async function createGuest(
 ): Promise<{ guest: Guest; cookie: string } | null> {
   if (!validNickname(nickname)) return null;
 
+  const { sessionId, expiresAt, hash, cookie } = await newSession(now);
   const guest = {
     playerId: crypto.randomUUID(),
     nickname,
     nicknameVersion: 0,
-    sessionId: crypto.randomUUID(),
+    sessionId,
     generation: 1,
-    expiresAt: now + maxAge * 1000,
+    expiresAt,
   };
-  const token = Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
   await db
     .prepare(
       `INSERT INTO new_guests (player_id, nickname, session_id, generation, expires_at, token_hash)
        VALUES (?, ?, ?, ?, ?, ?)`,
     )
-    .bind(
-      guest.playerId,
-      guest.nickname,
-      guest.sessionId,
-      guest.generation,
-      guest.expiresAt,
-      await tokenHash(token),
-    )
+    .bind(guest.playerId, guest.nickname, sessionId, guest.generation, expiresAt, hash)
     .run();
-  const cookie = `${cookieName}=${token}; Max-Age=${maxAge}; Path=/; Secure; HttpOnly; SameSite=Strict`;
   return { guest, cookie };
 }
 

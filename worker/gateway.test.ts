@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { authenticateGuest, createGuest, renameGuest } from "./accounts/guests.ts";
 import gateway from "./index";
 
+vi.mock("./accounts/passkeys.ts", () => ({ hasPasskey: async () => false }));
 vi.mock("./accounts/guests.ts", () => ({
   authenticateGuest: vi.fn(),
   createGuest: vi.fn(),

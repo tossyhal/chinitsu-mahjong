@@ -1,5 +1,6 @@
 import { nextRecoveryBatch } from "./accounts/recovery.ts";
 import { reply, session, statistics } from "./gateway.ts";
+import { passkey } from "./passkey-gateway.ts";
 import { connect, roomCommand } from "./room-gateway.ts";
 
 type Env = { DB: D1Database };
@@ -25,6 +26,7 @@ export default {
   fetch(request: Request, env?: Env, ctx?: ExecutionContext): Response | Promise<Response> {
     const path = new URL(request.url).pathname;
     if (path === "/api/session") return session(request, env?.DB);
+    if (path === "/api/passkey") return passkey(request, env?.DB).catch(() => reply(503));
     if (path === "/api/statistics") return statistics(request, env?.DB).catch(() => reply(503));
     if (path === "/api/room" || path === "/api/socket") {
       if (!env?.DB || !ctx) return reply(503);
