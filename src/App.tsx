@@ -2,6 +2,7 @@ import { createSignal, onCleanup, onMount, Show } from "solid-js";
 import { SurrenderBoard } from "./board/SurrenderBoard";
 import { createClient, type State } from "./client";
 import { Lobby } from "./lobby/Lobby";
+import { passkeysAvailable } from "./passkeys";
 import { Result } from "./result/Result";
 
 export default function App() {
@@ -41,6 +42,7 @@ export default function App() {
                     </Show>
                     <Lobby
                       session={current().session}
+                      passkeysAvailable={passkeysAvailable()}
                       room={current().room}
                       invitation={current().invitation}
                       preview={current().preview}

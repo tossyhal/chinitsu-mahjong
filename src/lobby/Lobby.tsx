@@ -86,6 +86,51 @@ export function RenameForm(props: {
   );
 }
 
+export function PasskeyConfirmationForm(props: {
+  type: "registerPasskey" | "loginPasskey";
+  registered: boolean;
+  disabled: boolean;
+  onRegisterInstead: () => void;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <section class="lobby-section" aria-labelledby="passkey-heading">
+      <h2 id="passkey-heading">
+        {props.type === "registerPasskey" ? "パスキーを登録" : "アカウントの切り替え"}
+      </h2>
+      <div class="lobby-confirm" role="group" aria-label="操作の確認">
+        <Switch>
+          <Match when={props.type === "registerPasskey"}>
+            <p>
+              すべてのパスキーを失うとログインや再認証ができません。予備のパスキーも登録してください。
+            </p>
+          </Match>
+          <Match when={props.type === "loginPasskey"}>
+            <p>現在のアカウントの戦績は移動・統合されません。</p>
+            <Show when={!props.registered}>
+              <p>パスキー未登録のゲストには戻れなくなる場合があります。</p>
+            </Show>
+          </Match>
+        </Switch>
+        <div class="lobby-actions">
+          <button type="button" disabled={props.disabled} onClick={props.onCancel}>
+            取消
+          </button>
+          <Show when={props.type === "loginPasskey" && !props.registered}>
+            <button type="button" disabled={props.disabled} onClick={props.onRegisterInstead}>
+              今のゲストに登録して残す
+            </button>
+          </Show>
+          <button type="button" disabled={props.disabled} onClick={props.onConfirm}>
+            {props.type === "registerPasskey" ? "登録を確定" : "了承して切り替える"}
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export function Lobby(props: LobbyProps) {
   const [state, setState] = createSignal(initialInteraction);
   const [nickname, setNickname] = createSignal("");
@@ -98,6 +143,7 @@ export function Lobby(props: LobbyProps) {
   const disabled = () => props.busy || state().pending !== null;
   const context = (): LobbyContext => ({
     session: props.session,
+    passkeysAvailable: props.passkeysAvailable,
     room: props.room,
     preview: props.preview,
     busy: props.busy,
@@ -114,7 +160,9 @@ export function Lobby(props: LobbyProps) {
     const connected = props.connected;
     setState((previous) => {
       const next = transition(previous, { type: "sync" }, current).state;
-      return connected ? next : { ...next, confirmation: null };
+      return !connected && next.confirmation && "roomKey" in next.confirmation
+        ? { ...next, confirmation: null }
+        : next;
     });
   });
 
@@ -145,6 +193,7 @@ export function Lobby(props: LobbyProps) {
     if (
       !disabled() &&
       !state().rename &&
+      !state().confirmation &&
       props.session &&
       !props.room &&
       !props.preview &&
@@ -152,6 +201,11 @@ export function Lobby(props: LobbyProps) {
     )
       props.onOpenStatistics();
   }
+
+  const passkeyConfirmation = () => {
+    const confirmation = state().confirmation;
+    return confirmation && "key" in confirmation ? confirmation : null;
+  };
 
   async function copyInvitation() {
     const value = url();
@@ -235,6 +289,24 @@ export function Lobby(props: LobbyProps) {
                 ゲストで始める
               </button>
             </form>
+            <Show
+              when={
+                props.passkeysAvailable &&
+                !props.room &&
+                !props.preview &&
+                props.statistics.status === "closed"
+              }
+            >
+              <div class="lobby-code-form">
+                <button
+                  type="button"
+                  disabled={disabled()}
+                  onClick={() => dispatch({ type: "request", command: { type: "loginPasskey" } })}
+                >
+                  パスキーでログイン
+                </button>
+              </div>
+            </Show>
           </section>
         </Match>
         <Match when={roomKey(props.room)} keyed>
@@ -457,6 +529,28 @@ export function Lobby(props: LobbyProps) {
             );
           }}
         </Match>
+        <Match when={passkeyConfirmation()} keyed>
+          {(confirmation) => {
+            const key = confirmation.key;
+            const current = () => passkeyConfirmation()?.key === key;
+            return (
+              <PasskeyConfirmationForm
+                type={confirmation.type}
+                registered={confirmation.registered === true}
+                disabled={disabled()}
+                onRegisterInstead={() => {
+                  if (current()) dispatch({ type: "registerInstead", key });
+                }}
+                onConfirm={() => {
+                  if (current()) dispatch({ type: "confirmPasskey", key });
+                }}
+                onCancel={() => {
+                  if (current()) dispatch({ type: "cancel" });
+                }}
+              />
+            );
+          }}
+        </Match>
         <Match when={props.session}>
           <section class="lobby-section" aria-labelledby="create-heading">
             <h2 id="create-heading">対局を始める</h2>
@@ -530,13 +624,40 @@ export function Lobby(props: LobbyProps) {
             </form>
             <div class="lobby-code-form">
               <h3>設定</h3>
-              <button
-                type="button"
-                disabled={disabled()}
-                onClick={() => dispatch({ type: "openRename" })}
-              >
-                名前を変更
-              </button>
+              <div class="lobby-actions">
+                <button
+                  type="button"
+                  disabled={disabled()}
+                  onClick={() => dispatch({ type: "openRename" })}
+                >
+                  名前を変更
+                </button>
+                <Show when={props.passkeysAvailable}>
+                  <Show
+                    when={props.session?.registered}
+                    fallback={
+                      <button
+                        type="button"
+                        disabled={disabled()}
+                        onClick={() =>
+                          dispatch({ type: "request", command: { type: "registerPasskey" } })
+                        }
+                      >
+                        パスキーを登録
+                      </button>
+                    }
+                  >
+                    <span>パスキー登録済み</span>
+                  </Show>
+                  <button
+                    type="button"
+                    disabled={disabled()}
+                    onClick={() => dispatch({ type: "request", command: { type: "loginPasskey" } })}
+                  >
+                    既存アカウントに切り替える
+                  </button>
+                </Show>
+              </div>
             </div>
           </section>
         </Match>

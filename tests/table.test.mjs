@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { device } from "./passkey.mjs";
 
 const origin = "http://127.0.0.1:8787";
 const directory = mkdtempSync(join(tmpdir(), "chinitsu-table-"));
@@ -116,12 +117,12 @@ after(() => {
   rmSync(directory, { recursive: true, force: true });
 });
 
-async function post(path, body, cookie = "", status = 200) {
-  const response = await fetch(`${origin}/api/${path}`, {
+async function post(path, body, cookie = "", status = 200, base = origin) {
+  const response = await fetch(`${base}/api/${path}`, {
     method: "POST",
     redirect: "error",
     headers: {
-      Origin: origin,
+      Origin: base,
       "Content-Type": "application/json",
       "X-Chinitsu": "1",
       Cookie: cookie,
@@ -132,15 +133,102 @@ async function post(path, body, cookie = "", status = 200) {
   return response;
 }
 
+test("T13/T21 パスキーの登録・復帰・切替と中断、本人確認失敗、再送、失効を実通信で検査する", async () => {
+  const local = "http://localhost:8787";
+  const session = (body, cookie = "", status = 200) => post("session", body, cookie, status, local);
+  const pass = (body, cookie = "", status = 200) => post("passkey", body, cookie, status, local);
+  const pair = (response) => response.headers.get("Set-Cookie").split(";", 1)[0];
+  const resume = { type: "resume" };
+  const issued = await session({ type: "guest", nickname: "登録" }, "", 201);
+  const original = await issued.json();
+  const register = { type: "register", sessionId: original.sessionId };
+  const options = await (await pass(register, pair(issued))).json();
+  assert.equal(options.rp.id, "localhost");
+  assert.equal(options.authenticatorSelection.residentKey, "required");
+  assert.equal(options.authenticatorSelection.userVerification, "required");
+  await pass(register, pair(issued), 429);
+  assert.deepEqual(await (await session(resume, pair(issued))).json(), original);
+  const key = device(options.user.id);
+  const proof = {
+    ...register,
+    challenge: options.challenge,
+    response: key.create(options.challenge),
+  };
+  const registered = await pass(proof, pair(issued));
+  const account = await registered.json();
+  assert.equal(account.registered, true);
+  assert.equal(account.generation, original.generation + 1);
+  assert.equal(account.nickname, original.nickname);
+  assert.ok(!("playerId" in account) && !("userHandle" in account));
+  await pass(proof, pair(issued), 401);
+  await session(resume, pair(issued), 401);
+  await pass(register, pair(registered), 401);
+  await pass({ ...register, sessionId: account.sessionId }, pair(registered), 409);
+
+  const login = { type: "login", sessionId: null };
+  for (const invalid of [
+    { origin: "https://other.example" },
+    { rp: "other.example" },
+    { verified: false },
+  ]) {
+    const start = await pass(login);
+    const { challenge } = await start.json();
+    const attempt = { ...login, challenge, response: key.get(challenge, invalid) };
+    const rejected = await pass(attempt, pair(start), 400);
+    assert.equal(rejected.headers.has("Set-Cookie"), false);
+    await pass({ ...attempt, response: key.get(challenge) }, pair(start), 400);
+  }
+  assert.deepEqual(await (await session(resume, pair(registered))).json(), account);
+  const fresh = await pass(login);
+  const { challenge } = await fresh.json();
+  const proof2 = { ...login, challenge, response: key.get(challenge) };
+  await pass(proof2, "", 400);
+  const restored = await pass(proof2, pair(fresh));
+  await pass(proof2, pair(fresh), 400);
+  await session(resume, pair(registered), 401);
+  assert.equal((await restored.json()).generation, account.generation + 1);
+
+  for (const valid of [false, true]) {
+    const other = await session({ type: "guest", nickname: "切替元" }, "", 201);
+    const source = await other.json();
+    const start = { type: "login", sessionId: source.sessionId };
+    const { challenge } = await (await pass(start, pair(other))).json();
+    const response = key.get(challenge);
+    if (!valid) response.response.signature = "invalid";
+    const result = await pass({ ...start, challenge, response }, pair(other), valid ? 200 : 400);
+    if (!valid) {
+      assert.deepEqual(await (await session(resume, pair(other))).json(), source);
+      await session(resume, pair(restored));
+    } else {
+      await session(resume, pair(other), 401);
+      await session(resume, pair(restored), 401);
+      const current = await (await session(resume, pair(result))).json();
+      assert.deepEqual(current, await result.json());
+      assert.equal(current.nickname, account.nickname);
+      const actor = client(pair(result), current.sessionId, local);
+      const { room } = await actor.call("create");
+      await pass({ type: "login", sessionId: current.sessionId }, pair(result), 409);
+      const ws = actor.connect(room.roomId);
+      const { connectionId } = await ws.next("lobby");
+      await actor.call("leave", { roomId: room.roomId, revision: room.revision, connectionId });
+      ws.close();
+    }
+  }
+});
+
 async function guest(nickname) {
   const registered = await post("session", { type: "guest", nickname }, "", 201);
   const cookie = registered.headers.get("Set-Cookie").split(";", 1)[0];
   const { sessionId } = await registered.json();
+  return client(cookie, sessionId, origin);
+}
+
+function client(cookie, sessionId, base) {
   const call = async (type, fields = {}, status = 200) =>
-    (await post("room", { type, sessionId, ...fields }, cookie, status)).json();
+    (await post("room", { type, sessionId, ...fields }, cookie, status, base)).json();
   function connect(roomId, previous = null) {
-    const ws = new WebSocket(`ws://127.0.0.1:8787/api/socket`, {
-      headers: { Origin: origin, Cookie: cookie },
+    const ws = new WebSocket(`${base.replace("http:", "ws:")}/api/socket`, {
+      headers: { Origin: base, Cookie: cookie },
       protocols: [
         "chinitsu-v1",
         `s.${sessionId}`,
@@ -177,13 +265,13 @@ async function guest(nickname) {
     return { next, close: () => ws.close(), send: (input) => ws.send(JSON.stringify(input)) };
   }
   async function statistics(fields = {}, status = 200) {
-    const response = await post("statistics", { sessionId, ...fields }, cookie, status);
+    const response = await post("statistics", { sessionId, ...fields }, cookie, status, base);
     assert.equal(response.headers.get("Cache-Control"), "no-store");
     return response.json();
   }
   async function session(type, fields = {}, status = 200) {
     const body = type === "resume" ? { type } : { type, sessionId, nicknameVersion: 0, ...fields };
-    const response = await post("session", body, cookie, status);
+    const response = await post("session", body, cookie, status, base);
     assert.equal(response.headers.has("Set-Cookie"), false);
     return response.json();
   }

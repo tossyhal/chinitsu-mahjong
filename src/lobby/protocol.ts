@@ -18,12 +18,14 @@ export type RoomView = {
 export type LobbyCommand =
   | { type: "guest"; nickname: string }
   | { type: "rename"; nickname: string }
+  | { type: "registerPasskey" | "loginPasskey" }
   | { type: "preview"; code: string }
   | { type: "create"; mode?: GameMode }
   | { type: "join" | "ready" | "leave" | "refresh" | "cancelPreview" };
 
 export type LobbyProps = {
-  session: { nickname: string } | null;
+  session: { nickname: string; registered?: boolean } | null;
+  passkeysAvailable?: boolean;
   room: RoomView | null;
   invitation: { token: string; code: string } | null;
   preview: RoomPreview | null;

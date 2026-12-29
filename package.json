@@ -9,6 +9,7 @@
     "check": "tsc --noEmit && tsc -p worker --noEmit && tsc -p worker/tsconfig.wasm.json --noEmit && oxlint --deny-warnings src worker engine-wasm tests cloudflare.config.ts vite.config.ts vitest.config.ts && oxfmt --check src worker tests engine-wasm/src/bridge.ts engine-wasm/tests/wasm.test.mjs cloudflare.config.ts vite.config.ts vitest.config.ts tsconfig.json package.json README.md"
   },
   "dependencies": {
+    "@simplewebauthn/server": "14.2.1",
     "solid-js": "^1.9.21"
   },
   "devDependencies": {
