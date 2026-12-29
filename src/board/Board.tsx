@@ -1,4 +1,16 @@
-import { createComputed, createMemo, createSignal, For, Show, Switch, Match } from "solid-js";
+import {
+  createComputed,
+  createMemo,
+  createSignal,
+  For,
+  Show,
+  Switch,
+  Match,
+  onCleanup,
+  onMount,
+} from "solid-js";
+import { loadInputSettings } from "../input-settings";
+import { createGesture } from "./gesture";
 import type { BoardSnapshot, ConfirmedInput, Rank, Seat } from "./protocol";
 import {
   decisionKey,
@@ -271,22 +283,51 @@ export function Board(props: {
     const board = props.snapshot.board;
     return board.status === "ongoing" || board.status === "draw_pending" ? board : undefined;
   };
-  let connectionEpoch = 0;
-  let previousConnection = props.connected;
+  const settings = loadInputSettings();
+  const [notice, setNotice] = createSignal("");
+  const gesture = createGesture(settings, setNotice);
+  const connected = createMemo(() => props.connected);
+  const renderId = createMemo(() => ({ key: key(), connected: connected() }));
+  createComputed(() => {
+    renderId();
+    gesture.restart();
+  });
 
   createComputed(() => {
     const snapshot = props.snapshot;
     const connected = props.connected;
-    if (connected !== previousConnection) {
-      connectionEpoch += 1;
-      previousConnection = connected;
-    }
-    setState((previous) => transition(previous, { type: "sync" }, snapshot, connected).state);
+    setState(
+      (previous) => transition(previous, { type: "sync" }, snapshot, connected, settings).state,
+    );
     setError("");
   });
 
+  onMount(() => {
+    let width = window.innerWidth;
+    const interrupt = () => {
+      gesture.restart();
+      dispatch({ type: "cancel", key: key() });
+    };
+    const resize = () => {
+      if (width !== window.innerWidth) interrupt();
+      width = window.innerWidth;
+    };
+    window.addEventListener("resize", resize);
+    window.addEventListener("orientationchange", interrupt);
+    window.addEventListener("blur", interrupt);
+    document.addEventListener("visibilitychange", interrupt);
+    onCleanup(() => {
+      gesture.cancel();
+      window.removeEventListener("resize", resize);
+      window.removeEventListener("orientationchange", interrupt);
+      window.removeEventListener("blur", interrupt);
+      document.removeEventListener("visibilitychange", interrupt);
+    });
+  });
+
   function dispatch(event: Event) {
-    const result = transition(state(), event, props.snapshot, props.connected);
+    gesture.cancel();
+    const result = transition(state(), event, props.snapshot, props.connected, settings);
     if (!result.effect) {
       setState(result.state);
       return;
@@ -318,8 +359,75 @@ export function Board(props: {
     }
   }
 
-  function dispatchFrom(epoch: number, event: Event) {
-    if (epoch === connectionEpoch) dispatch(event);
+  function dispatchFrom(
+    epoch: ReturnType<typeof renderId>,
+    event: Exclude<Event, { type: "sync" }>,
+  ) {
+    if (epoch !== renderId() || (event.type !== "cancel" && gesture.blocked())) return;
+    dispatch(event);
+  }
+
+  function DeclarationButton(button: {
+    label: string;
+    disabled: boolean;
+    applyMethod: boolean;
+    activate: () => void;
+  }) {
+    const hold = () => button.applyMethod && settings.declaration === "hold";
+    function clearSelection() {
+      const action = state().draft?.action;
+      if (action === "draw" || action === "discard") dispatch({ type: "cancel", key: key() });
+    }
+    function start(target: HTMLButtonElement, source: number | "Enter" | " ") {
+      if (gesture.blocked()) return;
+      clearSelection();
+      gesture.start(target, source, button.activate);
+    }
+    return (
+      <button
+        type="button"
+        disabled={button.disabled}
+        onClick={(event) => {
+          if (!button.applyMethod) return button.activate();
+          if (gesture.blocked()) return;
+          if (settings.declaration === "double") clearSelection();
+          gesture.click(event.currentTarget, button.activate);
+        }}
+        onPointerDown={(event) => {
+          if (!hold() || !event.isPrimary || event.button !== 0) return;
+          event.currentTarget.setPointerCapture(event.pointerId);
+          start(event.currentTarget, event.pointerId);
+        }}
+        onPointerMove={(event) => {
+          if (!hold()) return;
+          const { left, right, top, bottom } = event.currentTarget.getBoundingClientRect();
+          gesture.move(
+            event.pointerId,
+            event.clientX >= left &&
+              event.clientX < right &&
+              event.clientY >= top &&
+              event.clientY < bottom,
+          );
+        }}
+        onPointerUp={(event) => gesture.release(event.pointerId)}
+        onPointerCancel={(event) => gesture.release(event.pointerId)}
+        onLostPointerCapture={(event) => gesture.release(event.pointerId)}
+        onContextMenu={(event) => {
+          if (hold()) event.preventDefault();
+        }}
+        onKeyDown={(event) => {
+          if (!hold() || (event.key !== "Enter" && event.key !== " ")) return;
+          event.preventDefault();
+          if (!event.repeat) start(event.currentTarget, event.key);
+        }}
+        onKeyUp={(event) => {
+          if (event.key === "Enter" || event.key === " ") gesture.release(event.key);
+        }}
+        onBlur={(event) => gesture.blur(event.currentTarget)}
+      >
+        {button.label}
+      </button>
+    );
   }
 
   const selectable = (id: string) => {
@@ -371,67 +479,70 @@ export function Board(props: {
     <main
       class="temporary-board"
       onKeyDown={(event) => {
+        if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
         if (event.key === "Escape") dispatch({ type: "cancel", key: key() });
       }}
     >
-      <header class="board-header">
-        <div>
-          <h1>仮対局盤</h1>
-          <p>二人対戦・動作検証用</p>
-        </div>
-        <p class="board-connection" role="status">
-          {props.connected ? "接続中" : "切断中・操作できません"}
-        </p>
-      </header>
-      <div class="board-table-info">
-        <Show when={props.snapshot.mode}>{(mode) => <span>{modeNames[mode()]}</span>}</Show>
-        <Show when={handLabel()}>{(label) => <span>{label()}</span>}</Show>
-        <span>山 {props.snapshot.board.wallRemaining}枚</span>
-        <span>{props.snapshot.board.honba}本場</span>
-        <span>供託 {props.snapshot.board.deposits}本</span>
-        <Show when={props.snapshot.board.status === "ongoing" && props.snapshot.decision}>
-          <span>
-            {props.snapshot.decision?.seat === props.snapshot.board.seat
-              ? "あなたの判断"
-              : "相手の判断待ち"}
-          </span>
-        </Show>
-        <Show
-          when={
-            props.snapshot.board.status === "ongoing" &&
-            props.snapshot.board.phase.kind === "response" &&
-            props.snapshot.board.phase.riichiPending
-          }
-        >
-          <span>リーチ宣言牌への応答中</span>
-        </Show>
-        <Show when={props.snapshot.decision}>
-          {(decision) => (
+      <div class="board-view">
+        <header class="board-header">
+          <div>
+            <h1>仮対局盤</h1>
+            <p>二人対戦・動作検証用</p>
+          </div>
+          <p class="board-connection" role="status">
+            {props.connected ? "接続中" : "切断中・操作できません"}
+          </p>
+        </header>
+        <div class="board-table-info">
+          <Show when={props.snapshot.mode}>{(mode) => <span>{modeNames[mode()]}</span>}</Show>
+          <Show when={handLabel()}>{(label) => <span>{label()}</span>}</Show>
+          <span>山 {props.snapshot.board.wallRemaining}枚</span>
+          <span>{props.snapshot.board.honba}本場</span>
+          <span>供託 {props.snapshot.board.deposits}本</span>
+          <Show when={props.snapshot.board.status === "ongoing" && props.snapshot.decision}>
             <span>
-              判断期限 {new Date(decision().deadline).toLocaleTimeString("ja-JP")}
-              （通信遅延による差があります）
+              {props.snapshot.decision?.seat === props.snapshot.board.seat
+                ? "あなたの判断"
+                : "相手の判断待ち"}
             </span>
+          </Show>
+          <Show
+            when={
+              props.snapshot.board.status === "ongoing" &&
+              props.snapshot.board.phase.kind === "response" &&
+              props.snapshot.board.phase.riichiPending
+            }
+          >
+            <span>リーチ宣言牌への応答中</span>
+          </Show>
+          <Show when={props.snapshot.decision}>
+            {(decision) => (
+              <span>
+                判断期限 {new Date(decision().deadline).toLocaleTimeString("ja-JP")}
+                （通信遅延による差があります）
+              </span>
+            )}
+          </Show>
+        </div>
+        <Show when={kanDeclaration()} keyed>
+          {(phase) => (
+            <div class="board-control-line" aria-label="加槓宣言牌">
+              <span>
+                {phase.declarer === props.snapshot.board.seat ? "自分" : "相手"}の加槓宣言牌
+              </span>
+              <ReadonlyTile rank={phase.rank} kanDeclaration />
+            </div>
           )}
         </Show>
+        <PublicPlayer snapshot={props.snapshot} seat={otherSeat()} label="相手" />
+        <PublicPlayer snapshot={props.snapshot} seat={props.snapshot.board.seat} label="自分" />
+        <Settlement snapshot={props.snapshot} />
       </div>
-      <Show when={kanDeclaration()} keyed>
-        {(phase) => (
-          <div class="board-control-line" aria-label="加槓宣言牌">
-            <span>
-              {phase.declarer === props.snapshot.board.seat ? "自分" : "相手"}の加槓宣言牌
-            </span>
-            <ReadonlyTile rank={phase.rank} kanDeclaration />
-          </div>
-        )}
-      </Show>
-      <PublicPlayer snapshot={props.snapshot} seat={otherSeat()} label="相手" />
-      <PublicPlayer snapshot={props.snapshot} seat={props.snapshot.board.seat} label="自分" />
-      <Settlement snapshot={props.snapshot} />
-      <Show when={JSON.stringify([key(), props.connected])} keyed>
+      <Show when={renderId()} keyed>
         <Show when={handBoard()} keyed>
           {(board) => {
-            const renderKey = key();
-            const epoch = connectionEpoch;
+            const epoch = renderId();
+            const renderKey = epoch.key;
             return (
               <section class="board-hand" aria-label="自分の手牌">
                 <div class="board-hand-heading">
@@ -479,28 +590,26 @@ export function Board(props: {
           }}
         </Show>
       </Show>
-      <Show when={JSON.stringify([key(), props.connected])} keyed>
-        {(_rendered) => {
-          const renderKey = key();
-          const epoch = connectionEpoch;
+      <Show when={renderId()} keyed>
+        {(epoch) => {
+          const renderKey = epoch.key;
           return (
             <section class="board-controls" aria-label="対局操作">
               <div class="board-actions">
                 <For each={actions}>
                   {([action, label]) => (
-                    <button
-                      type="button"
+                    <DeclarationButton
+                      label={label}
+                      applyMethod={action === "tsumo" || action === "ron"}
                       disabled={state().sent || !allowed()[action]}
-                      onClick={() =>
+                      activate={() =>
                         dispatchFrom(epoch, { type: "action", key: renderKey, action })
                       }
-                    >
-                      {label}
-                    </button>
+                    />
                   )}
                 </For>
               </div>
-              <div class="board-control-line">
+              <div class="board-control-line board-wall">
                 <button
                   type="button"
                   disabled={state().sent || (!allowed().draw && !allowed().pass)}
@@ -515,11 +624,20 @@ export function Board(props: {
                   {allowed().pass ? "見送り" : "山を押して見送り・摸牌"}
                 </button>
                 <span aria-live="polite">
-                  {state().sent
-                    ? "受付結果を待っています"
-                    : state().draft?.action === "discard"
-                      ? "同じ牌をもう一度押して打牌"
-                      : ""}
+                  {notice() ||
+                    (state().sent
+                      ? "受付結果を待っています"
+                      : state().draft?.action === "discard"
+                        ? "同じ牌をもう一度押して打牌"
+                        : state().draft?.action === "draw"
+                          ? "山をもう一度押して摸牌"
+                          : settings.declaration === "hold"
+                            ? `宣言は${settings.holdMs / 1000}秒長押し`
+                            : settings.declaration === "double"
+                              ? "宣言はダブルタップ"
+                              : settings.declaration === "immediate"
+                                ? "宣言は即時確定"
+                                : "")}
                 </span>
               </div>
               <Show when={props.snapshot.decision?.phase === "declaration"}>
@@ -534,15 +652,14 @@ export function Board(props: {
                   </span>
                   <For each={additionalActions.slice(0, 2)}>
                     {([action, label]) => (
-                      <button
-                        type="button"
+                      <DeclarationButton
+                        label={label}
+                        applyMethod={true}
                         disabled={state().sent || !allowed()[action]}
-                        onClick={() =>
+                        activate={() =>
                           dispatchFrom(epoch, { type: "action", key: renderKey, action })
                         }
-                      >
-                        {label}
-                      </button>
+                      />
                     )}
                   </For>
                 </div>
@@ -575,105 +692,113 @@ export function Board(props: {
                   </For>
                 </div>
               </Show>
-              <Show when={state().draft?.action === "kan"}>
-                <div class="board-confirm" role="dialog" aria-label="カンの種類を選択">
-                  <strong>カンの種類を選択</strong>
-                  <div class="board-confirm-actions">
-                    <Show when={allowed().openKan}>
+              <div class="board-draft">
+                <Show when={state().draft?.action === "kan"}>
+                  <div class="board-confirm" role="dialog" aria-label="カンの種類を選択">
+                    <strong>カンの種類を選択</strong>
+                    <div class="board-confirm-actions">
+                      <Show when={allowed().openKan}>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            dispatchFrom(epoch, {
+                              type: "action",
+                              key: renderKey,
+                              action: "openKan",
+                            })
+                          }
+                        >
+                          大明槓
+                        </button>
+                      </Show>
+                      <Show when={allowed().closedKan}>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            dispatchFrom(epoch, {
+                              type: "action",
+                              key: renderKey,
+                              action: "closedKan",
+                            })
+                          }
+                        >
+                          暗槓
+                        </button>
+                      </Show>
+                      <Show when={allowed().addedKan}>
+                        <For each={props.snapshot.board.players[props.snapshot.board.seat].melds}>
+                          {(meld, index) => (
+                            <Show when={meld.kind === "pon"}>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  dispatchFrom(epoch, {
+                                    type: "addedKan",
+                                    key: renderKey,
+                                    ponId: String(index()),
+                                  })
+                                }
+                              >
+                                加槓 {meld.tiles.map(tileName).join("・")}
+                              </button>
+                            </Show>
+                          )}
+                        </For>
+                      </Show>
                       <button
                         type="button"
-                        onClick={() =>
-                          dispatchFrom(epoch, { type: "action", key: renderKey, action: "openKan" })
-                        }
+                        onClick={() => dispatchFrom(epoch, { type: "cancel", key: renderKey })}
                       >
-                        大明槓
+                        取消
                       </button>
-                    </Show>
-                    <Show when={allowed().closedKan}>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          dispatchFrom(epoch, {
-                            type: "action",
-                            key: renderKey,
-                            action: "closedKan",
-                          })
-                        }
-                      >
-                        暗槓
-                      </button>
-                    </Show>
-                    <Show when={allowed().addedKan}>
-                      <For each={props.snapshot.board.players[props.snapshot.board.seat].melds}>
-                        {(meld, index) => (
-                          <Show when={meld.kind === "pon"}>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                dispatchFrom(epoch, {
-                                  type: "addedKan",
-                                  key: renderKey,
-                                  ponId: String(index()),
-                                })
-                              }
-                            >
-                              加槓 {meld.tiles.map(tileName).join("・")}
-                            </button>
-                          </Show>
-                        )}
-                      </For>
-                    </Show>
-                    <button
-                      type="button"
-                      onClick={() => dispatchFrom(epoch, { type: "cancel", key: renderKey })}
-                    >
-                      取消
-                    </button>
+                    </div>
                   </div>
-                </div>
-              </Show>
-              <Show
-                when={
-                  state().draft &&
-                  state().draft?.action !== "discard" &&
-                  state().draft?.action !== "kan"
-                }
-              >
-                <div class="board-confirm" role="dialog" aria-label={`${draftName()}の確認`}>
-                  <div>
-                    <strong>{draftName()}</strong>
-                    <Show when={selectedPon()}>{(pon) => <span>　ポン {pon()}</span>}</Show>
-                    <Show when={needed() > 0}>
-                      <span>
-                        　選択 {state().draft?.tileIds.length} / {needed()}枚 {selectedNames()}
-                      </span>
-                    </Show>
-                  </div>
-                  <div class="board-confirm-actions">
-                    <button
-                      type="button"
-                      onClick={() => dispatchFrom(epoch, { type: "cancel", key: renderKey })}
-                    >
-                      取消
-                    </button>
-                    <button
-                      type="button"
-                      disabled={state().draft?.tileIds.length !== needed()}
-                      onClick={() => dispatchFrom(epoch, { type: "confirm", key: renderKey })}
-                    >
-                      {draftName()}を確定
-                    </button>
-                  </div>
-                </div>
-              </Show>
-              <Show when={state().draft?.action === "discard"}>
-                <button
-                  type="button"
-                  onClick={() => dispatchFrom(epoch, { type: "cancel", key: renderKey })}
+                </Show>
+                <Show
+                  when={
+                    state().draft &&
+                    state().draft?.action !== "discard" &&
+                    state().draft?.action !== "draw" &&
+                    state().draft?.action !== "kan"
+                  }
                 >
-                  選択を取消
-                </button>
-              </Show>
+                  <div class="board-confirm" role="dialog" aria-label={`${draftName()}の確認`}>
+                    <div>
+                      <strong>{draftName()}</strong>
+                      <Show when={selectedPon()}>{(pon) => <span>　ポン {pon()}</span>}</Show>
+                      <Show when={needed() > 0}>
+                        <span>
+                          　選択 {state().draft?.tileIds.length} / {needed()}枚 {selectedNames()}
+                        </span>
+                      </Show>
+                    </div>
+                    <div class="board-confirm-actions">
+                      <button
+                        type="button"
+                        onClick={() => dispatchFrom(epoch, { type: "cancel", key: renderKey })}
+                      >
+                        取消
+                      </button>
+                      <DeclarationButton
+                        label={`${draftName()}を確定`}
+                        applyMethod={needed() > 0}
+                        disabled={state().draft?.tileIds.length !== needed()}
+                        activate={() => dispatchFrom(epoch, { type: "confirm", key: renderKey })}
+                      />
+                    </div>
+                  </div>
+                </Show>
+                <Show
+                  when={state().draft?.action === "discard" || state().draft?.action === "draw"}
+                >
+                  <button
+                    type="button"
+                    onClick={() => dispatchFrom(epoch, { type: "cancel", key: renderKey })}
+                  >
+                    選択を取消
+                  </button>
+                </Show>
+              </div>
               <Show when={error()}>
                 <p class="board-error" role="alert">
                   {error()}

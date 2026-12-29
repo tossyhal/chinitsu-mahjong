@@ -1,7 +1,9 @@
+import { defaultInputSettings, type InputSettings } from "../input-settings";
 import type { BoardSnapshot, ConfirmedInput } from "./protocol";
 
 type DraftAction =
   | "discard"
+  | "draw"
   | "reach"
   | "tsumo"
   | "ron"
@@ -21,6 +23,7 @@ export type Draft =
 
 const tileCounts: Record<Draft["action"], number> = {
   discard: 1,
+  draw: 0,
   reach: 1,
   tsumo: 0,
   ron: 0,
@@ -56,7 +59,7 @@ export type Event =
   | {
       type: "action";
       key: string;
-      action: Exclude<DraftAction, "discard"> | "draw" | "pass";
+      action: Exclude<DraftAction, "discard"> | "pass";
     }
   | { type: "addedKan"; key: string; ponId: string }
   | { type: "confirm"; key: string };
@@ -191,6 +194,7 @@ export function transition(
   event: Event,
   snapshot: BoardSnapshot,
   connected: boolean,
+  settings: Omit<InputSettings, "holdMs"> = defaultInputSettings,
 ): { state: Interaction; effect?: Effect } {
   const key = decisionKey(snapshot);
   const receipt = receiptKey(snapshot);
@@ -225,7 +229,18 @@ export function transition(
   if (event.type === "cancel") return { state: { ...state, draft: null } };
   if (event.type === "action") {
     if (!allowed[event.action]) return { state };
-    if (event.action === "draw" || event.action === "pass") {
+    if (event.action === "draw" && settings.draw === 2 && state.draft?.action !== "draw") {
+      return { state: { ...state, draft: { action: "draw", tileIds: [] } } };
+    }
+    if (
+      event.action === "draw" ||
+      event.action === "pass" ||
+      (settings.declaration !== "dialog" &&
+        (event.action === "tsumo" ||
+          event.action === "ron" ||
+          event.action === "tenpai" ||
+          event.action === "noten"))
+    ) {
       return {
         state: { ...state, draft: null, sent: true, sentAction: event.action },
         effect: { action: { type: event.action }, tileIds: [] },
@@ -244,7 +259,13 @@ export function transition(
   }
   if (event.type === "confirm") {
     const draft = state.draft;
-    if (!draft || draft.action === "discard" || draft.action === "kan" || !allowed[draft.action])
+    if (
+      !draft ||
+      draft.action === "discard" ||
+      draft.action === "draw" ||
+      draft.action === "kan" ||
+      !allowed[draft.action]
+    )
       return { state };
     if (draft.tileIds.length !== selectionCount(draft.action)) return { state };
     const action: Effect["action"] =
@@ -263,7 +284,7 @@ export function transition(
   const draft = state.draft;
   if (!draft || draft.action === "discard") {
     if (!allowed.discard || !discardAllowed(snapshot, event.id)) return { state };
-    if (draft?.tileIds[0] === event.id) {
+    if (settings.discard === 1 || draft?.tileIds[0] === event.id) {
       return {
         state: { ...state, draft: null, sent: true, sentAction: "discard" },
         effect: { action: { type: "discard" }, tileIds: [event.id] },

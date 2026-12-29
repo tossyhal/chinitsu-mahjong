@@ -66,7 +66,7 @@
   background: #fff;
   color: #162d2b;
 }
-.temporary-lobby :is(button, input):focus-visible {
+.temporary-lobby :is(button, input, select, summary):focus-visible {
   outline: 3px solid #b33f23;
   outline-offset: 2px;
 }
@@ -127,6 +127,33 @@
 .lobby-invitation {
   padding-top: 0.75rem;
   border-top: 1px solid #b3c7c0;
+}
+.input-settings {
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid #b3c7c0;
+}
+.input-settings summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+.input-settings > p,
+.input-settings form,
+.input-settings-field + .input-settings-field {
+  margin-top: 0.75rem;
+}
+.input-settings select {
+  display: block;
+  width: 100%;
+  max-width: 24rem;
+  min-height: 44px;
+  margin-top: 0.35rem;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid #63847a;
+  border-radius: 4px;
+  background: #fff;
+  color: #162d2b;
+  font: inherit;
 }
 .lobby-players {
   margin: 0.75rem 0 0;
