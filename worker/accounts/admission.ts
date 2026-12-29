@@ -1,6 +1,6 @@
 interface AdmissionDatabase {
   prepare(sql: string): {
-    bind(...values: (string | number)[]): {
+    bind(...values: (string | number | null)[]): {
       first<T>(): Promise<T | null>;
     };
   };
@@ -51,5 +51,171 @@ export function hasCapacity(
     matchesLeft >= 1 &&
     tablesLeft >= 1 &&
     resources.every((r) => r.remaining - r.reserved >= r.perMatch)
+  );
+}
+
+export class CapacityUnavailable extends Error {
+  name = "CapacityUnavailable";
+}
+
+type CapacityRow = { day: number; starts: number; budget: string | null };
+
+type CapacityState = {
+  row: CapacityRow;
+  dailyLimit: number;
+  tableLimit: number | null;
+};
+
+const nonnegative = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+function capacityState(row: CapacityRow, now: number): CapacityState | null {
+  if (!nonnegative(now)) return null;
+  const day = Math.floor(now / 86_400_000);
+  if (!nonnegative(row.day) || !nonnegative(row.starts) || row.day > day) return null;
+  if (row.budget === null) return { row, dailyLimit: Number.MAX_SAFE_INTEGER, tableLimit: null };
+  if (typeof row.budget !== "string") return null;
+  let budget: unknown;
+  try {
+    budget = JSON.parse(row.budget);
+  } catch {
+    return null;
+  }
+  if (!budget || typeof budget !== "object") return null;
+  const data = budget as Record<string, unknown>;
+  if (
+    data.day !== day ||
+    !nonnegative(data.matches) ||
+    !nonnegative(data.tables) ||
+    !Array.isArray(data.resources) ||
+    data.resources.length === 0
+  )
+    return null;
+  const resources: Capacity["resources"][number][] = [];
+  for (const resource of data.resources) {
+    if (!resource || typeof resource !== "object") return null;
+    const { remaining, reserved, perMatch, perResume } = resource as Record<string, unknown>;
+    if (
+      !nonnegative(remaining) ||
+      !nonnegative(reserved) ||
+      !nonnegative(perMatch) ||
+      perMatch === 0 ||
+      !nonnegative(perResume)
+    )
+      return null;
+    resources.push({ remaining, reserved, perMatch, perResume });
+  }
+  // 日初の予算を開始数の上限に換算する。使用数と同時卓数は予約を書き込む文で照合する。
+  const dailyLimit = resources.reduce((limit, { remaining, reserved, perMatch }) => {
+    const usable = Math.max(0, remaining - reserved);
+    return Math.min(limit, Number(BigInt(usable) / BigInt(perMatch)));
+  }, data.matches);
+  const starts = row.day === day ? row.starts : 0;
+  const open = hasCapacity("start", {
+    matchesLeft: dailyLimit - starts,
+    tablesLeft: data.tables,
+    resources,
+  });
+  return { row, dailyLimit: open ? dailyLimit : 0, tableLimit: data.tables };
+}
+
+export const admissibleCapacity = `EXISTS (
+  SELECT 1 FROM admission_capacity c WHERE c.id = 1 AND c.budget IS ? AND c.day <= ?
+    AND (CASE WHEN c.day = ? THEN c.starts ELSE 0 END) < ?
+    AND (c.budget IS NULL OR (SELECT count(DISTINCT room_id) FROM seat_reservations) <= ?)
+)`;
+
+export function capacityBindings(state: CapacityState, now: number, ownTable: boolean) {
+  const day = Math.floor(now / 86_400_000);
+  const tableLimit = state.tableLimit === null ? null : state.tableLimit - (ownTable ? 0 : 1);
+  return [state.row.budget, day, day, state.dailyLimit, tableLimit] as const;
+}
+
+export async function createCapacity(
+  db: AdmissionDatabase,
+  now: number,
+): Promise<CapacityState | null> {
+  const row = await db
+    .prepare("SELECT day, starts, budget FROM admission_capacity WHERE id = 1")
+    .bind()
+    .first<CapacityRow>();
+  const state = row && capacityState(row, now);
+  return state?.dailyLimit ? state : null;
+}
+
+type StartSeat = { startDay: number | null; startHost: string | null };
+
+async function startState(
+  db: AdmissionDatabase,
+  roomId: string,
+  hostReservationId: string,
+  visitorReservationId: string,
+  now: number,
+) {
+  const row = await db
+    .prepare(
+      `SELECT c.day, c.starts, c.budget, b.start_day AS startDay, b.start_host AS startHost
+       FROM admission_capacity c JOIN seat_reservations b ON b.room_id = ?
+       JOIN seat_reservations a ON a.room_id = b.room_id
+       WHERE c.id = 1 AND b.reservation_id = ? AND b.seat = 'B' AND b.confirmed = 1
+         AND a.reservation_id = ? AND a.seat = 'A' AND a.confirmed = 1`,
+    )
+    .bind(roomId, visitorReservationId, hostReservationId)
+    .first<CapacityRow & StartSeat>();
+  if (!row) return null;
+  const capacity = capacityState(row, now);
+  return capacity && { ...capacity, seat: { startDay: row.startDay, startHost: row.startHost } };
+}
+
+export async function admitStart(
+  db: AdmissionDatabase,
+  roomId: string,
+  hostReservationId: string,
+  visitorReservationId: string,
+  now: number,
+): Promise<boolean> {
+  const state = await startState(db, roomId, hostReservationId, visitorReservationId, now);
+  if (!state) return false;
+  const { seat } = state;
+  const day = Math.floor(now / 86_400_000);
+  if (
+    seat.startDay !== null &&
+    (!nonnegative(seat.startDay) ||
+      seat.startDay > day ||
+      seat.startDay > state.row.day ||
+      (seat.startDay === state.row.day && state.row.starts === 0))
+  )
+    return false;
+  if (seat.startDay === day && seat.startHost === hostReservationId) return true;
+  if (state.dailyLimit === 0) return false;
+  const started = await db
+    .prepare(
+      `UPDATE seat_reservations SET start_day = ?, start_host = ?
+       WHERE room_id = ? AND reservation_id = ? AND seat = 'B' AND confirmed = 1
+         AND start_day IS ? AND start_host IS ?
+         AND EXISTS (SELECT 1 FROM seat_reservations a WHERE a.room_id = ?
+           AND a.reservation_id = ? AND a.seat = 'A' AND a.confirmed = 1)
+         AND ${admissibleCapacity}
+       RETURNING reservation_id`,
+    )
+    .bind(
+      day,
+      hostReservationId,
+      roomId,
+      visitorReservationId,
+      seat.startDay,
+      seat.startHost,
+      roomId,
+      hostReservationId,
+      ...capacityBindings(state, now, true),
+    )
+    .first();
+  if (started) return true;
+  const current = await startState(db, roomId, hostReservationId, visitorReservationId, now);
+  return (
+    current?.seat.startDay === day &&
+    current.seat.startHost === hostReservationId &&
+    current.row.day === day &&
+    current.row.starts > 0
   );
 }

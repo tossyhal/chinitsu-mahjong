@@ -1,4 +1,4 @@
-import { admit } from "./accounts/admission.ts";
+import { admit, CapacityUnavailable } from "./accounts/admission.ts";
 import { authenticateGuest } from "./accounts/guests.ts";
 import {
   createRoom,
@@ -66,10 +66,15 @@ export async function roomCommand(request: Request, db: D1Database, ctx: Executi
   if (type === "create") {
     if (mode !== "deathmatch" && mode !== "east" && mode !== "half") return reply(400);
     if (!(await admit(db, playerId, "create", now))) return reply(429);
-    const result = await createRoom(db, guest, now, mode);
-    if (!result) return reply(409);
-    seat = result.reservation;
-    invitation = { code: result.code, token: result.token };
+    try {
+      const result = await createRoom(db, guest, now, mode);
+      if (!result) return reply(409);
+      seat = result.reservation;
+      invitation = { code: result.code, token: result.token };
+    } catch (error) {
+      if (error instanceof CapacityUnavailable) return reply(503, { error: "capacity" });
+      throw error;
+    }
   } else if (type === "preview" || type === "join") {
     if (!invite || !(await admit(db, playerId, "invite", now))) return reply(429);
     if (type === "preview") {
@@ -105,6 +110,12 @@ export async function roomCommand(request: Request, db: D1Database, ctx: Executi
       ),
     }),
   );
+  if (
+    type === "ready" &&
+    response.status === 503 &&
+    response.headers.get("X-Chinitsu-Admission") === "closed"
+  )
+    return reply(503, { error: "capacity" });
   if (type === "refresh" && response.status === 409 && !(await currentSeat(db, playerId))) {
     // 席の取得から卓への到着までに終局・清掃や別端末への交代が完了し得る。
     const current = await authenticateGuest(db, request.headers.get("Cookie"), Date.now());

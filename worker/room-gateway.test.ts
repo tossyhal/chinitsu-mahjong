@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { CapacityUnavailable } from "./accounts/admission.ts";
 import { authenticateGuest } from "./accounts/guests.ts";
 import { finishedNotice } from "./accounts/finished.ts";
 import { invalidNotice } from "./accounts/invalid.ts";
@@ -14,7 +15,10 @@ vi.mock("./accounts/seats.ts", () => ({
   previewRoom: vi.fn(),
   reserveSeat: vi.fn(),
 }));
-vi.mock("./accounts/admission.ts", () => ({ admit: vi.fn(async () => true) }));
+vi.mock("./accounts/admission.ts", () => ({
+  admit: vi.fn(async () => true),
+  CapacityUnavailable: class extends Error {},
+}));
 
 const guest = {
   playerId: "internal",
@@ -96,6 +100,25 @@ describe("部屋の形式", () => {
     ).toBe(400);
     expect(vi.mocked(createRoom).mock.calls.length).toBe(count);
   });
+});
+
+it("T22 作成・開始の枠不足だけを通信障害と区別し、残量や内部エラーを返さない", async () => {
+  vi.mocked(createRoom).mockRejectedValueOnce(new CapacityUnavailable());
+  const limited = await post({ type: "create" });
+  expect(limited.status).toBe(503);
+  expect(await limited.json()).toEqual({ error: "capacity" });
+  expect(getByName).not.toHaveBeenCalled();
+  vi.mocked(createRoom).mockRejectedValueOnce(new Error("private"));
+  expect(await (await post({ type: "create" })).json()).toEqual({ error: "request_failed" });
+  const ready = { type: "ready", roomId, revision: 1, connectionId: crypto.randomUUID() };
+  send.mockResolvedValueOnce(
+    new Response("private", { status: 503, headers: { "X-Chinitsu-Admission": "closed" } }),
+  );
+  const blocked = await post(ready);
+  expect(blocked.status).toBe(503);
+  expect(await blocked.json()).toEqual({ error: "capacity" });
+  send.mockResolvedValueOnce(new Response("private", { status: 503 }));
+  expect(await (await post(ready)).json()).toEqual({ error: "request_failed" });
 });
 
 describe("卓への接続", () => {

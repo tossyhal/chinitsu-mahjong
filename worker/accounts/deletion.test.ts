@@ -54,6 +54,7 @@ function setup(path = ":memory:", includeDeletion = true) {
     db.exec(readFileSync(new URL(`./${name}.sql`, import.meta.url), "utf8"));
   }
   if (includeDeletion) migrate(db);
+  db.exec(readFileSync(new URL("./capacity.sql", import.meta.url), "utf8"));
   return db;
 }
 

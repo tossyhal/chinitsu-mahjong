@@ -8,6 +8,7 @@ import {
   roomHasSeats,
   type Reservation,
 } from "../accounts/seats.ts";
+import { admitStart } from "../accounts/admission.ts";
 import type { RecoveryReservation } from "../accounts/recovery.ts";
 import {
   activeSeatSession,
@@ -358,6 +359,13 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
         revision: command.revision,
       });
       if (step.kind === "rejected") return blocked();
+      // starting を保存した後の復旧は新規受付ではない。枠は両席の準備が揃った時だけ確保する。
+      if (step.kind === "starting") {
+        const { A, B } = step.lobby.members;
+        if (!B) return blocked();
+        if (!(await admitStart(this.env.DB, roomId, A.reservationId, B.reservationId, at)))
+          return new Response(null, { status: 503, headers: { "X-Chinitsu-Admission": "closed" } });
+      }
       room.lobby = step.lobby;
       if (step.kind !== "ignored") await this.saveRoom(room);
       if (type === "leave") {

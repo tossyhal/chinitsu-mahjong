@@ -26,6 +26,7 @@ function setup(path = ":memory:", migrated = true) {
     db.exec(readFileSync(new URL(`./${name}.sql`, import.meta.url), "utf8"));
   }
   if (migrated) db.exec(readFileSync(new URL("./room-mode.sql", import.meta.url), "utf8"));
+  db.exec(readFileSync(new URL("./capacity.sql", import.meta.url), "utf8"));
   return db;
 }
 
@@ -41,7 +42,7 @@ function sqlite(db: DatabaseSync, loseReply = false) {
             },
             async first<T>() {
               const row = statement.get(...values);
-              if (loseReply) throw new Error("reply lost");
+              if (loseReply && !sql.trimStart().startsWith("SELECT")) throw new Error("reply lost");
               return row ? ({ ...row } as T) : null;
             },
           };
