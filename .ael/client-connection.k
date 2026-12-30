@@ -2,8 +2,22 @@ import ael.impl
 import ael.ref
 
 impl.Bind(ref.component("client")) {
-    code = [impl.symbol("createClient", "src/client.ts")]
-    verified_by = [impl.file("src/client.test.tsx", "模擬HTTPとWebSocketでゲスト、招待、待機から盤面への接続、切断・終了と破棄を確認する。")]
+    code = [
+        impl.symbol("createClient", "src/client.ts"),
+        impl.symbol("readSession", "src/client-session.ts"),
+        impl.symbol("roomFrom", "src/client-session.ts"),
+        impl.symbol("stale", "src/client-session.ts"),
+        impl.symbol("invalidEnding", "src/client-session.ts"),
+        impl.symbol("post", "src/client-session.ts"),
+        impl.symbol("createAccountCommands", "src/client-operations.ts"),
+        impl.symbol("rotatedSession", "src/client-operations.ts"),
+        impl.symbol("passkeySlots", "src/client-operations.ts"),
+        impl.symbol("deletionOutcome", "src/client-operations.ts")
+    ]
+    verified_by = [
+        impl.file("src/client.test.tsx", "模擬HTTPとWebSocketでゲスト、招待、待機から盤面への接続、切断・終了と破棄を確認する。"),
+        impl.file("src/client-lifecycle.test.tsx", "Checks listener ownership, synchronous filtering, disconnect and retry handling, and account request lifecycle.")
+    ]
 }
 
 impl.Bind(ref.requirement("t10")) {

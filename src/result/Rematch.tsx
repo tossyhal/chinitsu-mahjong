@@ -1,4 +1,5 @@
 import { createEffect, createSignal, Match, onCleanup, Show, Switch } from "solid-js";
+import { modeLabels } from "../modes";
 import type { RematchView } from "./rematch-state";
 
 export type RematchProps = {
@@ -10,12 +11,6 @@ export type RematchProps = {
   onRefresh: () => void;
   onLobby: () => void;
 };
-
-const modeLabels = {
-  deathmatch: "デスマッチ",
-  east: "東風戦",
-  half: "半荘戦",
-} as const;
 
 export function Rematch(props: RematchProps) {
   const [now, setNow] = createSignal(Date.now());

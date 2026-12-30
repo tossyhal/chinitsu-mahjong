@@ -7,6 +7,7 @@ impl.Bind(ref.component("client")) {
         impl.file("public/guest-check.html", "ゲストの安全確認中にだけ外部スクリプトを読み込むための専用文書。")
         impl.file("src/lobby/Lobby.tsx", "ゲストの新規発行時だけ安全確認を行い、失敗時は再試行できるようにする。公開βでは発行前に保持期限を示す。")
         impl.file("src/client.ts", "安全確認の結果はゲスト発行のヘッダーだけに送る。βのAPI・接続世代を試遊と分ける。")
+        impl.symbol("apiPath", "src/client-session.ts")
         impl.file("vite.config.ts", "βの通信経路を使うかどうかだけをビルド時に渡す。")
     ]
     verified_by = [

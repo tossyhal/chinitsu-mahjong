@@ -2,7 +2,13 @@ import ael.impl
 import ael.ref
 
 impl.Bind(ref.component("client")) {
-    code = [impl.symbol("createBoardChannel", "src/board/channel.ts")]
+    code = [
+        impl.symbol("createBoardChannel", "src/board/channel.ts"),
+        impl.symbol("snapshot", "src/board/snapshot.ts"),
+        impl.symbol("permissions", "src/board/permissions.ts"),
+        impl.symbol("discardAllowed", "src/board/permissions.ts"),
+        impl.symbol("sharedActionResolved", "src/board/permissions.ts")
+    ]
     verified_by = [impl.file("src/board/channel.test.tsx", "模擬ソケットで確定、再同期、再送、失効と不正形式を検証する。")]
 }
 

@@ -208,6 +208,9 @@
         "worker/room-gateway.test.ts": {
           "content_hash": "30f42edf677f50cb64afcf6074c68c0eab12cfec4bcc50549398b71e84c67670"
         },
+        "worker/seat-protocol.test.ts": {
+          "content_hash": "aa5341b79cc56d290b0be6e91e4d4897418dc724eab07a16fd239776971582d0"
+        },
         "worker/table/hand.wasm.test.mts": {
           "content_hash": "3acc4c99c97c689cd0205b8aadf9d14a4754636ba7cd4c0431a7bc0074a40c22"
         },
@@ -732,6 +735,18 @@
           "file": "src/board/Board.tsx",
           "signature_hash": "c45c21e966a4676dd7879f4c3e6ae9a966fbe2ae8d23ae3e174da3bf51c7eee8"
         },
+        "src::board::BoardTiles::Melds": {
+          "file": "src/board/BoardTiles.tsx",
+          "signature_hash": "1caf5047e887f1fc290c276989b18fa7f7431cd9a641a8b0d17078a8e0277e50"
+        },
+        "src::board::BoardTiles::ReadonlyTile": {
+          "file": "src/board/BoardTiles.tsx",
+          "signature_hash": "ed09c28c7fd65f3c3b794f99b83c406e2137676159b876abfcac8d33a532542f"
+        },
+        "src::board::Settlement::Settlement": {
+          "file": "src/board/Settlement.tsx",
+          "signature_hash": "eb1c545dc33f530f85226563b1bd68a0ad50f55b850a87b51f0008b9fc65af4b"
+        },
         "src::board::SurrenderBoard::SurrenderBoard": {
           "file": "src/board/SurrenderBoard.tsx",
           "signature_hash": "aceee5f6b75e06075309c45a4f3f009f0d3637adecbabb15ace08682fc0819d1"
@@ -740,33 +755,89 @@
           "file": "src/board/channel.ts",
           "signature_hash": "53cefb32f8de2239df5135d617924eb14be17f884fa1fa618d8f1747116910f8"
         },
+        "src::board::permissions::discardAllowed": {
+          "file": "src/board/permissions.ts",
+          "signature_hash": "971cc66313a45f053ed8dd51b3c694a8e8d356eac4db4905343af879cae6ce2b"
+        },
+        "src::board::permissions::permissions": {
+          "file": "src/board/permissions.ts",
+          "signature_hash": "bfd9711c62dc8921f93e6eeb9b8194c2f77526799ee985bba2866f919c19bfb5"
+        },
+        "src::board::permissions::sharedActionResolved": {
+          "file": "src/board/permissions.ts",
+          "signature_hash": "ce1b013472f01754786681bf3c70603e6f524f137533072bf4f31edf58b71c94"
+        },
+        "src::board::snapshot::snapshot": {
+          "file": "src/board/snapshot.ts",
+          "signature_hash": "c5cbbc2f12beb9a7afc008a43bfe67d5631a077e2e80c2ab9d91f85b36930161"
+        },
         "src::board::surrender::surrenderTransition": {
           "file": "src/board/surrender.ts",
           "signature_hash": "e70c745030e7f20b1032fb897953d42845642a5a131893761cfb5e46191578ff"
+        },
+        "src::client-operations::createAccountCommands": {
+          "file": "src/client-operations.ts",
+          "signature_hash": "3a6923a0e6a329c8cc8d4327e6ddd8dc3e513a8135a1165ccff19887272bb274"
+        },
+        "src::client-operations::deletionOutcome": {
+          "file": "src/client-operations.ts",
+          "signature_hash": "241a908c16f5504ccabc604e94f6eb27608dbb9a18704483fbd6319f7a14ebb6"
+        },
+        "src::client-operations::passkeySlots": {
+          "file": "src/client-operations.ts",
+          "signature_hash": "aaeb5abab50ef761540ef7cabae74627e9f9322a1a9b1d0f7385e073ff20b321"
+        },
+        "src::client-operations::rotatedSession": {
+          "file": "src/client-operations.ts",
+          "signature_hash": "de02c8e4a2a335f7b3c6d236d79ca6a7a684eade4e0b8586d0d5615b54e654c8"
+        },
+        "src::client-session::apiPath": {
+          "file": "src/client-session.ts",
+          "signature_hash": "85f33815d0a6e1b46b4da71f1adba1491db94f429544a480f27fd9cd27539cb7"
+        },
+        "src::client-session::invalidEnding": {
+          "file": "src/client-session.ts",
+          "signature_hash": "57378ebfbb2fc723c5e527ad6ae805970ea8393cae2af641a4e86d02d11b7ae4"
+        },
+        "src::client-session::post": {
+          "file": "src/client-session.ts",
+          "signature_hash": "0a4c72ca5b45ea14937c766113b14483b080c446338a4128766e054fee43c3ad"
+        },
+        "src::client-session::readSession": {
+          "file": "src/client-session.ts",
+          "signature_hash": "b9d1e95aa2f0fb41292acf142540b43cb5dac26471168fd22c05e7a36a8a78db"
+        },
+        "src::client-session::roomFrom": {
+          "file": "src/client-session.ts",
+          "signature_hash": "8b5e16d6bba7cc94dd33f0df8229c1c0ce2708470e3230553e756aa4475d19ac"
+        },
+        "src::client-session::stale": {
+          "file": "src/client-session.ts",
+          "signature_hash": "a1799fe4817d3a3166ecd9203fe952ac67bcedc4c4381def612af90980802082"
         },
         "src::client::createClient": {
           "file": "src/client.ts",
           "signature_hash": "e5ca473eaa339ab7023e1027d93c1e7fd69fdcfa111170c111ba20d3f1116f1e"
         },
-        "src::lobby::Lobby::AccountDeletionForm": {
-          "file": "src/lobby/Lobby.tsx",
+        "src::lobby::AccountDeletionForm::AccountDeletionForm": {
+          "file": "src/lobby/AccountDeletionForm.tsx",
           "signature_hash": "262ab31db48af27301519e0fc735aea00981bfebe29def998e8d903f2d470191"
+        },
+        "src::lobby::AccountPanels::PasskeyConfirmationForm": {
+          "file": "src/lobby/AccountPanels.tsx",
+          "signature_hash": "546a5879664b816f1fed3b54d09e23068890dc00a139ca87bbcb23267b9ae775"
+        },
+        "src::lobby::AccountPanels::PasskeyManagementPanel": {
+          "file": "src/lobby/AccountPanels.tsx",
+          "signature_hash": "04e49da861c48b3f5642b2486cfbccbac2ecbc95381ce6147e79967ab8761a82"
+        },
+        "src::lobby::AccountPanels::RenameForm": {
+          "file": "src/lobby/AccountPanels.tsx",
+          "signature_hash": "57ffde280c9ff92ae8d25eb9f31af42df0cae8f431a09bd692dfb5cc9c4f9a55"
         },
         "src::lobby::Lobby::Lobby": {
           "file": "src/lobby/Lobby.tsx",
           "signature_hash": "17c204abeebc838d24cd7aaad544668a9e0f8f35c7f75883b19d7de2798f4c61"
-        },
-        "src::lobby::Lobby::PasskeyConfirmationForm": {
-          "file": "src/lobby/Lobby.tsx",
-          "signature_hash": "546a5879664b816f1fed3b54d09e23068890dc00a139ca87bbcb23267b9ae775"
-        },
-        "src::lobby::Lobby::PasskeyManagementPanel": {
-          "file": "src/lobby/Lobby.tsx",
-          "signature_hash": "04e49da861c48b3f5642b2486cfbccbac2ecbc95381ce6147e79967ab8761a82"
-        },
-        "src::lobby::Lobby::RenameForm": {
-          "file": "src/lobby/Lobby.tsx",
-          "signature_hash": "57ffde280c9ff92ae8d25eb9f31af42df0cae8f431a09bd692dfb5cc9c4f9a55"
         },
         "src::lobby::StatisticsPanel::Statistics": {
           "file": "src/lobby/StatisticsPanel.tsx",
@@ -783,6 +854,10 @@
         "src::lobby::turnstile::verifyGuest": {
           "file": "src/lobby/turnstile.ts",
           "signature_hash": "33744c58a94f0793cf7602882d48c9fb05afdf1dc88c30e7f54580cd2402ad92"
+        },
+        "src::modes::modeLabels": {
+          "file": "src/modes.ts",
+          "signature_hash": "0373b83ddc8238ae5c79ba580d96a543efad49b42348adf4427f2170192dcb54"
         },
         "src::passkeys::passkeysAvailable": {
           "file": "src/passkeys.ts",
@@ -841,6 +916,9 @@
         },
         "src/board/surrender-channel.test.tsx": {
           "content_hash": "ae0d2b1b39432a4b8e786f03b3bfa73b33d2dc5caeec831c5c29444181042fa8"
+        },
+        "src/client-lifecycle.test.tsx": {
+          "content_hash": "be6edcb480c4e2a13f9cfbe9340059c8772ce763fde0eb42cf6b7d79de3601bf"
         },
         "src/client.test.tsx": {
           "content_hash": "930bb321142ef1eca8bda222a1e108705106a6069a03405e3998323985519ff6"
@@ -1434,6 +1512,9 @@
         }
       },
       "verifier_files": {
+        "worker/seat-protocol.test.ts": {
+          "content_hash": "aa5341b79cc56d290b0be6e91e4d4897418dc724eab07a16fd239776971582d0"
+        },
         "worker/table/deadlines.test.ts": {
           "content_hash": "a0a42b94e1aabc6bdb8c1c65048c760979e3b972b040af736052d13d2d0099e1"
         },
@@ -1539,6 +1620,9 @@
         }
       },
       "verifier_files": {
+        "worker/seat-protocol.test.ts": {
+          "content_hash": "aa5341b79cc56d290b0be6e91e4d4897418dc724eab07a16fd239776971582d0"
+        },
         "worker/table/lobby.test.ts": {
           "content_hash": "63adbe6bb421405c6e6e084f5fb652174c2e243e1a3d79cfd62678289eea128b"
         },
