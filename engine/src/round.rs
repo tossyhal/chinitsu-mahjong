@@ -184,6 +184,13 @@ pub enum Action {
     AddedKan { tile: Tile, pon: usize },
 }
 
+enum Response {
+    Pass,
+    Chi([Tile; 2]),
+    Pon([Tile; 2]),
+    OpenKan([Tile; 3]),
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Phase {
     Discard {
@@ -251,10 +258,28 @@ pub struct FinalBalances {
     pub bankrupt: Option<Seat>,
 }
 
-/// Distribute remaining deposits at match end, without deciding the match winner.
-/// Inputs must be in 1,000-point units and conserve 200,000 points with deposits.
-/// `bankrupt` is determined from the settled balances before distributing deposits.
-pub fn finalize(mut points: [i32; 2], deposits: u16) -> Result<FinalBalances, Error> {
+pub(crate) struct ValidatedBalances {
+    final_points: [i32; 2],
+    bankrupt: Option<Seat>,
+}
+
+impl ValidatedBalances {
+    pub(crate) fn bankrupt(&self) -> Option<Seat> {
+        self.bankrupt
+    }
+
+    pub(crate) fn finalize(self) -> FinalBalances {
+        FinalBalances {
+            points: self.final_points,
+            bankrupt: self.bankrupt,
+        }
+    }
+}
+
+pub(crate) fn validate_balances(
+    points: [i32; 2],
+    deposits: u16,
+) -> Result<ValidatedBalances, Error> {
     if deposits > 200
         || points.iter().any(|point| point % 1_000 != 0)
         || points.iter().all(|&point| point < 0)
@@ -269,27 +294,33 @@ pub fn finalize(mut points: [i32; 2], deposits: u16) -> Result<FinalBalances, Er
     } else {
         None
     };
-    match points[0].cmp(&points[1]) {
-        std::cmp::Ordering::Greater => {
-            points[0] = points[0]
-                .checked_add(i32::from(deposits) * 1_000)
-                .ok_or(Error::InvalidBalances)?;
-        }
-        std::cmp::Ordering::Less => {
-            points[1] = points[1]
-                .checked_add(i32::from(deposits) * 1_000)
-                .ok_or(Error::InvalidBalances)?;
-        }
+    let total = i32::from(deposits) * 1_000;
+    let awards = match points[0].cmp(&points[1]) {
+        std::cmp::Ordering::Greater => [total, 0],
+        std::cmp::Ordering::Less => [0, total],
         std::cmp::Ordering::Equal => {
             if !deposits.is_multiple_of(2) {
                 return Err(Error::InvalidBalances);
             }
-            let share = i32::from(deposits) * 500;
-            points[0] = points[0].checked_add(share).ok_or(Error::InvalidBalances)?;
-            points[1] = points[1].checked_add(share).ok_or(Error::InvalidBalances)?;
+            [total / 2; 2]
         }
+    };
+    // Validate the projected award without changing a continuing settlement.
+    let mut final_points = points;
+    for (point, award) in final_points.iter_mut().zip(awards) {
+        *point = point.checked_add(award).ok_or(Error::InvalidBalances)?;
     }
-    Ok(FinalBalances { points, bankrupt })
+    Ok(ValidatedBalances {
+        final_points,
+        bankrupt,
+    })
+}
+
+/// Distribute remaining deposits at match end, without deciding the match winner.
+/// Inputs must be in 1,000-point units and conserve 200,000 points with deposits.
+/// `bankrupt` is determined from the settled balances before distributing deposits.
+pub fn finalize(points: [i32; 2], deposits: u16) -> Result<FinalBalances, Error> {
+    validate_balances(points, deposits).map(ValidatedBalances::finalize)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -531,22 +562,26 @@ impl Round {
         tile: Tile,
         riichi_pending: bool,
     ) -> Result<(), Error> {
-        let selected: &[Tile] = match &action {
+        let response = match action {
             Action::Ron => {
                 self.ron(actor, tile);
                 return Ok(());
             }
-            Action::Pass => &[],
-            Action::Chi(tiles) | Action::Pon(tiles) => tiles,
-            Action::OpenKan(tiles) if self.kan_available() => tiles,
+            Action::Pass => Response::Pass,
+            Action::Chi(tiles) => {
+                self.check_response_selection(actor, &tiles)?;
+                Response::Chi(tiles)
+            }
+            Action::Pon(tiles) => {
+                self.check_response_selection(actor, &tiles)?;
+                Response::Pon(tiles)
+            }
+            Action::OpenKan(tiles) if self.kan_available() => {
+                self.check_response_selection(actor, &tiles)?;
+                Response::OpenKan(tiles)
+            }
             _ => return Err(Error::WrongSeatOrPhase),
         };
-        if !selected.is_empty() {
-            if self.wall.is_empty() || self.player(actor).riichi.is_some() {
-                return Err(Error::WrongSeatOrPhase);
-            }
-            self.player(actor).check_selection(selected)?;
-        }
         if riichi_pending {
             if self.players[discarder.index()].waits().is_empty() {
                 self.chombo(discarder, ChomboReason::NotenRiichi);
@@ -564,20 +599,26 @@ impl Round {
             self.round_deposits[discarder.index()] = true;
         }
         self.players[actor.index()].miss_ron(tile);
-        match action {
-            Action::Pass => {
+        match response {
+            Response::Pass => {
                 if self.wall.is_empty() {
                     self.phase = Phase::Ended(Outcome::ExhaustiveDraw);
                 } else {
                     self.draw(actor, DrawSource::Normal);
                 }
             }
-            Action::Chi(selected) => self.claim(actor, discarder, tile, selected, MeldKind::Chi),
-            Action::Pon(selected) => self.claim(actor, discarder, tile, selected, MeldKind::Pon),
-            Action::OpenKan(selected) => self.open_kan(actor, discarder, tile, selected),
-            _ => unreachable!(),
+            Response::Chi(selected) => self.claim(actor, discarder, tile, selected, MeldKind::Chi),
+            Response::Pon(selected) => self.claim(actor, discarder, tile, selected, MeldKind::Pon),
+            Response::OpenKan(selected) => self.open_kan(actor, discarder, tile, selected),
         }
         Ok(())
+    }
+
+    fn check_response_selection(&self, actor: Seat, selected: &[Tile]) -> Result<(), Error> {
+        if self.wall.is_empty() || self.player(actor).riichi.is_some() {
+            return Err(Error::WrongSeatOrPhase);
+        }
+        self.player(actor).check_selection(selected)
     }
 
     fn claim(
@@ -613,22 +654,33 @@ impl Round {
             self.chombo(actor, ChomboReason::InvalidCall);
             return;
         }
+        self.move_claimed_tiles(actor, discarder, tile, &selected, kind);
+        self.record_call();
+        self.phase = Phase::Discard {
+            seat: actor,
+            forbidden,
+        };
+    }
+
+    fn move_claimed_tiles(
+        &mut self,
+        actor: Seat,
+        discarder: Seat,
+        tile: Tile,
+        selected: &[Tile],
+        kind: MeldKind,
+    ) {
         self.players[discarder.index()]
             .river
             .last_mut()
             .unwrap()
             .claimed = true;
         let player = &mut self.players[actor.index()];
-        player.remove_selected(&selected);
-        player.melds.push(Meld {
-            kind,
-            tiles: vec![tile, selected[0], selected[1]],
-        });
-        self.record_call();
-        self.phase = Phase::Discard {
-            seat: actor,
-            forbidden,
-        };
+        player.remove_selected(selected);
+        let mut tiles = Vec::with_capacity(selected.len() + 1);
+        tiles.push(tile);
+        tiles.extend_from_slice(selected);
+        player.melds.push(Meld { kind, tiles });
     }
 
     fn record_call(&mut self) {

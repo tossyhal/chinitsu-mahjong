@@ -13,30 +13,30 @@ impl.Bind(ref.component("accounts")) {
         impl.file("worker/accounts/next-hand.sql", "両席の予約に対応する局間受付と次局数を一括で記録し、開始とは別に日付を更新する。")
         impl.file("worker/accounts/capacity.sql", "日次の開始受付数と予約ごとの計上を一括で更新する。")
     ]
-    verified_by = [impl.file("worker/accounts/capacity-errors.test.ts", "Checks distinct guest, room and rematch error matching rules.")]
+    verified_by = [impl.file("worker/accounts/capacity-errors.test.ts", "ゲスト・待機室・再戦の容量エラー判定規則が互いに区別されることを検査する。")]
 }
 
 impl.Bind(ref.component("accounts")) {
     owns = [impl.glob(".mise/tasks/db-local"), impl.glob("worker/accounts/migrations.txt"), impl.glob("worker/accounts/migrations.ts"), impl.glob("tests/account-fixtures.ts")]
     code = [
-        impl.file("worker/accounts/migrations.txt", "Lists migrations in application order.")
+        impl.file("worker/accounts/migrations.txt", "移行SQLファイルを適用順に列挙する。")
         impl.symbol("loadMigrations", "worker/accounts/migrations.ts")
         impl.symbol("stageMigrations", "worker/accounts/migrations.ts")
-        impl.file(".mise/tasks/db-local", "Stages the local migrations before invoking the local D1 command.")
-        impl.file("tests/account-fixtures.ts", "Applies ordered stages and adapts SQLite for account tests.")
+        impl.file(".mise/tasks/db-local", "ローカルD1コマンドの実行前にローカル用の移行ファイルを一時配置する。")
+        impl.file("tests/account-fixtures.ts", "アカウント試験向けに段階的な移行の適用とSQLiteアダプターを提供する。")
     ]
     verified_by = [
-        impl.file("tests/account-fixtures.ts", "Provides the SQLite adapter and ordered migration fixture used by account tests.")
-        impl.file("worker/accounts/migrations.txt", "Provides the ordered migration data used by the fixture and staging tests.")
-        impl.file("worker/accounts/migrations.ts", "Provides the shared validation and staging helper exercised by the migration tests.")
-        impl.file("worker/accounts/migrations.test.ts", "Checks staging order, bytes, invalid inputs and distinct test migration stages.")
-        impl.file("worker/accounts/rematch.test.ts", "Exercises rematches with the local migration set.")
-        impl.file("worker/accounts/trial-budget.test.ts", "Exercises trial budget changes after local migrations.")
-        impl.file("worker/accounts/beta-capacity.test.ts", "Exercises beta capacity after trial budget migration.")
-        impl.file("worker/accounts/usage-guard.test.ts", "Exercises usage guard after beta capacity migration.")
-        impl.file("worker/accounts/beta-release.test.ts", "Exercises release after the preceding migration stages.")
-        impl.file("worker/accounts/guests.test.ts", "Exercises guest operations with the shared SQLite adapter.")
-        impl.file("tests/table.test.mjs", "Applies local migrations in the isolated table integration fixture.")
+        impl.file("tests/account-fixtures.ts", "アカウント試験で使うSQLiteアダプターと段階的な移行のフィクスチャを提供する。")
+        impl.file("worker/accounts/migrations.txt", "フィクスチャと一時配置の試験で使う適用順の移行一覧を提供する。")
+        impl.file("worker/accounts/migrations.ts", "移行試験で検査する共通の検証・一時配置ヘルパーを提供する。")
+        impl.file("worker/accounts/migrations.test.ts", "一時配置の順序・SQLバイト列・不正入力の拒否と試験用の段階別移行を検査する。")
+        impl.file("worker/accounts/rematch.test.ts", "ローカル移行を適用したSQLiteで再戦の処理を検証する。")
+        impl.file("worker/accounts/trial-budget.test.ts", "ローカル移行後の試遊予算の更新と上限判定を検証する。")
+        impl.file("worker/accounts/beta-capacity.test.ts", "試遊予算の移行後に公開βの受付上限と計上を検証する。")
+        impl.file("worker/accounts/usage-guard.test.ts", "公開βの上限移行後に利用量監視の受付制御を検証する。")
+        impl.file("worker/accounts/beta-release.test.ts", "先行する各移行段階の後に公開βの開始・再開条件を検証する。")
+        impl.file("worker/accounts/guests.test.ts", "共通のSQLiteアダプターを使ってゲスト登録・認証・名前変更を検証する。")
+        impl.file("tests/table.test.mjs", "隔離した卓の統合試験フィクスチャでローカル移行を適用する。")
     ]
 }
 

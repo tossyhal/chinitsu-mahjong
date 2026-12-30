@@ -14,13 +14,13 @@ impl.Bind(ref.flow("recovery")) {
     ]
     verified_by = [
         impl.file("worker/table/hand-storage.test.ts", "卓の削除失敗と応答消失を区別し、降参保存時の予約と結果の保持を検査する。")
-        impl.file("worker/table/completion.test.ts", "Checks retry scheduling, response loss, reconciliation and cleanup failures.")
+        impl.file("worker/table/completion.test.ts", "再試行の予約、応答消失、照合と清掃失敗時の挙動を検査する。")
         impl.file("worker/room-gateway.test.ts", "更新中の終局と清掃が競合したときは、再着席・失効を除外して本人の通知を取得する。")
         impl.file("tests/table.test.mjs", "ローカルの卓の保存行数を、席解放の失敗中と成功後で比較する。")
     ]
 }
 impl.Bind(ref.invariant("result_once")) {
-    verified_by = [impl.file("worker/table/completion.test.ts", "Checks that response loss and recovery do not reapply a result.")]
+    verified_by = [impl.file("worker/table/completion.test.ts", "応答消失と復旧を経ても戦績が再適用されないことを検査する。")]
 }
 impl.Bind(ref.requirement("t10")) {
     verified_by = [impl.file("tests/table.test.mjs", "部屋主が削除した待機室は、退出処理が中断した相手の予約を解放してから回収する。")]
@@ -28,7 +28,7 @@ impl.Bind(ref.requirement("t10")) {
 impl.Bind(ref.requirement("t20")) {
     verified_by = [
         impl.file("tests/table.test.mjs", "戦績反映の保留中は部屋と現局を残し、解放後は清掃してD1から結果を再表示する。")
-        impl.file("worker/table/completion.test.ts", "Checks result and notice response loss, reconciliation and cleanup failures.")
+        impl.file("worker/table/completion.test.ts", "戦績・終了通知の応答消失、照合と清掃失敗時の挙動を検査する。")
     ]
 }
 impl.Bind(ref.requirement("t22")) {

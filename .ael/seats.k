@@ -19,7 +19,7 @@ impl.Bind(ref.component("accounts").operation("authorize")) {
     ]
     verified_by = [
         impl.file("worker/accounts/seats.test.ts", "T10・T12・T13・T22：SQLiteで招待と予約、本人・有効セッション・部屋主の確定済み予約の再照合、再起動・応答消失時の復旧を検証する。")
-        impl.file("worker/accounts/seat-identity.test.ts", "Checks the four-key identity and bindings used to confirm or release a reservation.")
+        impl.file("worker/accounts/seat-identity.test.ts", "席予約の確定と解放に使う4つの識別キーと対応付けを検査する。")
     ]
     unverified = [impl.Gap { reason = "本番D1、卓での開始・削除・待機期限の判定、接続世代の交代、独立した障害照合はこの試験の対象外。" }]
 }

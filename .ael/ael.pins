@@ -574,6 +574,25 @@
         }
       }
     },
+    "constraint.mvp": {
+      "verifier_files": {
+        "engine/tests/round_calls_and_balances.rs": {
+          "content_hash": "bbbde965ae37df1888713ce0876668b00406d79b5d2d2ce81c04a2a24e79f397"
+        },
+        "src/board/Board.test.tsx": {
+          "content_hash": "9e2608220b586980f80efd2ea5db683d68d3d2d5e10e7c6a189c7b4d99037235"
+        },
+        "tests/table.test.mjs": {
+          "content_hash": "70d7db0ce4e8f8ebd7bb76ad4727781901a4babd35a454ff27690ef62f4c72d9"
+        },
+        "worker/table/deadlines.test.ts": {
+          "content_hash": "a0a42b94e1aabc6bdb8c1c65048c760979e3b972b040af736052d13d2d0099e1"
+        },
+        "worker/table/seat-view.test.ts": {
+          "content_hash": "88fa0d31ae7b4a837e093fe66a22169ab3fc97361b4ef0d7b3ff4828ab1d04ae"
+        }
+      }
+    },
     "invariant.commit_before_send": {
       "verifier_files": {
         "worker/table/hand-storage.test.ts": {
@@ -600,6 +619,22 @@
         }
       }
     },
+    "invariant.receipt_before_penalty": {
+      "verifier_files": {
+        "worker/seat-protocol.test.ts": {
+          "content_hash": "aa5341b79cc56d290b0be6e91e4d4897418dc724eab07a16fd239776971582d0"
+        },
+        "worker/table/deadlines.test.ts": {
+          "content_hash": "a0a42b94e1aabc6bdb8c1c65048c760979e3b972b040af736052d13d2d0099e1"
+        },
+        "worker/table/hand.wasm.test.mts": {
+          "content_hash": "3acc4c99c97c689cd0205b8aadf9d14a4754636ba7cd4c0431a7bc0074a40c22"
+        },
+        "worker/table/receipts.test.ts": {
+          "content_hash": "751fbcb9c080f157f92560505b814c28125bca0586872f7ef50ecd4f83c61729"
+        }
+      }
+    },
     "invariant.result_once": {
       "verifier_files": {
         "tests/table.test.mjs": {
@@ -616,6 +651,22 @@
         },
         "worker/table/completion.test.ts": {
           "content_hash": "7bff9cb71948c0c2844042246399997a74664a1376572787b0f5738e187e1b06"
+        }
+      }
+    },
+    "invariant.tiles_and_points": {
+      "verifier_files": {
+        "engine/tests/finalization.rs": {
+          "content_hash": "6c8c786e7682784a817314ef254944016195d143138a89a93eed4dc54bd636d3"
+        },
+        "engine/tests/match_play.rs": {
+          "content_hash": "2876d686af0b89f22ac04b0485f359c5ca6a385b7b9a721cd46464400636a11f"
+        },
+        "engine/tests/round.rs": {
+          "content_hash": "e7e4e9bccd01120f15a0a38f9c02dd8189734b93742cf04ec01d993acc652fee"
+        },
+        "engine/tests/round_calls_and_balances.rs": {
+          "content_hash": "bbbde965ae37df1888713ce0876668b00406d79b5d2d2ce81c04a2a24e79f397"
         }
       }
     },
@@ -1075,6 +1126,22 @@
           "file": "engine-wasm/src/bridge.ts",
           "signature_hash": "92517b723a290169f50560d99fe708417f8e6b1d60141cc75ab0894b74b4b0e8"
         },
+        "engine-wasm::src::decode::finalization": {
+          "file": "engine-wasm/src/decode.rs",
+          "signature_hash": "a4801810392e8780599189b5531489ee1d4f9fb3d18b9da0d6223a49a5a62cc5"
+        },
+        "engine-wasm::src::decode::replay": {
+          "file": "engine-wasm/src/decode.rs",
+          "signature_hash": "7750ab7dcc22fc703562f1219e5c42ab95b154ca150e72aaf9192b89884e32fb"
+        },
+        "engine-wasm::src::json::result_json": {
+          "file": "engine-wasm/src/json.rs",
+          "signature_hash": "143ba0676761285bc4e788817b70fa263db31ae3d8172e2b78c895a6fb4efc47"
+        },
+        "engine-wasm::src::lib::adjudicate": {
+          "file": "engine-wasm/src/lib.rs",
+          "signature_hash": "964ac65af8bd7ae70292a2dbbb13b9c96363632e070613fdc8c65885974b1d60"
+        },
         "engine-wasm::src::lib::evaluate": {
           "file": "engine-wasm/src/lib.rs",
           "signature_hash": "d0fce99bf29594ef48ad6efa541b5e2d12e8ae1d6c6cc0ffe4a3e8f6e1c24de7"
@@ -1101,6 +1168,9 @@
         }
       },
       "verifier_files": {
+        "engine-wasm/tests/abi_characterization.rs": {
+          "content_hash": "61b38b6185046f3f28c8cf0a2353296400848d0c9566a5e0792001860794cbfc"
+        },
         "engine-wasm/tests/boundary.rs": {
           "content_hash": "1b963cbf1174167b22c00042a581f973941a2c6ce1358a76fd27676b36dfd156"
         },
@@ -1491,13 +1561,25 @@
           "file": "engine/src/round.rs",
           "signature_hash": "074fb96c3645ae9690729c6c66d68a006e872bbb58dbff8c61a4d5d49b6d0be2"
         },
+        "engine::src::round::Response": {
+          "file": "engine/src/round.rs",
+          "signature_hash": "a17d0ba552ddc788d2d203d88cb75558cb86dff61f2d0c260a6b61fa437619e7"
+        },
         "engine::src::round::Round::apply": {
           "file": "engine/src/round.rs",
           "signature_hash": "72702654e82659beaa5e28a81b485caa961c83711e07dde423e09c0ffbd293c9"
         },
+        "engine::src::round::Round::check_response_selection": {
+          "file": "engine/src/round.rs",
+          "signature_hash": "94b9011f3e42efb3feacd24e795775b62cfe29ba0151dc0ec2b4b2ba9bf5275f"
+        },
         "engine::src::round::Round::claim": {
           "file": "engine/src/round.rs",
           "signature_hash": "a2bef51286423ef66318d6bd42595a0662d164ffceddfe0a2892f5044c45481c"
+        },
+        "engine::src::round::Round::move_claimed_tiles": {
+          "file": "engine/src/round.rs",
+          "signature_hash": "18b57eb76a3ce26ce75916811dc050ac18c938c15ad4a956b9f3968ca2022ca4"
         },
         "engine::src::round::Round::respond": {
           "file": "engine/src/round.rs",
@@ -1530,6 +1612,9 @@
         },
         "engine/tests/round/kan.rs": {
           "content_hash": "bdb511dd59ae5c586a9f76644aa214f2f60be95ebc11a04e262fc684fe6bd72c"
+        },
+        "engine/tests/round_calls_and_balances.rs": {
+          "content_hash": "bbbde965ae37df1888713ce0876668b00406d79b5d2d2ce81c04a2a24e79f397"
         }
       }
     },
@@ -1559,6 +1644,18 @@
           "file": "engine/src/round.rs",
           "signature_hash": "b55ee50fcb8a14662db49b8fb3093c7fbeccf01d1b59438b7522ae241efeb8d8"
         },
+        "engine::src::round::ValidatedBalances": {
+          "file": "engine/src/round.rs",
+          "signature_hash": "624d469171ce8a90a0e752d7d6342375c9215fdf1a119c74adb2cf17b34e4f03"
+        },
+        "engine::src::round::ValidatedBalances::bankrupt": {
+          "file": "engine/src/round.rs",
+          "signature_hash": "64f7c9eab252e91ecbc91aca8cb3159e3cebfeae081fe5d074ee8a218d0f5afb"
+        },
+        "engine::src::round::ValidatedBalances::finalize": {
+          "file": "engine/src/round.rs",
+          "signature_hash": "33513f27db9c54bbf603f4045cbd25faeb8cc415322df3667bde508567222fe9"
+        },
         "engine::src::round::finalize": {
           "file": "engine/src/round.rs",
           "signature_hash": "6f35194b47d0f12ce3c08ffb5278102532cfbe492be68d5bd8815298856cc2d4"
@@ -1574,6 +1671,10 @@
         "engine::src::round::scoring::WinningShape::add_yaku": {
           "file": "engine/src/round/scoring.rs",
           "signature_hash": "bc632a3135e31c436a41a53f844bdbfcf73b2799ce25de8c410bd46e8ac66437"
+        },
+        "engine::src::round::validate_balances": {
+          "file": "engine/src/round.rs",
+          "signature_hash": "b32291a239340351b63304d5bc39a67d795c917dbc5e582ec0a4fe82cecd13b3"
         }
       },
       "verifier_files": {
@@ -1582,6 +1683,9 @@
         },
         "engine-wasm/tests/wasm.test.mjs": {
           "content_hash": "212589203d0e4561a1b80d5c3b147b9b931f944345efdb244a0844ece9fed720"
+        },
+        "engine/src/match_play.rs": {
+          "content_hash": "13521b6e5609b56c7657e39cdf60fb31a2846639d36ad21c08ef9974017bec8e"
         },
         "engine/tests/finalization.rs": {
           "content_hash": "6c8c786e7682784a817314ef254944016195d143138a89a93eed4dc54bd636d3"
@@ -1597,6 +1701,9 @@
         },
         "engine/tests/round/scoring.rs": {
           "content_hash": "9f2ad823bc316b558c5909acc0b31dc92982db3a1f4d88bff903ba8a23ed67db"
+        },
+        "engine/tests/round_calls_and_balances.rs": {
+          "content_hash": "bbbde965ae37df1888713ce0876668b00406d79b5d2d2ce81c04a2a24e79f397"
         }
       }
     },

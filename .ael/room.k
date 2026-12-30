@@ -11,7 +11,7 @@ impl.Bind(ref.component("gateway")) {
     ]
     verified_by = [
         impl.file("worker/room-gateway.test.ts", "送信元、公開セッション識別子、卓、確定した席予約と待機操作の接続IDの照合。再読込時は同じ待機卓の部屋主本人であることを再照合して既存コードだけを返す。")
-        impl.file("worker/ingress-gateway.test.ts", "Checks room input precedence and recovery, lobby, socket, deletion and login forwarding.")
+        impl.file("worker/ingress-gateway.test.ts", "卓入力の優先順と、復旧・待機・ソケット・削除・ログインの各転送を検査する。")
     ]
 }
 
@@ -42,11 +42,11 @@ impl.Bind(ref.component("table")) {
     ]
     verified_by = [
         impl.file("worker/table/transport.test.ts", "接続要求、予約・世代・期限、受信サイズと頻度を照合する。")
-        impl.file("worker/table/completion.test.ts", "Checks result recording, failures, retries, notices and cleanup.")
-        impl.file("worker/table/delivery.test.ts", "Checks recipients from saved and previous hands.")
-        impl.file("worker/table/ingress.test.ts", "Checks exact internal requests and route precedence, including the lobby fallback.")
+        impl.file("worker/table/completion.test.ts", "戦績記録、失敗時の扱い、再試行、終了通知と清掃を検査する。")
+        impl.file("worker/table/delivery.test.ts", "操作前の状態と保存後の状態から通知先を選ぶことを検査する。")
+        impl.file("worker/table/ingress.test.ts", "内部要求の正確な形式と、待機経路へのフォールバックを含む経路の優先順を検査する。")
         impl.file("tests/table.test.mjs", "cf dev で2クライアント、実Wasm、D1、DO、WebSocket を接続して検証する。")
-        impl.file("tests/table-rig.mjs", "Isolated table test setup, fault injection and cleanup.")
+        impl.file("tests/table-rig.mjs", "隔離した卓試験の起動、障害注入と後片付けを提供する。")
     ]
 }
 

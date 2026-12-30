@@ -20,10 +20,16 @@ impl.Bind(ref.component("rules")) {
 impl.Bind(ref.component("rules").operation("judge")) {
     code = [
         impl.symbol("Round::apply", file="engine/src/round.rs")
+        impl.symbol("Response", file="engine/src/round.rs")
         impl.symbol("Round::respond", file="engine/src/round.rs")
+        impl.symbol("Round::check_response_selection", file="engine/src/round.rs")
         impl.symbol("Round::claim", file="engine/src/round.rs")
+        impl.symbol("Round::move_claimed_tiles", file="engine/src/round.rs")
     ]
-    verified_by = [impl.file("engine/tests/round.rs", "T01〜T04の基本経路、リーチ競合とフリテンを検証する。")]
+    verified_by = [
+        impl.file("engine/tests/round.rs", "T01〜T04の基本経路、リーチ競合とフリテンを検証する。")
+        impl.file("engine/tests/round_calls_and_balances.rs", "応答時のエラー優先順と、チー・ポン・大明槓における実牌の移動を検査する。")
+    ]
     unverified = [impl.Gap { reason = "全公開条件と通信層の組み合わせは未検証。" }]
 }
 
@@ -52,7 +58,7 @@ impl.Bind(ref.requirement("t01")) {
 
 impl.Bind(ref.requirement("t02")) {
     verified_by = [impl.file("engine/tests/round.rs", "仕様のA・B対照でツモとチョンボを判定する。")]
-    unverified = [impl.Gap { reason = "宣言前のUI・期限・通信の対照は画面と卓が未実装のため未検証。" }]
+    unverified = [impl.Gap { reason = "実機と実回線で画面と卓を通し、宣言前の操作画面・期限・通信の種類を対照することは未検証。" }]
 }
 
 impl.Bind(ref.requirement("t03")) {
