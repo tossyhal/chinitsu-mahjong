@@ -1533,6 +1533,122 @@ it("T17 recovery: repeated snapshots do not postpone the grace, and acknowledgem
   app.client.dispose();
 });
 
+it.each(["same receipt", "next receipt", "surrender", "held", "rejected", "refused"] as const)(
+  "T17 recovery: an older refresh respects a newer %s",
+  async (scenario) => {
+    const app = await resume();
+    const ws = sockets[0];
+    const interval = {
+      ...snapshot,
+      mode: "deathmatch",
+      handNumber: 1,
+      board: {
+        status: "draw_settled",
+        seat: "B",
+        dealer: "A",
+        honba: 0,
+        deposits: 0,
+        wallRemaining: 0,
+        players: { A: player, B: player },
+        hands: { A: [1], B: [2] },
+        outcome: {
+          kind: "draw",
+          declared: { A: false, B: false },
+          offenders: [],
+          delta: { A: 0, B: 0 },
+        },
+      },
+      decision: {
+        receiptId: 9,
+        openedAt: 20,
+        deadline: 20_020,
+        phase: "interval",
+        seat: "B",
+        submitted: false,
+        drawOfferedBy: null,
+        canOfferDraw: true,
+        canAcceptDraw: false,
+      },
+    } satisfies BoardSnapshot;
+    const offer: ConfirmedInput = {
+      ...input,
+      receiptId: 9,
+      operationId: "offer",
+      action: { type: "offerDraw" },
+      tileIds: [],
+    };
+    ws.message({ type: "snapshot", generation: 4, snapshot: interval });
+    expect(app.client.confirm(offer)).toBe(true);
+    if (scenario === "held" || scenario === "rejected") ws.message({ type: scenario });
+    await vi.advanceTimersByTimeAsync(4000);
+    const reply = app.defer();
+    const refresh = app.client.run({ type: "refresh" });
+
+    const acknowledged: BoardSnapshot = {
+      ...interval,
+      lastOperationId: offer.operationId,
+      decision: { ...interval.decision!, canOfferDraw: false, drawOfferedBy: "B" },
+    };
+    const next: BoardSnapshot =
+      scenario === "next receipt"
+        ? {
+            ...snapshot,
+            handId: "next-hand",
+            version: 2,
+            decision: { ...snapshot.decision!, receiptId: 10 },
+          }
+        : scenario === "rejected" || scenario === "refused"
+          ? interval
+          : acknowledged;
+    const operation: ConfirmedInput =
+      scenario === "next receipt"
+        ? { ...input, handId: "next-hand", version: 2, receiptId: 10, operationId: "next" }
+        : { ...offer, operationId: "next", action: { type: "nextHand" } };
+    const surrender = { matchId: next.matchId, handId: next.handId, version: next.version };
+    ws.message({ type: "snapshot", generation: 4, snapshot: next });
+    if (scenario === "refused") {
+      expect(app.client.confirm(operation)).toBe(false);
+      expect(app.client.surrender(surrender)).toBe(false);
+    } else if (scenario === "surrender") expect(app.client.surrender(surrender)).toBe(true);
+    else expect(app.client.confirm(operation)).toBe(true);
+    if (scenario === "held" || scenario === "rejected") ws.message({ type: scenario });
+    await vi.advanceTimersByTimeAsync(4500);
+    reply(Response.json({ room: { ...room, status: "starting" } }));
+    await refresh;
+
+    if (scenario === "refused") {
+      expect(sockets).toHaveLength(2);
+      expect(ws.readyState).toBe(3);
+      expect(sockets[1].protocols.at(-1)).toBe("open");
+      sockets[1].message({ type: "snapshot", generation: 5, snapshot: interval });
+      expect(sockets[1].send).not.toHaveBeenCalled();
+      expect(app.client.confirm(operation)).toBe(true);
+    } else {
+      expect(sockets).toHaveLength(1);
+      expect(ws.readyState).toBe(1);
+      expect(app.state.board.connection).toBe(
+        scenario === "held" || scenario === "rejected" ? scenario : "connected",
+      );
+      ws.close();
+      await vi.advanceTimersByTimeAsync(1000);
+      const second = sockets[1];
+      expect(second.protocols.at(-1)).toBe("g.4");
+      second.message({ type: "snapshot", generation: 5, snapshot: next });
+      expect(second.send.mock.calls).toEqual(
+        scenario === "same receipt" || scenario === "next receipt"
+          ? [[JSON.stringify(operation)]]
+          : [],
+      );
+      second.close();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(sockets[2].protocols.at(-1)).toBe("g.5");
+      sockets[2].message({ type: "snapshot", generation: 6, snapshot: next });
+      expect(sockets[2].send).not.toHaveBeenCalled();
+    }
+    app.client.dispose();
+  },
+);
+
 it("T17 recovery: manual resynchronization does not accept a stale lobby over a board", async () => {
   const app = await resume();
   sockets[0].message({ type: "snapshot", generation: 4, snapshot });

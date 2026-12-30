@@ -96,6 +96,7 @@ export function createClient(onState: (state: State) => void) {
   let generation: number | null = null;
   let connectionId: string | null = null;
   let connectionAttempt = 0;
+  let acceptedActions = 0;
   let invite: Invite | null = null;
   let pendingInvite: Invite | null = null;
   const usedGuestTokens = new Set<string>();
@@ -456,7 +457,7 @@ export function createClient(onState: (state: State) => void) {
     const { room, preview, session } = state;
     const refreshOrigin =
       type === "refresh" && startupAttempt === undefined && room
-        ? { socket, channel, attempt: connectionAttempt, board: state.board }
+        ? { socket, channel, attempt: connectionAttempt, acceptedActions, board: state.board }
         : null;
     if (rematch) {
       if (type === "refresh") await rematch.respond("status");
@@ -687,6 +688,7 @@ export function createClient(onState: (state: State) => void) {
         refreshOrigin.socket === socket &&
         refreshOrigin.channel === channel &&
         refreshOrigin.attempt === connectionAttempt &&
+        refreshOrigin.acceptedActions === acceptedActions &&
         original &&
         original.generation === current.generation &&
         original.connection === current.connection &&
@@ -916,12 +918,17 @@ export function createClient(onState: (state: State) => void) {
     openStatistics,
     closeStatistics,
     confirm(input: ConfirmedInput) {
-      return state.finished ? false : channel.confirm(input);
+      const accepted = !state.finished && channel.confirm(input);
+      if (accepted) acceptedActions += 1;
+      return accepted;
     },
     surrender(input: SurrenderInput) {
-      return state.finished || (request?.type === "refresh" && state.board.recoverable)
-        ? false
-        : channel.surrender(input);
+      const accepted =
+        !state.finished &&
+        !(request?.type === "refresh" && state.board.recoverable) &&
+        channel.surrender(input);
+      if (accepted) acceptedActions += 1;
+      return accepted;
     },
     rematch(choice: RematchChoice) {
       return rematch?.respond(choice);
