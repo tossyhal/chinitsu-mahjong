@@ -13,30 +13,37 @@ export type RematchProps = {
 };
 
 export function Rematch(props: RematchProps) {
-  const [now, setNow] = createSignal(Date.now());
+  const timeNow = () => (props.view.elapsedDeadline === undefined ? Date.now() : performance.now());
+  const deadline = () =>
+    props.view.deadline === null ? null : (props.view.elapsedDeadline ?? props.view.deadline);
+  const [now, setNow] = createSignal(timeNow());
   const active = () =>
     !props.view.recheck && props.view.status !== "closed" && props.view.status !== "expired";
   const showsDeadline = () => active() && props.view.deadline !== null;
   const seconds = () => {
-    const deadline = props.view.deadline;
-    return deadline === null ? null : Math.max(0, Math.ceil((deadline - now()) / 1000));
+    const end = deadline();
+    return end === null ? null : Math.max(0, Math.ceil((end - now()) / 1000));
   };
   const mayDecline = () => active() && props.view.status !== "checking";
-  const mayAcceptAt = (time: number) =>
-    (props.view.status === "open" || props.view.status === "offered") &&
-    props.view.deadline !== null &&
-    props.view.deadline > time;
+  const mayAcceptAt = (time: number) => {
+    const end = deadline();
+    return (
+      (props.view.status === "open" || props.view.status === "offered") &&
+      end !== null &&
+      end > time
+    );
+  };
 
   createEffect(() => {
     if (!showsDeadline()) return;
-    const deadline = props.view.deadline;
-    if (deadline === null) return;
+    const end = deadline();
+    if (end === null) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const tick = () => {
-      const time = Date.now();
+      const time = timeNow();
       setNow(time);
-      const remaining = deadline - time;
-      if (remaining > 0) timer = setTimeout(tick, ((remaining - 1) % 1000) + 1);
+      const remaining = end - time;
+      if (remaining > 0) timer = setTimeout(tick, Math.ceil(remaining % 1000 || 1000));
     };
     tick();
     onCleanup(() => clearTimeout(timer));
@@ -95,7 +102,7 @@ export function Rematch(props: RematchProps) {
             type="button"
             disabled={props.busy || !mayAcceptAt(now())}
             onClick={() => {
-              if (!props.busy && mayAcceptAt(Date.now())) props.onAccept();
+              if (!props.busy && mayAcceptAt(timeNow())) props.onAccept();
             }}
           >
             {props.view.status === "offered" ? "再戦を受ける" : "再戦する"}
