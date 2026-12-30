@@ -457,7 +457,15 @@ export function createClient(onState: (state: State) => void) {
     const { room, preview, session } = state;
     const refreshOrigin =
       type === "refresh" && startupAttempt === undefined && room
-        ? { socket, channel, attempt: connectionAttempt, acceptedActions, board: state.board }
+        ? {
+            socket,
+            channel,
+            attempt: connectionAttempt,
+            acceptedActions,
+            hasUnresolvedAction: channel.hasUnresolvedAction,
+            settledSnapshots: channel.settledSnapshots,
+            board: state.board,
+          }
         : null;
     if (rematch) {
       if (type === "refresh") await rematch.respond("status");
@@ -691,16 +699,21 @@ export function createClient(onState: (state: State) => void) {
         refreshOrigin.acceptedActions === acceptedActions &&
         original &&
         original.generation === current.generation &&
-        original.connection === current.connection &&
-        (!refreshOrigin.socket ||
-          original.connection === "connecting" ||
-          original.connection === "held" ||
-          original.connection === "rejected" ||
-          (original.recoverable && current.recoverable) ||
-          (original.connection === "connected" &&
-            !original.snapshot &&
-            !current.snapshot &&
-            next.status === "starting"));
+        refreshOrigin.settledSnapshots === channel.settledSnapshots &&
+        (refreshOrigin.hasUnresolvedAction
+          ? channel.hasUnresolvedAction ||
+            current.connection === "held" ||
+            current.connection === "rejected"
+          : (original.connection === current.connection &&
+              (!refreshOrigin.socket ||
+                original.connection === "connecting" ||
+                (original.recoverable && current.recoverable) ||
+                (original.connection === "connected" &&
+                  !original.snapshot &&
+                  !current.snapshot &&
+                  next.status === "starting"))) ||
+            ((original.connection === "held" || original.connection === "rejected") &&
+              (current.connection === "held" || current.connection === "rejected")));
       const info = data.invitation;
       let invitation: Invitation | null = null;
       if (next.seat === "A" && next.status === "waiting") {

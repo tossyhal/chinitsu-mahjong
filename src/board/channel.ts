@@ -107,6 +107,7 @@ export function createBoardChannel(onState: (state: BoardChannelState) => void) 
   let manualSync = false;
   let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
   let recoverable = false;
+  let settledSnapshots = 0;
   // 受付IDは対戦内で増加する。無制限のデスマッチでも過去の局IDは保持しない。
   let latestReceipt = 0;
   let sharedKey: string | null = null;
@@ -313,6 +314,7 @@ export function createBoardChannel(onState: (state: BoardChannelState) => void) 
     )
       surrendered = null;
     if (attempted && !matches(attempted, next)) attempted = null;
+    let resolvedSubmission = false;
     if (submitted) {
       const acknowledged = next.lastOperationId === submitted.operationId;
       const resolved = sharedActionResolved(next, submitted.action, acknowledged);
@@ -325,13 +327,16 @@ export function createBoardChannel(onState: (state: BoardChannelState) => void) 
       ) {
         pending = null;
         abandoned = false;
+        resolvedSubmission = true;
       } else if (first && (manualSync || abandoned)) {
         pending = null;
         attempted = null;
         abandoned = false;
       }
     }
-    if (!pending && !surrendered && !abandoned) clearRecovery();
+    const unresolved = pending !== null || surrendered !== null || abandoned;
+    if (!unresolved) clearRecovery();
+    if (!unresolved || resolvedSubmission) settledSnapshots += 1;
     const retry = first && !manualSync ? pending : null;
     if (first) manualSync = false;
     notify({ snapshot: next, connection: "connected", generation: message.generation });
@@ -350,6 +355,12 @@ export function createBoardChannel(onState: (state: BoardChannelState) => void) 
   return {
     get state(): BoardChannelState {
       return state;
+    },
+    get hasUnresolvedAction(): boolean {
+      return pending !== null || surrendered !== null || abandoned;
+    },
+    get settledSnapshots(): number {
+      return settledSnapshots;
     },
     attach(socket: BoardSocket, hooks?: SocketHooks) {
       if (state.connection === "disposed" || state.connection === "replaced" || refused) return;

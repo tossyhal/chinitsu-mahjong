@@ -1470,6 +1470,275 @@ it.each(["held", "failed retry"] as const)(
   },
 );
 
+it.each([
+  { name: "held to connected after grace", before: ["held"], delay: 4000, after: ["snapshot"] },
+  { name: "connected to held after grace", before: [], delay: 4000, after: ["held"] },
+  { name: "held to connected before grace", before: ["held"], delay: 0, after: ["snapshot"] },
+  { name: "connected before grace", before: [], delay: 0, after: [] },
+  {
+    name: "repeated transitions and duplicate notifications",
+    before: ["held"],
+    delay: 3999,
+    after: ["held", "snapshot", "snapshot", "held", "snapshot"],
+  },
+])(
+  "T17 recovery: manual refresh retains the unresolved operation through $name",
+  async (scenario) => {
+    const app = await resume();
+    const old = sockets[0];
+    old.message({ type: "snapshot", generation: 4, snapshot });
+    expect(app.client.confirm(input)).toBe(true);
+    for (const type of scenario.before) old.message({ type });
+    await vi.advanceTimersByTimeAsync(scenario.delay);
+    const reply = app.defer();
+    const refresh = app.client.run({ type: "refresh" });
+    for (const type of scenario.after)
+      old.message(type === "snapshot" ? { type, generation: 4, snapshot } : { type });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(app.client.confirm({ ...input, operationId: "new" })).toBe(false);
+    reply(Response.json({ room: { ...room, status: "starting" } }));
+    await refresh;
+
+    expect(sockets).toHaveLength(2);
+    expect(old.readyState).toBe(3);
+    expect(old.send.mock.calls).toEqual([[JSON.stringify(input)]]);
+    const current = sockets[1];
+    expect(current.protocols.at(-1)).toBe("open");
+    current.message({ type: "snapshot", generation: 5, snapshot });
+    expect(current.send).not.toHaveBeenCalled();
+    expect(app.client.confirm({ ...input, operationId: "new" })).toBe(true);
+    app.client.dispose();
+  },
+);
+
+it.each([
+  {
+    name: "surrender held to connected after grace",
+    discard: false,
+    held: true,
+    delay: 4000,
+    after: ["snapshot"],
+  },
+  {
+    name: "discard and surrender held to connected before grace",
+    discard: true,
+    held: true,
+    delay: 0,
+    after: ["snapshot"],
+  },
+  {
+    name: "surrender connected to held after grace",
+    discard: false,
+    held: false,
+    delay: 4000,
+    after: ["held"],
+  },
+  {
+    name: "discard and surrender connected to held after grace",
+    discard: true,
+    held: false,
+    delay: 4000,
+    after: ["held"],
+  },
+  {
+    name: "abandoned discard after rejection and snapshot",
+    discard: true,
+    held: true,
+    delay: 4000,
+    after: ["rejected", "snapshot"],
+  },
+])("T17 recovery: manual refresh retains $name", async (scenario) => {
+  const app = await resume();
+  const old = sockets[0];
+  old.message({ type: "snapshot", generation: 4, snapshot });
+  if (scenario.discard) expect(app.client.confirm(input)).toBe(true);
+  expect(app.client.surrender(snapshot)).toBe(true);
+  if (scenario.held) old.message({ type: "held" });
+  await vi.advanceTimersByTimeAsync(scenario.delay);
+  const reply = app.defer();
+  const refresh = app.client.run({ type: "refresh" });
+  for (const type of scenario.after)
+    old.message(type === "snapshot" ? { type, generation: 4, snapshot } : { type });
+  reply(Response.json({ room: { ...room, status: "starting" } }));
+  await refresh;
+
+  expect(sockets).toHaveLength(2);
+  expect(old.readyState).toBe(3);
+  expect(old.send.mock.calls).toEqual([
+    ...(scenario.discard ? [[JSON.stringify(input)]] : []),
+    [JSON.stringify({ type: "surrender", matchId: "match", handId: "hand", version: 1 })],
+  ]);
+  const current = sockets[1];
+  expect(current.protocols.at(-1)).toBe("open");
+  current.message({ type: "snapshot", generation: 4, snapshot });
+  expect(app.client.confirm({ ...input, operationId: "new" })).toBe(false);
+  current.message({ type: "snapshot", generation: 5, snapshot });
+  expect(current.send).not.toHaveBeenCalled();
+  expect(app.client.confirm({ ...input, operationId: "new" })).toBe(true);
+  expect(current.send).toHaveBeenCalledOnce();
+  app.client.dispose();
+});
+
+it.each(["discard", "surrender", "discard and surrender", "held"] as const)(
+  "T17 recovery: a lone rejection during a %s refresh permits the same manual update",
+  async (action) => {
+    const app = await resume();
+    const old = sockets[0];
+    old.message({ type: "snapshot", generation: 4, snapshot });
+    if (action === "discard" || action === "discard and surrender")
+      expect(app.client.confirm(input)).toBe(true);
+    if (action === "surrender" || action === "discard and surrender")
+      expect(app.client.surrender(snapshot)).toBe(true);
+    old.message({ type: "held" });
+    const reply = app.defer();
+    const refresh = app.client.run({ type: "refresh" });
+    old.message({ type: "rejected" });
+    reply(Response.json({ room: { ...room, status: "starting" } }));
+    await refresh;
+
+    expect(sockets).toHaveLength(2);
+    expect(old.readyState).toBe(3);
+    const current = sockets[1];
+    expect(current.protocols.at(-1)).toBe("open");
+    current.message({ type: "snapshot", generation: 5, snapshot });
+    expect(current.send).not.toHaveBeenCalled();
+    expect(app.client.confirm({ ...input, operationId: "new" })).toBe(true);
+    app.client.dispose();
+  },
+);
+
+it("T17 recovery: a progressed surrender snapshot followed by held keeps the current socket", async () => {
+  const app = await resume();
+  const ws = sockets[0];
+  ws.message({ type: "snapshot", generation: 4, snapshot });
+  expect(app.client.surrender(snapshot)).toBe(true);
+  ws.message({ type: "held" });
+  const reply = app.defer();
+  const refresh = app.client.run({ type: "refresh" });
+  const next = { ...snapshot, version: 2, decision: { ...snapshot.decision!, receiptId: 2 } };
+  ws.message({ type: "snapshot", generation: 4, snapshot: next });
+  ws.message({ type: "held" });
+  reply(Response.json({ room: { ...room, status: "starting" } }));
+  await refresh;
+  expect(sockets).toHaveLength(1);
+  expect(ws.readyState).toBe(1);
+  expect(app.state.board).toMatchObject({ connection: "held", snapshot: next });
+  app.client.dispose();
+});
+
+it("T17 recovery: a late acknowledgement before unresolved surrender preserves the socket", async () => {
+  const app = await resume();
+  const ws = sockets[0];
+  ws.message({ type: "snapshot", generation: 4, snapshot });
+  expect(app.client.confirm(input)).toBe(true);
+  expect(app.client.surrender(snapshot)).toBe(true);
+  ws.message({ type: "held" });
+  const reply = app.defer();
+  const refresh = app.client.run({ type: "refresh" });
+  const acknowledged = { ...snapshot, lastOperationId: input.operationId };
+  ws.message({ type: "snapshot", generation: 4, snapshot: acknowledged });
+  ws.message({ type: "held" });
+  reply(Response.json({ room: { ...room, status: "starting" } }));
+  await refresh;
+  expect(sockets).toHaveLength(1);
+  expect(ws.readyState).toBe(1);
+  expect(app.state.board).toMatchObject({ connection: "held", snapshot: acknowledged });
+  expect(ws.send).toHaveBeenCalledTimes(2);
+  app.client.dispose();
+});
+
+it.each(["acknowledged", "next receipt", "rejected"] as const)(
+  "T17 recovery: late %s followed by held does not revive an older refresh",
+  async (resolution) => {
+    const app = await resume();
+    const ws = sockets[0];
+    ws.message({ type: "snapshot", generation: 4, snapshot });
+    expect(app.client.confirm(input)).toBe(true);
+    ws.message({ type: "held" });
+    await vi.advanceTimersByTimeAsync(4000);
+    const reply = app.defer();
+    const refresh = app.client.run({ type: "refresh" });
+    if (resolution === "rejected") ws.message({ type: "rejected" });
+    const next =
+      resolution === "acknowledged"
+        ? { ...snapshot, lastOperationId: input.operationId }
+        : resolution === "next receipt"
+          ? { ...snapshot, version: 2, decision: { ...snapshot.decision!, receiptId: 2 } }
+          : snapshot;
+    ws.message({ type: "snapshot", generation: 4, snapshot: next });
+    ws.message({ type: "held" });
+    reply(Response.json({ room: { ...room, status: "starting" } }));
+    await refresh;
+    expect(sockets).toHaveLength(1);
+    expect(ws.readyState).toBe(1);
+    expect(app.state.board).toMatchObject({ connection: "held", snapshot: next });
+    expect(ws.send.mock.calls).toEqual([[JSON.stringify(input)]]);
+    app.client.dispose();
+  },
+);
+
+it.each(["held", "rejected"] as const)(
+  "T17 recovery: a normal snapshot after %s is not undone by duplicate state changes",
+  async (status) => {
+    const app = await resume();
+    const ws = sockets[0];
+    ws.message({ type: "snapshot", generation: 4, snapshot });
+    ws.message({ type: status });
+    const reply = app.defer();
+    const refresh = app.client.run({ type: "refresh" });
+    ws.message({ type: "snapshot", generation: 4, snapshot });
+    ws.message({ type: "held" });
+    ws.message({ type: "snapshot", generation: 4, snapshot });
+    ws.message({ type: status });
+    reply(Response.json({ room: { ...room, status: "starting" } }));
+    await refresh;
+    expect(sockets).toHaveLength(1);
+    expect(ws.readyState).toBe(1);
+    expect(app.state.board.connection).toBe(status);
+    app.client.dispose();
+  },
+);
+
+it("T17 recovery: surrender accepted during an earlier refresh keeps the current socket", async () => {
+  const app = await resume();
+  const ws = sockets[0];
+  ws.message({ type: "snapshot", generation: 4, snapshot });
+  expect(app.client.confirm(input)).toBe(true);
+  const reply = app.defer();
+  const refresh = app.client.run({ type: "refresh" });
+  expect(app.client.surrender(snapshot)).toBe(true);
+  reply(Response.json({ room: { ...room, status: "starting" } }));
+  await refresh;
+  expect(sockets).toHaveLength(1);
+  expect(ws.readyState).toBe(1);
+  expect(ws.send.mock.calls).toEqual([
+    [JSON.stringify(input)],
+    [JSON.stringify({ type: "surrender", matchId: "match", handId: "hand", version: 1 })],
+  ]);
+  app.client.dispose();
+});
+
+it("T17 recovery: duplicate snapshots do not resolve an outstanding surrender", async () => {
+  const app = await resume();
+  const old = sockets[0];
+  old.message({ type: "snapshot", generation: 4, snapshot });
+  expect(app.client.surrender(snapshot)).toBe(true);
+  await vi.advanceTimersByTimeAsync(4000);
+  const reply = app.defer();
+  const refresh = app.client.run({ type: "refresh" });
+  old.message({ type: "snapshot", generation: 4, snapshot });
+  old.message({ type: "snapshot", generation: 4, snapshot });
+  reply(Response.json({ room: { ...room, status: "starting" } }));
+  await refresh;
+  expect(sockets).toHaveLength(2);
+  expect(old.readyState).toBe(3);
+  const current = sockets[1];
+  current.message({ type: "snapshot", generation: 5, snapshot });
+  expect(current.send).not.toHaveBeenCalled();
+  expect(app.client.surrender(snapshot)).toBe(true);
+  app.client.dispose();
+});
+
 it("T17 recovery: the board exposes the existing update button only during recovery", async () => {
   const app = await resume();
   const ws = sockets[0];
