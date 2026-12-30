@@ -19,7 +19,7 @@ impl.Bind(ref.component("gateway").operation("admit")) {
     code = [impl.symbol("roomCommand", "worker/room-gateway.ts"), impl.symbol("connect", "worker/room-gateway.ts")]
     verified_by = [
         impl.file("tests/table.test.mjs", "ローカルD1のゲスト登録、招待の確認・参加、両席の準備から実卓を開始する。")
-        impl.file("worker/room-gateway.test.ts", "待機中の部屋主の復帰と、卓応答後の予約・セッション照合および非開示を検証する。")
+        impl.file("worker/room-gateway.test.ts", "待機中の部屋主の復帰と、卓応答後の予約・セッション照合および非開示を検証する。 After a socket conflict, recheck seat release and session identity before returning the original room's retained result.")
     ]
 }
 

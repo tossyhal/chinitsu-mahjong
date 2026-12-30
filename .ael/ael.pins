@@ -168,7 +168,7 @@
           "content_hash": "d9a1fdc97861c401e54b664750d8b8a71141aea51f29540b9bd356ee7e007b01"
         },
         "worker/room-gateway.test.ts": {
-          "content_hash": "217e2b21ea35e81e7bf1ef64fe08a245ba7b46c11492a648eaf22c69c6531f60"
+          "content_hash": "6efef248f9ceb4ef80eebbbb385c1e39cbb48384279e0f78bd42e86d2f133d35"
         },
         "worker/table/lobby.test.ts": {
           "content_hash": "63adbe6bb421405c6e6e084f5fb652174c2e243e1a3d79cfd62678289eea128b"
@@ -215,7 +215,7 @@
           "content_hash": "d9a1fdc97861c401e54b664750d8b8a71141aea51f29540b9bd356ee7e007b01"
         },
         "worker/room-gateway.test.ts": {
-          "content_hash": "217e2b21ea35e81e7bf1ef64fe08a245ba7b46c11492a648eaf22c69c6531f60"
+          "content_hash": "6efef248f9ceb4ef80eebbbb385c1e39cbb48384279e0f78bd42e86d2f133d35"
         },
         "worker/seat-protocol.test.ts": {
           "content_hash": "aa5341b79cc56d290b0be6e91e4d4897418dc724eab07a16fd239776971582d0"
@@ -270,7 +270,7 @@
           "content_hash": "d9a1fdc97861c401e54b664750d8b8a71141aea51f29540b9bd356ee7e007b01"
         },
         "worker/room-gateway.test.ts": {
-          "content_hash": "217e2b21ea35e81e7bf1ef64fe08a245ba7b46c11492a648eaf22c69c6531f60"
+          "content_hash": "6efef248f9ceb4ef80eebbbb385c1e39cbb48384279e0f78bd42e86d2f133d35"
         }
       }
     },
@@ -346,7 +346,7 @@
           "content_hash": "bddeb9398cd0eed23fbed23c781b7b73623b857de22fc97dafa3057f6b321f13"
         },
         "worker/room-gateway.test.ts": {
-          "content_hash": "217e2b21ea35e81e7bf1ef64fe08a245ba7b46c11492a648eaf22c69c6531f60"
+          "content_hash": "6efef248f9ceb4ef80eebbbb385c1e39cbb48384279e0f78bd42e86d2f133d35"
         },
         "worker/table/hand-storage.test.ts": {
           "content_hash": "b4946170c93ca14d6d63f84a94384284ac816ec546e8fcbf05fd6d1611fb5b21"
@@ -1154,7 +1154,7 @@
           "content_hash": "45fed24bc789813954eed889f0d6498fd4a5240b07a29427ad9be160418d2387"
         },
         "worker/room-gateway.test.ts": {
-          "content_hash": "217e2b21ea35e81e7bf1ef64fe08a245ba7b46c11492a648eaf22c69c6531f60"
+          "content_hash": "6efef248f9ceb4ef80eebbbb385c1e39cbb48384279e0f78bd42e86d2f133d35"
         },
         "worker/trial-access.test.ts": {
           "content_hash": "60a8c55887933a5a723e015c17ba8947119acd14e66a43b1a9d9714cec4dc366"
@@ -1603,7 +1603,7 @@
           "content_hash": "0813cae846d11439a2def49264354d2dd4f30cbd323575534f14f54069250dc4"
         },
         "worker/room-gateway.test.ts": {
-          "content_hash": "217e2b21ea35e81e7bf1ef64fe08a245ba7b46c11492a648eaf22c69c6531f60"
+          "content_hash": "6efef248f9ceb4ef80eebbbb385c1e39cbb48384279e0f78bd42e86d2f133d35"
         },
         "worker/trial.test.ts": {
           "content_hash": "599398541a0a3028c9e29199bf1be73e5eca37adbdc512d3e926016016363959"
@@ -1925,7 +1925,7 @@
           "content_hash": "150ff2fa5075dc34b83f4b5fa2ba2dca021b3812d5601c3f96ad3a332fba761c"
         },
         "worker/room-gateway.test.ts": {
-          "content_hash": "217e2b21ea35e81e7bf1ef64fe08a245ba7b46c11492a648eaf22c69c6531f60"
+          "content_hash": "6efef248f9ceb4ef80eebbbb385c1e39cbb48384279e0f78bd42e86d2f133d35"
         },
         "worker/table/completion.test.ts": {
           "content_hash": "7bff9cb71948c0c2844042246399997a74664a1376572787b0f5738e187e1b06"

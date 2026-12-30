@@ -227,6 +227,13 @@ export async function roomCommand(
   return reply(200, { room, invitation });
 }
 
+async function releasedSocket(db: D1Database, playerId: string, roomId: string) {
+  const now = Date.now();
+  const finished = await finishedNotice(db, playerId, roomId, now);
+  const result = finished?.result ?? (await invalidNotice(db, playerId, roomId, now));
+  return result ? endedSocket(result) : null;
+}
+
 export async function connect(request: Request, db: D1Database, ctx: TableContext) {
   if (!sameOrigin(request)) return reply(403);
   if (
@@ -241,13 +248,7 @@ export async function connect(request: Request, db: D1Database, ctx: TableContex
   if (!guest || intent.sessionId !== guest.sessionId) return reply(401);
   if (!(await admit(db, guest.playerId, "connect", Date.now()))) return reply(429);
   const seat = await currentSeat(db, guest.playerId);
-  if (!seat) {
-    const now = Date.now();
-    const finished = await finishedNotice(db, guest.playerId, intent.roomId, now);
-    const result =
-      finished?.result ?? (await invalidNotice(db, guest.playerId, intent.roomId, now));
-    return result ? endedSocket(result) : reply(403);
-  }
+  if (!seat) return (await releasedSocket(db, guest.playerId, intent.roomId)) ?? reply(403);
   if (!seat.confirmed || seat.roomId !== intent.roomId) return reply(403);
   const access = {
     playerId: guest.playerId,
@@ -258,5 +259,15 @@ export async function connect(request: Request, db: D1Database, ctx: TableContex
     reservationId: seat.reservationId,
     previous: intent.previous,
   };
-  return ctx.exports.GameTable.getByName(seat.roomId).fetch(socketRequest(access));
+  const response = await ctx.exports.GameTable.getByName(seat.roomId).fetch(socketRequest(access));
+  if (response.status !== 409 || (await currentSeat(db, guest.playerId))) return response;
+  const current = await authenticateGuest(db, request.headers.get("Cookie"), Date.now());
+  if (
+    !current ||
+    current.playerId !== guest.playerId ||
+    current.sessionId !== guest.sessionId ||
+    current.generation !== guest.generation
+  )
+    return reply(401);
+  return (await releasedSocket(db, current.playerId, seat.roomId)) ?? response;
 }
