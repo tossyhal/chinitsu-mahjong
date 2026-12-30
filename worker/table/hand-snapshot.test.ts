@@ -47,6 +47,30 @@ test("a finished snapshot without startedAt remains loadable", () => {
   assert.deepEqual(readHandSnapshot(row(2, snapshot)), snapshot);
 });
 
+test("failed resume flag is compatible with legacy snapshots and requires a disconnected seat", () => {
+  const current = hand();
+  const offline = { ...current.clock.connections.A, disconnectedAt: 20, failedResume: true };
+  const snapshot = {
+    ...current,
+    clock: { ...current.clock, connections: { ...current.clock.connections, A: offline } },
+  };
+  assert.deepEqual(readHandSnapshot(row(2, snapshot)), snapshot);
+  const { match, ...legacy } = snapshot;
+  assert.deepEqual(readHandSnapshot(row(1, legacy)), { ...legacy, match });
+  for (const bad of [
+    { ...offline, disconnectedAt: null },
+    { ...offline, failedResume: false },
+    { ...offline, failedResume: 1 },
+    { ...offline, failedResume: null },
+  ]) {
+    const corrupted = {
+      ...snapshot,
+      clock: { ...snapshot.clock, connections: { ...snapshot.clock.connections, A: bad } },
+    };
+    assert.throws(() => readHandSnapshot(row(2, corrupted)), /Invalid hand snapshot/);
+  }
+});
+
 test("automatic replay actions need not have an accepted receipt", () => {
   const current = hand();
   const snapshot = {

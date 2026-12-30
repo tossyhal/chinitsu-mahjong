@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import wasm from "../../engine-wasm/target/wasm32-unknown-unknown/release/chinitsu_engine_wasm.wasm";
-import { createRoundEngine } from "../../engine-wasm/src/bridge.ts";
+import { createTableEngine } from "./round-engine.ts";
 import {
   confirmSeat,
   currentSeat,
@@ -19,7 +19,7 @@ import {
 } from "../accounts/passkeys.ts";
 import { issueDeletionChallenge, requestDeletion } from "../accounts/deletion.ts";
 import { completeMatch, ensureCleanupAlarm } from "./completion.ts";
-import { createClock, type Seat } from "./deadlines.ts";
+import { createClock, shouldMarkFailedResume, type Seat } from "./deadlines.ts";
 import { deliveryTarget } from "./delivery.ts";
 import { createHandFlow, unpresented, type Hand } from "./hand.ts";
 import { createHandStorage } from "./hand-storage.ts";
@@ -45,7 +45,7 @@ import {
   type ServerMessage,
 } from "./transport.ts";
 
-const engine = createRoundEngine(wasm);
+const engine = createTableEngine(wasm);
 const seats = ["A", "B"] as const;
 type Room = { lobby: Lobby; generations: Record<Seat, number>; login?: SeatLogin };
 
@@ -57,14 +57,20 @@ function blocked(status = 409) {
   return new Response(null, { status });
 }
 function send(ws: WebSocket, message: ServerMessage) {
-  if (ws.readyState !== WebSocket.OPEN) return;
+  if (ws.readyState !== WebSocket.OPEN) return false;
   try {
     ws.send(JSON.stringify(message));
+    return true;
   } catch {
     ws.close(1011, "resync");
+    return false;
   }
 }
-function attachment(ws: WebSocket): Attachment & { lobbyRevision?: number; connectionId?: string } {
+function attachment(ws: WebSocket): Attachment & {
+  lobbyRevision?: number;
+  lobbyReady?: Lobby["ready"];
+  connectionId?: string;
+} {
   return ws.deserializeAttachment();
 }
 function replace(ws: WebSocket) {
@@ -119,13 +125,21 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     if (!isCurrent(link, room.lobby.members[seat], current, Date.now())) return replace(ws);
     if (!hand) {
       const connectionId = link.connectionId ?? crypto.randomUUID();
-      ws.serializeAttachment({ ...link, connectionId, lobbyRevision: room.lobby.revision });
-      send(ws, {
-        type: "lobby",
-        generation,
-        connectionId,
-        room: lobbyView(room.lobby, playerId, reservationId),
-      });
+      if (!link.connectionId) ws.serializeAttachment({ ...link, connectionId });
+      if (
+        send(ws, {
+          type: "lobby",
+          generation,
+          connectionId,
+          room: lobbyView(room.lobby, playerId, reservationId),
+        })
+      )
+        ws.serializeAttachment({
+          ...link,
+          connectionId,
+          lobbyRevision: room.lobby.revision,
+          lobbyReady: { ...room.lobby.ready },
+        });
       return;
     }
     if (notice) {
@@ -306,9 +320,18 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
       if (seat.confirmed || at >= seat.expiresAt) await releaseSeat(this.env.DB, seat);
     } else if (!seat.confirmed && !(await confirmSeat(this.env.DB, seat))) return;
     if (lobby.status === "waiting") {
-      // D1の応答が失われた場合、入退室を保存しても相手への通知に届かない。
-      for (const ws of this.ctx.getWebSockets()) {
-        if (attachment(ws).lobbyRevision !== lobby.revision) this.update(ws, room, null);
+      const pending = this.ctx.getWebSockets().filter((ws) => {
+        if (ws.readyState !== WebSocket.OPEN) return false;
+        const link = attachment(ws);
+        return (
+          link.lobbyRevision !== lobby.revision ||
+          link.lobbyReady?.A !== lobby.ready.A ||
+          link.lobbyReady?.B !== lobby.ready.B
+        );
+      });
+      if (pending.length) {
+        await this.ctx.storage.sync();
+        for (const ws of pending) this.update(ws, room, null);
       }
       return;
     }
@@ -350,6 +373,7 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     const { seat, type } = command;
     const { playerId, reservationId, roomId } = seat;
     let room = this.room();
+    let roomSynced = false;
     if (!room && type === "refresh" && seat.confirmed) room = await this.restoreRematch(seat);
     if (room && (await this.expire(room, at, seat))) return Response.json(null);
     if (type === "ready" || type === "leave") {
@@ -370,11 +394,13 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
         lobby.expiresAt = seat.expiresAt;
         room = { lobby, generations: { A: 0, B: 0 } };
         await this.saveRoom(room);
+        roomSynced = true;
       } else if (room && seat.seat === "B" && !active.confirmed) {
         const step = stepLobby(room.lobby, at, { type: "join", member });
         if (step.kind === "accepted") {
           room.lobby = step.lobby;
           await this.saveRoom(room);
+          roomSynced = true;
         }
       }
     }
@@ -403,7 +429,10 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
           });
       }
       room.lobby = step.lobby;
-      if (step.kind !== "ignored") await this.saveRoom(room);
+      if (step.kind !== "ignored") {
+        await this.saveRoom(room);
+        roomSynced = true;
+      }
       if (type === "leave") {
         if (step.kind === "deleted") await this.expire(room, at);
         else {
@@ -413,6 +442,7 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
         return Response.json(null);
       }
     }
+    if (!roomSynced) await this.ctx.storage.sync();
     if (room.lobby.status === "starting") await this.start(room);
     else if (type !== "refresh" || !seat.confirmed) this.publish(null);
     return Response.json(lobbyView(room.lobby, playerId, reservationId));
@@ -577,30 +607,67 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
       return response;
     }
     const link: Attachment = { ...identity, seat, generation: current + 1, windowAt: at, count: 0 };
-    let notice: Notice | null = null;
-    if (hand) {
-      const checked = await this.reconcileSockets(hand, at);
-      const result = await this.flow.presence(
-        checked,
-        at,
-        { seat, generation: current },
-        "reconnect",
-      );
-      notice = await this.finish(hand);
-      if (notice?.type === "ended") return endedSocket(notice.result, notice.releaseUnconfirmed);
-      if (notice?.type === "pending") {
-        // 終了済みの卓では通知だけを待つ。操作世代を進めない。
-        link.generation = this.store.load()!.clock.connections[seat].generation;
-      } else if (result !== "accepted") return blocked(503);
-    } else {
-      room.generations[seat] = link.generation;
-      await this.saveRoom(room);
+    let checked = hand;
+    let reconnectStarted = false;
+    try {
+      let notice: Notice | null = null;
+      if (hand) {
+        checked = await this.reconcileSockets(hand, at);
+        reconnectStarted = true;
+        const result = await this.flow.presence(
+          checked,
+          at,
+          { seat, generation: current },
+          "reconnect",
+        );
+        notice = await this.finish(hand);
+        if (notice?.type === "ended") return endedSocket(notice.result, notice.releaseUnconfirmed);
+        if (notice?.type === "pending") {
+          // 終了済みの卓では通知だけを待つ。操作世代を進めない。
+          link.generation = this.store.load()!.clock.connections[seat].generation;
+        } else if (result !== "accepted") return blocked(503);
+      } else {
+        room.generations[seat] = link.generation;
+        await this.saveRoom(room);
+      }
+      for (const other of this.ctx.getWebSockets(seat)) replace(other);
+      this.ctx.acceptWebSocket(ws, [seat]);
+      ws.serializeAttachment(link);
+      this.update(ws, room, this.store.load(), notice ?? undefined);
+      return response;
+    } catch {
+      try {
+        if (hand && checked) {
+          const saved = this.store.load();
+          if (saved && shouldMarkFailedResume(saved.clock, checked.clock, at, seat, current)) {
+            const connection = saved.clock.connections[seat];
+            await this.store.save({
+              ...saved,
+              clock: {
+                ...saved.clock,
+                connections: {
+                  ...saved.clock.connections,
+                  [seat]: { ...connection, failedResume: true },
+                },
+              },
+            });
+          } else if (
+            reconnectStarted &&
+            saved &&
+            !saved.clock.result &&
+            saved.clock.matchId === hand.clock.matchId &&
+            saved.clock.connections[seat].generation === current + 1 &&
+            saved.clock.connections[seat].disconnectedAt === null
+          ) {
+            const reconciled = await this.reconcileSockets(saved, Date.now());
+            if (reconciled.clock.result) await this.finish(saved);
+          }
+        }
+      } catch {
+        // Keep the original failure from retrying socket reconciliation in this request.
+      }
+      return blocked(503);
     }
-    for (const other of this.ctx.getWebSockets(seat)) replace(other);
-    this.ctx.acceptWebSocket(ws, [seat]);
-    ws.serializeAttachment(link);
-    this.update(ws, room, this.store.load(), notice ?? undefined);
-    return response;
   }
 
   fetch(request: Request) {
@@ -611,18 +678,8 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
         const route = tableRoute(request);
         if (route === "deletion") return await this.deletion(await request.json<DeletionCommand>());
         if (route === "login") return await this.login(await request.json<SeatLogin>(), at);
-        if (route === "socket") {
-          try {
-            return await this.openSocket(JSON.parse(request.headers.get(tableAccessHeader)!), at);
-          } catch {
-            const saved = this.store.load();
-            if (saved && !saved.clock.result) {
-              const hand = await this.reconcileSockets(saved, Date.now());
-              if (hand.clock.result) await this.finish(saved);
-            }
-            return blocked(503);
-          }
-        }
+        if (route === "socket")
+          return await this.openSocket(JSON.parse(request.headers.get(tableAccessHeader)!), at);
         if (route === "recover") {
           await this.recover(await request.json<RecoveryReservation>(), at);
           return new Response(null, { status: 204 });

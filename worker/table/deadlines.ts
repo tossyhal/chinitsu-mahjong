@@ -7,7 +7,7 @@ export const INTERVAL_MS = 20_000;
 export const MAX_RESERVE_MS = 40_000;
 const FULL_RESERVE = { A: MAX_RESERVE_MS, B: MAX_RESERVE_MS } as const;
 
-type Connection = { generation: number; disconnectedAt: number | null };
+type Connection = { generation: number; disconnectedAt: number | null; failedResume?: true };
 type Receipt = { handId: string; receiptId: number; version: number };
 type Turn = "response" | "discard" | "afterCall" | "robKan" | "lastDiscard";
 type Offer = Receipt &
@@ -26,10 +26,9 @@ export type Decision = Receipt & {
 
 type DisconnectResult =
   | { kind: "disconnect"; loser: Seat; at: number }
-  | { kind: "invalid"; reason: "bothMissing"; at: number };
+  | { kind: "invalid"; reason: "bothMissing" | "serviceFailure"; at: number };
 type Result =
   | DisconnectResult
-  | { kind: "invalid"; reason: "serviceFailure"; at: number }
   | { kind: "surrender"; loser: Seat; at: number }
   | { kind: "settled"; at: number };
 
@@ -74,11 +73,38 @@ function disconnectDeadline({ A, B }: Pair<Connection>): DisconnectResult | null
     const since = Math.max(A.disconnectedAt, B.disconnectedAt);
     return { kind: "invalid", reason: "bothMissing", at: since + 10_000 };
   }
-  if (A.disconnectedAt !== null)
-    return { kind: "disconnect", loser: "A", at: A.disconnectedAt + 60_000 };
-  if (B.disconnectedAt !== null)
-    return { kind: "disconnect", loser: "B", at: B.disconnectedAt + 60_000 };
-  return null;
+  const seat = A.disconnectedAt !== null ? "A" : B.disconnectedAt !== null ? "B" : null;
+  if (!seat) return null;
+  const connection = seat === "A" ? A : B;
+  const at = connection.disconnectedAt! + 60_000;
+  return connection.failedResume
+    ? { kind: "invalid", reason: "serviceFailure", at }
+    : { kind: "disconnect", loser: seat, at };
+}
+
+export function shouldMarkFailedResume(
+  saved: Clock | null,
+  original: Clock,
+  at: number,
+  seat: Seat,
+  generation: number,
+) {
+  const before = original.connections[seat];
+  const deadline = disconnectDeadline(original.connections);
+  const connection = saved?.connections[seat];
+  return !!(
+    !original.result &&
+    before.generation === generation &&
+    before.disconnectedAt !== null &&
+    at >= before.disconnectedAt &&
+    deadline &&
+    at < deadline.at &&
+    saved &&
+    !saved.result &&
+    saved.matchId === original.matchId &&
+    connection?.generation === before.generation &&
+    connection.disconnectedAt === before.disconnectedAt
+  );
 }
 
 export function nextDeadline(clock: Clock) {

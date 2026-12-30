@@ -46,6 +46,12 @@ export function createHandStorage(
   }
 
   function write(hand: Hand) {
+    const end = hand.clock.result;
+    if (
+      end &&
+      (!Number.isSafeInteger(end.at) || (hand.startedAt !== undefined && end.at < hand.startedAt))
+    )
+      throw new Error("Invalid hand result time");
     const result = sql.exec(
       `INSERT INTO current_hand (id, format, rules, snapshot) VALUES (1, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET format = excluded.format, snapshot = excluded.snapshot

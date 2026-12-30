@@ -1708,3 +1708,160 @@ test("T23 両者の接続を閉じて10秒経過後に卓の無効を確認す�
     assert.equal((await client.call("create")).room.seat, "A");
   }
 });
+
+async function cleanRegressionTable(host) {
+  const { room } = await host.call("refresh");
+  if (!room) return;
+  const { roomId } = room;
+  const socket = host.connect(roomId);
+  if (room.status === "waiting") {
+    const current = await socket.next("lobby");
+    await host.call("leave", {
+      roomId,
+      revision: current.room.revision,
+      connectionId: current.connectionId,
+    });
+  } else {
+    assert.equal(room.status, "starting");
+    const { snapshot } = await socket.next("snapshot");
+    const { matchId, handId, version } = snapshot;
+    socket.send({ type: "surrender", matchId, handId, version });
+    await socket.next("ended");
+  }
+}
+
+// The rejected reply orders prior deliveries on the same socket without changing the lobby.
+async function lobbyFence(sockets) {
+  await Promise.all(
+    sockets.map(async (socket) => {
+      socket.send({ type: "fence" });
+      await socket.next("rejected");
+    }),
+  );
+}
+
+async function sweepReservations() {
+  const count = (() => {
+    using db = localAccounts();
+    return db.prepare("SELECT count(*) AS n FROM seat_reservations").get().n;
+  })();
+  for (let i = 0; i < 2 * (Math.ceil(count / 8) + 1); i++) await scheduled();
+}
+
+test("T10/T20 ReadyLoss recovery notifies each existing lobby socket once", async () => {
+  const host = await guest("ReadyLoss");
+  const visitor = await guest("Peer");
+  try {
+    const { room, invitation, stored } = await trackTable(() => host.call("create"));
+    const { roomId } = room;
+    const joined = await visitor.call("join", { roomId, invite: { code: invitation.code } });
+    const { revision } = joined.room;
+    const a = host.connect(roomId);
+    const b = visitor.connect(roomId);
+    const sockets = [a, b];
+    const initial = await Promise.all(sockets.map((socket) => socket.next("lobby")));
+    await lobbyFence(sockets);
+    await sweepReservations();
+    await lobbyFence(sockets);
+
+    await host.call("ready", { roomId, revision, connectionId: initial[0].connectionId }, 503);
+    await lobbyFence(sockets);
+    for (const client of [host, visitor]) {
+      const { room: saved } = await client.call("refresh");
+      assert.equal(saved.status, "waiting");
+      assert.equal(saved.revision, revision);
+      assert.deepEqual(saved.ready, { A: true, B: false });
+    }
+    await lobbyFence(sockets);
+
+    await sweepReservations();
+    const recovered = await Promise.all(sockets.map((socket) => socket.next("lobby")));
+    for (let i = 0; i < sockets.length; i++) {
+      const notice = recovered[i];
+      assert.equal(notice.connectionId, initial[i].connectionId);
+      assert.equal(notice.generation, initial[i].generation);
+      assert.equal(notice.room.seat, i === 0 ? "A" : "B");
+      assert.equal(notice.room.revision, revision);
+      assert.deepEqual(notice.room.ready, { A: true, B: false });
+    }
+    await sweepReservations();
+    await lobbyFence(sockets);
+    await visitor.call("ready", { roomId, revision, connectionId: initial[1].connectionId });
+    const { A, B } = await frames(a, b);
+    assert.equal(A.matchId, B.matchId);
+    const { matchId, handId, version } = A;
+    a.send({ type: "surrender", matchId, handId, version });
+    await Promise.all(sockets.map((socket) => socket.next("ended")));
+    assert.deepEqual(stored(), { room: 0, hand: 0 });
+  } finally {
+    await cleanRegressionTable(host);
+  }
+});
+
+test("T11/T17/T22 TxRollback near deadline does not score a disconnect", async () => {
+  const host = await guest("東");
+  try {
+    const { roomId, visitor, a, b, initial, opponent, stored, reconnectState } = await trackTable(
+      () => start("TxRollback", undefined, undefined, { actor: host, nickname: "東" }),
+    );
+    const left = initial.snapshot.board.seat === "A" ? initial : opponent;
+    const right = initial.snapshot.board.seat === "B" ? initial : opponent;
+    const saved = reconnectState();
+    assert.equal(saved.kind, "playing");
+    assert.ok(saved.decision);
+    assert.equal(saved.faults, 0);
+    assert.deepEqual(saved.connections, {
+      A: { generation: left.generation, disconnectedAt: null },
+      B: { generation: right.generation, disconnectedAt: null },
+    });
+
+    b.close();
+    let before;
+    for (let i = 0; i < 200; i++) {
+      before = reconnectState();
+      const disconnectedAt = before?.connections.B.disconnectedAt;
+      if (typeof disconnectedAt === "number" && disconnectedAt + 60_000 <= Date.now() + 4_000)
+        break;
+      await delay(25);
+    }
+    assert.equal(typeof before?.connections.B.disconnectedAt, "number");
+    const deadline = before.connections.B.disconnectedAt + 60_000;
+    const remaining = deadline - Date.now();
+    assert.ok(remaining > 2_000 && remaining <= 4_000);
+    assert.deepEqual(before.decision, saved.decision);
+    assert.deepEqual(before.connections.A, saved.connections.A);
+    assert.equal(before.connections.B.generation, right.generation);
+    assert.ok(before.decision.deadline > deadline);
+
+    await visitor.connect(roomId, right.generation).refused();
+    const rolledBack = reconnectState();
+    assert.equal(rolledBack.faults, 1);
+    assert.equal(rolledBack.kind, "playing");
+    assert.deepEqual(rolledBack.connections, before.connections);
+    assert.deepEqual(rolledBack.decision, before.decision);
+    assert.ok(Date.now() < deadline);
+
+    const ended = await a.next("ended", Math.max(4_000, deadline - Date.now() + 4_000));
+    assert.ok(Date.now() >= deadline);
+    const results = await Promise.all(
+      [host, visitor].map(async (client) => ({
+        ...(await client.call("refresh")),
+        overall: (await client.statistics()).overall,
+      })),
+    );
+    assert.equal(ended.result.kind, "invalid");
+    assert.equal(ended.result.reason, "serviceFailure");
+    assert.equal(ended.result.at, deadline);
+    for (const { room: current, invalid, overall } of results) {
+      assert.equal(current, null);
+      assert.deepEqual(invalid, ended.result);
+      assert.deepEqual(
+        [overall.wins, overall.losses, overall.draws, overall.scoredGames],
+        [0, 0, 0, 0],
+      );
+    }
+    assert.deepEqual(stored(), { room: 0, hand: 0 });
+  } finally {
+    await cleanRegressionTable(host);
+  }
+});

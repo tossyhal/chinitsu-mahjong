@@ -8,14 +8,14 @@ impl.Bind(ref.component("table")) {
         impl.symbol("readHandSnapshot", "worker/table/hand-snapshot.ts")
     ]
     verified_by = [
-        impl.file("worker/table/hand-storage.test.ts", "Node SQLite で現局の一行保存、20回の二段保存の更新行数と物理予約の再利用を確認する。")
-        impl.file("worker/table/hand-snapshot.test.ts", "旧形式スナップショットの読み込みと、受付履歴と再生履歴の独立性を検査する。")
+        impl.file("worker/table/hand-storage.test.ts", "Node SQLite で現局の一行保存、20回の二段保存の更新行数と物理予約の再利用を確認する。 Persist the failed resume marker across restart, timely reconnect, and the original deadline.")
+        impl.file("worker/table/hand-snapshot.test.ts", "旧形式スナップショットの読み込みと、受付履歴と再生履歴の独立性を検査する。 Failed resume markers are accepted only on disconnected seats.")
     ]
 }
 
 impl.Bind(ref.component("table").operation("commit")) {
     code = [impl.symbol("createHandStorage", "worker/table/hand-storage.ts")]
-    verified_by = [impl.file("worker/table/hand-storage.test.ts", "現局の形式・ルール版、処理済み操作、未提示と受付開始、保存失敗時の復元を検査する。")]
+    verified_by = [impl.file("worker/table/hand-storage.test.ts", "現局の形式・ルール版、処理済み操作、未提示と受付開始、保存失敗時の復元を検査する。 Reject result timestamps before match start without changing the saved hand.")]
     unverified = [impl.Gap { reason = "本番DOの永続化・出力ゲートと配信、実運用中の形式移行、独立した障害照合は対象外。" }]
 }
 
