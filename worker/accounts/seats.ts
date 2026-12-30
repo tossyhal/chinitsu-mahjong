@@ -18,6 +18,8 @@ export type Reservation = {
   confirmed: boolean;
 };
 
+export type SeatIdentity = Pick<Reservation, "playerId" | "roomId" | "seat" | "reservationId">;
+
 export type Invite = { token: string } | { code: string };
 
 interface SeatDatabase {
@@ -269,7 +271,7 @@ export async function currentHostCode(
   return row?.code ?? null;
 }
 
-export async function confirmSeat(db: SeatDatabase, reservation: Reservation): Promise<boolean> {
+export async function confirmSeat(db: SeatDatabase, reservation: SeatIdentity): Promise<boolean> {
   const { playerId, roomId, seat, reservationId } = reservation;
   const row = await db
     .prepare(
@@ -280,7 +282,7 @@ export async function confirmSeat(db: SeatDatabase, reservation: Reservation): P
   return row !== null;
 }
 
-export async function releaseSeat(db: SeatDatabase, reservation: Reservation): Promise<boolean> {
+export async function releaseSeat(db: SeatDatabase, reservation: SeatIdentity): Promise<boolean> {
   const { playerId, roomId, seat, reservationId } = reservation;
   const row = await db
     .prepare(`DELETE FROM seat_reservations WHERE ${sameSeat} RETURNING reservation_id`)

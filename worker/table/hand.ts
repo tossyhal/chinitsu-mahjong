@@ -1,5 +1,4 @@
 import type { createRoundEngine, Mode, Replay, RoundState } from "../../engine-wasm/src/bridge.ts";
-import type { FinishedResult } from "../accounts/finished.ts";
 import {
   adjudicate,
   markSettled,
@@ -8,16 +7,27 @@ import {
   type ClockEvent,
   type Seat,
 } from "./deadlines.ts";
+import {
+  countRound,
+  unpresented,
+  type EndResult,
+  type Hand,
+  type HandStore,
+  type Match,
+  type Result,
+} from "./hand-model.ts";
 import { chooseRandom, createHandRandomness, type HandRandomness } from "./random.ts";
 import {
   acceptAction,
-  type AcceptedReceipt,
   type AllowedAction,
   type ReceiptContext,
   type ReceiptStep,
 } from "./receipts.ts";
 import { roundDecision, timeoutAction, toReplayAction } from "./round-actions.ts";
 import { seatView } from "./seat-view.ts";
+
+export { countRound, unpresented } from "./hand-model.ts";
+export type { EndResult, Hand, HandStore } from "./hand-model.ts";
 
 const seats = ["A", "B"] as const;
 type Opening = Pick<Replay, "points" | "honba" | "deposits"> & {
@@ -26,49 +36,11 @@ type Opening = Pick<Replay, "points" | "honba" | "deposits"> & {
   mode?: Mode;
   handNumber?: number;
 };
-type Match = Pick<FinishedResult, "wins" | "chombos"> & { mode: Mode; handNumber: number };
-type Result = Extract<RoundState, { status: "win_settled" | "chombo" | "draw_settled" }>;
-export type Hand = {
-  handId: string;
-  startedAt: number;
-  match: Match;
-  version: number;
-  clock: Clock;
-  accepted: readonly AcceptedReceipt[];
-} & (
-  | { kind: "playing" | "draw_pending"; replay: Replay; tileIds: readonly string[] }
-  | { kind: "settled"; settlementId: string; result: Result; dealer: Seat; honba: number }
-  | { kind: "cancelled"; points: Replay["points"]; deposits: number }
-);
-
 type Unsettled = Extract<Hand, { replay: Replay }>;
 type Settled = Extract<Hand, { kind: "settled" }>;
 type Change = Extract<ReceiptStep, { kind: "accepted" | "timeout" }>;
 type Offer = Extract<ClockEvent, { type: "offer" }>;
-export type EndResult = FinishedResult | Extract<Clock["result"], { kind: "invalid" }>;
-
 type Engine = Pick<ReturnType<typeof createRoundEngine>, "run" | "finalize">;
-
-// 局面の保存と通知準備は非同期。最後の受付開始は通知と同じ同期トランザクションで
-// 記録する。失敗時は未提示のまま残し、未確定の通知を外に出さない。
-export type HandStore = {
-  save: (hand: Hand) => Promise<void>;
-  prepareOpen: () => Promise<(opened: Hand) => undefined>;
-};
-
-export function countRound(match: Match, result: Result): Match {
-  const wins = { ...match.wins };
-  const chombos = { ...match.chombos };
-  const outcome = result.phase.outcome;
-  if (outcome.kind === "win") wins[seats[outcome.winner]]++;
-  else if (outcome.kind === "chombo") chombos[seats[outcome.offender]]++;
-  else for (const offender of outcome.offenders) chombos[seats[offender]]++;
-  return { ...match, wins, chombos };
-}
-
-export function unpresented(hand: Hand) {
-  return !hand.clock.decision && !hand.clock.result && hand.kind !== "cancelled";
-}
 
 function interval(hand: Settled, seat: Seat) {
   const drawOfferedBy = hand.accepted.find((r) => r.action.type === "offerDraw")?.seat ?? null;

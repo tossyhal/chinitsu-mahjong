@@ -2,6 +2,7 @@ import { authenticateGuest, createGuest, renameGuest, type Guest } from "./accou
 import { deleteAccount } from "./accounts/deletion.ts";
 import { hasPasskey } from "./accounts/passkeys.ts";
 import { playerStatistics } from "./accounts/statistics.ts";
+import { isGuestCapacityError } from "./accounts/admission.ts";
 
 export type TableContext = { exports: Pick<ExecutionContext["exports"], "GameTable"> };
 
@@ -147,8 +148,7 @@ export async function session(
     if (result !== "renamed") return reply(409);
     return reply(200, sessionView({ ...current, nickname, nicknameVersion }, registered));
   } catch (error) {
-    if (register && error instanceof Error && error.message.includes("guest capacity reached"))
-      return reply(503, { error: "capacity" });
+    if (register && isGuestCapacityError(error)) return reply(503, { error: "capacity" });
     return reply(503);
   }
 }

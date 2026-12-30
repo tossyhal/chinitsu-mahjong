@@ -14,7 +14,7 @@ impl.Bind(ref.component("accounts")) {
 
 impl.Bind(ref.component("table")) {
     code = [
-        impl.file("worker/table/room.ts", "無効試合の席解放を確認できない場合だけ、終了通知にその旨を加える。")
+        impl.file("worker/table/completion.ts", "無効試合の席解放を確認できない場合だけ、終了通知にその旨を加える。")
         impl.symbol("endedSocket", "worker/table/transport.ts")
     ]
 }

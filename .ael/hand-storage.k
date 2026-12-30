@@ -2,9 +2,15 @@ import ael.impl
 import ael.ref
 
 impl.Bind(ref.component("table")) {
-    owns = [impl.glob("worker/table/hand-storage.ts")]
-    code = [impl.symbol("createHandStorage", "worker/table/hand-storage.ts")]
-    verified_by = [impl.file("worker/table/hand-storage.test.ts", "Node SQLite で現局の一行保存、20回の二段保存の更新行数と物理予約の再利用を確認する。")]
+    owns = [impl.glob("worker/table/hand-storage.ts"), impl.glob("worker/table/hand-snapshot.ts")]
+    code = [
+        impl.symbol("createHandStorage", "worker/table/hand-storage.ts")
+        impl.symbol("readHandSnapshot", "worker/table/hand-snapshot.ts")
+    ]
+    verified_by = [
+        impl.file("worker/table/hand-storage.test.ts", "Node SQLite で現局の一行保存、20回の二段保存の更新行数と物理予約の再利用を確認する。")
+        impl.file("worker/table/hand-snapshot.test.ts", "Verify legacy snapshots and independent receipt and replay histories.")
+    ]
 }
 
 impl.Bind(ref.component("table").operation("commit")) {

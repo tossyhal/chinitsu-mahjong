@@ -43,7 +43,7 @@ export async function readUsage(
       Promise.race([analytics.query({ query: sql, params }), timeout]),
     ),
   );
-  clearTimeout(timer);
+  if (timer !== undefined) clearTimeout(timer);
   let unknown = false;
   let limit = false;
   for (const [index, result] of results.entries()) {

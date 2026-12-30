@@ -14,14 +14,24 @@ impl.Bind(ref.component("gateway")) {
     verified_by = [impl.file("worker/index.test.ts", "定期照合は公開HTTP経路を持たず、1件の障害で他卓の処理を止めない。")]
 }
 
+impl.Bind(ref.component("table")) {
+    owns = [impl.glob("worker/table/hand-recovery.ts")]
+    code = [impl.symbol("resumeHand", "worker/table/hand-recovery.ts")]
+    verified_by = [impl.file("worker/table/hand-recovery.test.ts", "Verify recovery order, inspection, and failure boundaries.")]
+}
+
 impl.Bind(ref.flow("recovery")) {
     code = [
         impl.file("worker/index.ts", "scheduledで予約を巡回し、各卓に照合を依頼する。")
         impl.file("worker/table/room.ts", "卓内で現在の予約と保存状態を照合し、確定・解放・終了の再送を行う。")
-        impl.file("worker/table/hand-storage.ts", "Alarmの再設定、同期後の再開と未提示の期限の照合を行う。")
+        impl.file("worker/table/hand-recovery.ts", "Alarmの再設定、同期後の再開と未提示の期限の照合を行う。")
+        impl.symbol("createHandStorage", "worker/table/hand-storage.ts")
         impl.file("worker/table/hand.ts", "未提示のまま公正な続行ができなくなった場合に限って障害無効にする。")
     ]
-    verified_by = [impl.file("tests/table.test.mjs", "ローカルのscheduledから卓を呼び、戦績と無効通知を再送する。")]
+    verified_by = [
+        impl.file("tests/table.test.mjs", "ローカルのscheduledから卓を呼び、戦績と無効通知を再送する。")
+        impl.file("worker/table/hand-recovery.test.ts", "Verify recovery order, inspection, and failure boundaries.")
+    ]
 }
 
 impl.Bind(ref.invariant("result_once")) {

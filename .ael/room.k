@@ -6,9 +6,13 @@ impl.Bind(ref.component("gateway")) {
     code = [
         impl.file("worker/entry.ts", "Worker と卓のエクスポート。")
         impl.symbol("roomCommand", "worker/room-gateway.ts")
+        impl.symbol("isRoomInput", "worker/room-gateway.ts")
         impl.symbol("connect", "worker/room-gateway.ts")
     ]
-    verified_by = [impl.file("worker/room-gateway.test.ts", "送信元、公開セッション識別子、卓、確定した席予約と待機操作の接続IDの照合。再読込時は同じ待機卓の部屋主本人であることを再照合して既存コードだけを返す。")]
+    verified_by = [
+        impl.file("worker/room-gateway.test.ts", "送信元、公開セッション識別子、卓、確定した席予約と待機操作の接続IDの照合。再読込時は同じ待機卓の部屋主本人であることを再照合して既存コードだけを返す。")
+        impl.file("worker/ingress-gateway.test.ts", "Checks room input precedence and recovery, lobby, socket, deletion and login forwarding.")
+    ]
 }
 
 impl.Bind(ref.component("gateway").operation("admit")) {
@@ -20,15 +24,27 @@ impl.Bind(ref.component("gateway").operation("admit")) {
 }
 
 impl.Bind(ref.component("table")) {
-    owns = [impl.glob("worker/table/room.ts"), impl.glob("worker/table/transport.ts")]
+    owns = [impl.glob("worker/table/room.ts"), impl.glob("worker/table/transport.ts"), impl.glob("worker/table/ingress.ts"), impl.glob("worker/table/completion.ts"), impl.glob("worker/table/delivery.ts")]
     code = [
         impl.file("worker/table/room.ts", "SQLite-backed DO で待機と現局を保存し、認証済み接続・操作・Alarm を直列処理する。")
+        impl.symbol("completeMatch", "worker/table/completion.ts")
+        impl.symbol("ensureCleanupAlarm", "worker/table/completion.ts")
+        impl.symbol("deliveryTarget", "worker/table/delivery.ts")
         impl.symbol("isCurrent", "worker/table/transport.ts")
         impl.symbol("socketIntent", "worker/table/transport.ts")
         impl.symbol("acceptsMessage", "worker/table/transport.ts")
+        impl.symbol("tableRoute", "worker/table/ingress.ts")
+        impl.symbol("recoveryRequest", "worker/table/ingress.ts")
+        impl.symbol("lobbyRequest", "worker/table/ingress.ts")
+        impl.symbol("socketRequest", "worker/table/ingress.ts")
+        impl.symbol("loginRequest", "worker/table/ingress.ts")
+        impl.symbol("deletionRequest", "worker/table/ingress.ts")
     ]
     verified_by = [
         impl.file("worker/table/transport.test.ts", "接続要求、予約・世代・期限、受信サイズと頻度を照合する。")
+        impl.file("worker/table/completion.test.ts", "Checks result recording, failures, retries, notices and cleanup.")
+        impl.file("worker/table/delivery.test.ts", "Checks recipients from saved and previous hands.")
+        impl.file("worker/table/ingress.test.ts", "Checks exact internal requests and route precedence, including the lobby fallback.")
         impl.file("tests/table.test.mjs", "cf dev で2クライアント、実Wasm、D1、DO、WebSocket を接続して検証する。")
         impl.file("tests/table-rig.mjs", "Isolated table test setup, fault injection and cleanup.")
     ]

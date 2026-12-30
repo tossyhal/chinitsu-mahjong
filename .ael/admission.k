@@ -7,9 +7,13 @@ impl.Bind(ref.component("accounts")) {
         impl.symbol("hasCapacity", "worker/accounts/admission.ts")
         impl.symbol("admitStart", "worker/accounts/admission.ts")
         impl.symbol("reserveNextHand", "worker/accounts/admission.ts")
+        impl.symbol("isGuestCapacityError", "worker/accounts/admission.ts")
+        impl.symbol("isRoomCapacityError", "worker/accounts/admission.ts")
+        impl.symbol("isRematchCapacityError", "worker/accounts/admission.ts")
         impl.file("worker/accounts/next-hand.sql", "両席の予約に対応する局間受付と次局数を一括で記録し、開始とは別に日付を更新する。")
         impl.file("worker/accounts/capacity.sql", "日次の開始受付数と予約ごとの計上を一括で更新する。")
     ]
+    verified_by = [impl.file("worker/accounts/capacity-errors.test.ts", "Checks distinct guest, room and rematch error matching rules.")]
 }
 
 impl.Bind(ref.component("accounts")) {
