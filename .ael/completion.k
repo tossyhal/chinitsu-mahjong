@@ -16,9 +16,18 @@ impl.Bind(ref.component("accounts").operation("record_result")) {
 }
 
 impl.Bind(ref.component("rules").operation("settle")) {
-    code = [impl.symbol("finalize", "engine/src/round.rs"), impl.symbol("evaluate_finalization", "engine-wasm/src/lib.rs")]
+    code = [
+        impl.symbol("finalize", "engine/src/round.rs")
+        impl.symbol("ValidatedBalances", "engine/src/round.rs")
+        impl.symbol("ValidatedBalances::bankrupt", "engine/src/round.rs")
+        impl.symbol("ValidatedBalances::finalize", "engine/src/round.rs")
+        impl.symbol("validate_balances", "engine/src/round.rs")
+        impl.symbol("evaluate_finalization", "engine-wasm/src/lib.rs")
+    ]
     verified_by = [
         impl.file("engine/tests/finalization.rs", "終了時の供託分配と点数保存、負点の席を検査する。")
+        impl.file("engine/tests/round_calls_and_balances.rs", "残高の妥当性検査、供託分配時の桁あふれと飛び優先の進行順を検査する。")
+        impl.file("engine/src/match_play.rs", "単体試験で続行・終了判定の前に不正な残高を拒否することを検査する。")
         impl.file("engine-wasm/tests/finalization.rs", "最終残高の入力長を照合する。")
         impl.file("engine-wasm/tests/wasm.test.mjs", "精算後の飛びと残供託の分配をネイティブと実Wasmで比較する。")
     ]

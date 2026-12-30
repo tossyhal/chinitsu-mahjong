@@ -19,6 +19,16 @@ ael.Constraint("mvp") {
     statement = "MVP は20秒＋局内40秒、鳴きあり、各100,000点固定。簡易振り返りも含めて答え合わせは提供しない。"
 }
 
+impl.Bind(ref.constraint("mvp")) {
+    verified_by = [
+        impl.file("worker/table/deadlines.test.ts", "基本時間20秒と局内考慮時間40秒の消費・回復を検査する。")
+        impl.file("engine/tests/round_calls_and_balances.rs", "チー・ポン・大明槓での実牌の移動を検査する。")
+        impl.file("tests/table.test.mjs", "新規対戦と再戦で開始時の持ち点を検査する。")
+        impl.file("src/board/Board.test.tsx", "異なる手牌に対する一部の操作ボタンの表示と活性状態を比較する。")
+        impl.file("worker/table/seat-view.test.ts", "一部の宣言前表示と精算後表示に、待ち・候補・フリテンなど許可されない補助情報が含まれないことを検査する。")
+    ]
+}
+
 ael.Constraint("free_plan") {
     title = "無料枠優先"
     category = "resource"
@@ -43,7 +53,13 @@ ael.Invariant("receipt_before_penalty") {
     statement = "権限・世代・期限・所有・形式が正しく、現受付で新規に確定した宣言だけがチョンボの対象になる。"
 }
 impl.Bind(ref.invariant("receipt_before_penalty")) {
-    unverified = [impl.Gap { reason = "T12・T16・T17：再送・期限・端末引き継ぎの競合試験は未実装。" }]
+    verified_by = [
+        impl.file("worker/table/receipts.test.ts", "不正な権限・選択内容の要求を拒否し、期限切れを処理するほか、同じ確定操作の再送は duplicate として再裁定しないことを検査する。")
+        impl.file("worker/table/deadlines.test.ts", "期限の処理順と旧接続世代の棄却を検査する。")
+        impl.file("worker/table/hand.wasm.test.mts", "拒否された要求や旧世代のロンで局面が変わらないことを検査する。")
+        impl.file("worker/seat-protocol.test.ts", "インメモリ経路で不正な要求を拒否し、同じ確定操作の再送は duplicate として再裁定も再保存もしないことを検査する。")
+    ]
+    unverified = [impl.Gap { reason = "T12・T16・T17：ローカル試験以外の全組み合わせと、実回線・本番環境での再送・期限・実端末間の引き継ぎ競合は未検証。" }]
 }
 
 ael.Invariant("tiles_and_points") {
@@ -53,7 +69,13 @@ ael.Invariant("tiles_and_points") {
     statement = "索子9種各4枚を重複なく保持し、両者の持ち点と供託の和を200,000点に保つ。"
 }
 impl.Bind(ref.invariant("tiles_and_points")) {
-    unverified = [impl.Gap { reason = "T01・T06〜T08・T15・T19：全件照合、実牌と精算の保存則は未試験。" }]
+    verified_by = [
+        impl.file("engine/tests/round.rs", "配牌と局内の各操作を通した実牌の枚数と点数を検査する。")
+        impl.file("engine/tests/finalization.rs", "各種の残高範囲で供託分配と点数合計の保存を検査する。")
+        impl.file("engine/tests/match_play.rs", "流局精算と次局・終了への進行における点数合計を検査する。")
+        impl.file("engine/tests/round_calls_and_balances.rs", "チー・ポン・大明槓での実牌の移動と保存を検査する。")
+    ]
+    unverified = [impl.Gap { reason = "T01・T06〜T08・T15・T19：ローカル試験以外の鳴き・槓を含む全手順と、実環境の実卓・複数局・再接続を通した実牌と点数の保存は未検証。" }]
 }
 
 ael.Invariant("commit_before_send") {

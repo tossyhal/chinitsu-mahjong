@@ -44,17 +44,7 @@ impl Round {
             self.chombo(seat, ChomboReason::InvalidKan);
             return;
         }
-        self.players[discarder.index()]
-            .river
-            .last_mut()
-            .unwrap()
-            .claimed = true;
-        let player = &mut self.players[seat.index()];
-        player.remove_selected(&selected);
-        player.melds.push(Meld {
-            kind: MeldKind::OpenKan,
-            tiles: vec![tile, selected[0], selected[1], selected[2]],
-        });
+        self.move_claimed_tiles(seat, discarder, tile, &selected, MeldKind::OpenKan);
         self.draw_rinshan(seat);
     }
 
