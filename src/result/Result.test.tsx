@@ -1282,10 +1282,10 @@ it.each([false, true])(
         await rematch.respond("status");
         expect(view.status).toBe("open");
       }
-      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(open ? 9999 : 10_000);
       if (open) {
         expect(view.status).toBe("checking");
-        await vi.advanceTimersByTimeAsync(1000);
+        await vi.advanceTimersByTimeAsync(1);
       }
       expect(view.status).toBe("expired");
       expect(renderRematch(rematchProps({ view }))).toContain(">状況を更新</button>");
@@ -1912,6 +1912,190 @@ it.each(["capacity", "uncertain", "resume"] as const)(
     }
   },
 );
+
+it.each(["status", "lobby"] as const)(
+  "uses the first expired server time after a suspended clock (%s)",
+  async (action) => {
+    vi.useFakeTimers();
+    const base = 1_760_000_000_000;
+    vi.setSystemTime(base);
+    let elapsed = 100;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+    const previous = "00000000-0000-0000-0000-000000000001";
+    const next = "00000000-0000-0000-0000-000000000002";
+    let serverNow = base;
+    const send = vi.fn(async (_choice: RematchChoice): Promise<Record<string, unknown>> => ({
+      rematch: { status: "expired" },
+      serverNow,
+    }));
+    let view: RematchView = { status: "checking", mode: null, deadline: null };
+    const leave = vi.fn(() => rematch.dispose());
+    const start = vi.fn();
+    const rematch = createRematch(previous, {
+      send,
+      show: (value) => (view = value),
+      start,
+      leave,
+      unauthorized: vi.fn(),
+    });
+    try {
+      rematch.begin();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(view.status).toBe("checking");
+      if (action === "lobby") await rematch.respond("lobby");
+      vi.setSystemTime(base + 13_000);
+      elapsed += 2000;
+      serverNow = base + 15_000;
+      await vi.advanceTimersByTimeAsync(2000);
+      if (action === "lobby") {
+        expect(leave).toHaveBeenCalledOnce();
+      } else {
+        expect(view.recheck).toBe(true);
+        const html = renderRematch(rematchProps({ view }));
+        expect(html).toContain(">状況を更新</button>");
+        expect(html).toContain(">ロビーに戻る</button>");
+      }
+      const count = send.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(send).toHaveBeenCalledTimes(count);
+      if (action === "status") {
+        const room = { seat: "B", mode: "east" };
+        send.mockResolvedValueOnce({ rematch: { status: "started", roomId: next }, room });
+        await rematch.respond("status");
+        expect(start).toHaveBeenCalledWith(next, room, null);
+      }
+      expect(send.mock.calls.every(([choice]) => choice === "status" || choice === "decline")).toBe(
+        true,
+      );
+    } finally {
+      rematch.dispose();
+      clock.mockRestore();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each(["stale", "failure", "late", "late-started"] as const)(
+  "does not extend a cutoff established by the first expired status (%s)",
+  async (scenario) => {
+    vi.useFakeTimers();
+    const base = 1_760_000_000_000;
+    vi.setSystemTime(base);
+    const previous = "00000000-0000-0000-0000-000000000001";
+    const next = "00000000-0000-0000-0000-000000000002";
+    const stale = {
+      rematch: { status: "offered", roomId: previous, mode: "east", expiresAt: base + 60_000 },
+      serverNow: base + 8000,
+    };
+    let serverNow = base;
+    const send = vi.fn(async (_choice: RematchChoice): Promise<Record<string, unknown>> => ({
+      rematch: { status: "expired" },
+      serverNow,
+    }));
+    let view: RematchView = { status: "checking", mode: null, deadline: null };
+    const start = vi.fn();
+    const rematch = createRematch(previous, {
+      send,
+      show: (value) => (view = value),
+      start,
+      leave: vi.fn(),
+      unauthorized: vi.fn(),
+    });
+    try {
+      rematch.begin();
+      await vi.advanceTimersByTimeAsync(0);
+      serverNow = base + 8000;
+      await vi.advanceTimersByTimeAsync(3000);
+      let finish!: (reply: Record<string, unknown>) => void;
+      if (scenario === "late" || scenario === "late-started")
+        send.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+      else if (scenario === "failure") send.mockRejectedValueOnce(new Error());
+      else send.mockResolvedValueOnce(stale);
+      const pending = rematch.respond("status");
+      if (scenario !== "late" && scenario !== "late-started") await pending;
+      if (scenario === "stale") {
+        const count = send.mock.calls.length;
+        await rematch.respond("accept");
+        expect(send).toHaveBeenCalledTimes(count);
+      }
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(view.recheck).toBe(true);
+      if (scenario === "late" || scenario === "late-started") {
+        const room = { seat: "B", mode: "east" };
+        finish(
+          scenario === "late" ? stale : { rematch: { status: "started", roomId: next }, room },
+        );
+        await pending;
+        expect(view.recheck).toBe(true);
+        if (scenario === "late-started") expect(start).toHaveBeenCalledWith(next, room, null);
+      }
+      const count = send.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(send).toHaveBeenCalledTimes(count);
+    } finally {
+      rematch.dispose();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each(
+  ["scheduled", "pending", "lobby"].flatMap((kind) => [0, 0.25].map((lag) => ({ kind, lag }))),
+)("honors the fractional cutoff for $kind (extra fraction: $lag)", async ({ kind, lag }) => {
+  vi.useFakeTimers();
+  const base = 1_760_000_000_000;
+  vi.setSystemTime(base);
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => {
+    const passed = Date.now() - base;
+    return 12_345.4 + passed - (passed >= 4000 ? lag : 0);
+  });
+  const previous = "00000000-0000-0000-0000-000000000001";
+  const send = vi.fn(
+    async (_choice: RematchChoice, signal: AbortSignal): Promise<Record<string, unknown>> => {
+      if (kind === "pending" && Date.now() - base >= 4000)
+        return new Promise((_resolve, reject) =>
+          signal.addEventListener("abort", () => reject(new Error()), { once: true }),
+        );
+      return { rematch: { status: "expired" }, serverNow: base + 65_000 };
+    },
+  );
+  let view = readOffer(
+    {
+      rematch: { status: "waiting", roomId: previous, mode: "east", expiresAt: base + 60_000 },
+      serverNow: base,
+    },
+    previous,
+  );
+  const leave = vi.fn(() => rematch.dispose());
+  const rematch = createRematch(
+    previous,
+    { send, show: (value) => (view = value), start: vi.fn(), leave, unauthorized: vi.fn() },
+    view,
+  );
+  try {
+    rematch.begin();
+    await rematch.respond(kind === "lobby" ? "lobby" : "status");
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(view.recheck).not.toBe(true);
+    expect(leave).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    if (lag) {
+      expect(view.recheck).not.toBe(true);
+      expect(leave).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    if (kind === "lobby") expect(leave).toHaveBeenCalledOnce();
+    else expect(view.recheck).toBe(true);
+    const count = send.mock.calls.length;
+    if (kind === "pending") await rematch.respond("lobby");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(send).toHaveBeenCalledTimes(count);
+  } finally {
+    rematch.dispose();
+    clock.mockRestore();
+    vi.useRealTimers();
+  }
+});
 
 it.each(
   [0.1, 0.9].flatMap((fraction) =>

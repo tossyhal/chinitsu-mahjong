@@ -59,6 +59,11 @@ export function readOffer({ rematch, serverNow }: Reply, previousRoom: string): 
   };
 }
 
+function delayUntil(deadline: number, now: number): number {
+  const whole = Math.max(0, Math.floor(deadline - now));
+  return now + whole < deadline ? whole + 1 : whole;
+}
+
 type Handlers = {
   send: (choice: RematchChoice, signal: AbortSignal) => Promise<Reply>;
   show: (view: RematchView, busy: boolean, error: string) => void;
@@ -91,7 +96,7 @@ export function createRematch(previousRoom: string, handlers: Handlers, initial?
   // 再読み込み後の最初の照会では、直前の端末が同意済みかまだ分からない。
   let checkUntil = (initialUntil ?? now) + settlementMs;
   let knownUntil = initialUntil;
-  let knownServerDeadline = initial?.serverDeadline;
+  let serverDeadlineUpperBound = initial?.serverDeadline;
   let autoUntil = initialUntil === null ? null : checkUntil;
 
   function cancel() {
@@ -121,11 +126,13 @@ export function createRematch(previousRoom: string, handlers: Handlers, initial?
         : view.status === "waiting" || view.status === "checking"
           ? 2000
           : 5000;
-    const remaining = view.deadline === null || knownUntil === null ? period : knownUntil - now;
-    const delay = remaining > 0 ? Math.min(period, remaining) : period;
+    const next =
+      view.deadline === null || knownUntil === null || knownUntil <= now
+        ? now + period
+        : Math.min(now + period, knownUntil);
     timer = setTimeout(
       () => void respond("status", true),
-      Math.ceil(autoUntil === null ? delay : Math.min(delay, autoUntil - now)),
+      delayUntil(autoUntil === null ? next : Math.min(next, autoUntil), now),
     );
   }
 
@@ -162,7 +169,7 @@ export function createRematch(previousRoom: string, handlers: Handlers, initial?
         () => {
           if (controller === current) stopForRecheck();
         },
-        Math.ceil(Math.max(0, autoUntil - performance.now())),
+        delayUntil(autoUntil, performance.now()),
       );
     }
     try {
@@ -207,24 +214,29 @@ export function createRematch(previousRoom: string, handlers: Handlers, initial?
           const firstDeadline = knownUntil === null;
           knownUntil = Math.min(knownUntil ?? Infinity, next.elapsedDeadline);
           if (next.serverDeadline !== undefined)
-            knownServerDeadline = Math.min(knownServerDeadline ?? Infinity, next.serverDeadline);
-          next = { ...next, elapsedDeadline: knownUntil, serverDeadline: knownServerDeadline };
+            serverDeadlineUpperBound = Math.min(
+              serverDeadlineUpperBound ?? Infinity,
+              next.serverDeadline,
+            );
+          next = { ...next, elapsedDeadline: knownUntil, serverDeadline: serverDeadlineUpperBound };
           autoUntil = firstDeadline
             ? knownUntil + settlementMs
             : Math.min(autoUntil ?? Infinity, knownUntil + settlementMs);
           checkUntil = autoUntil;
         } else if (next.status === "expired") {
-          if (knownServerDeadline !== undefined) {
-            const now = performance.now();
-            const remaining = knownServerDeadline - (data.serverNow as number);
+          const now = performance.now();
+          if (serverDeadlineUpperBound === undefined) {
+            serverDeadlineUpperBound = data.serverNow as number;
+            knownUntil = Math.min(knownUntil ?? Infinity, now);
+            autoUntil ??= checkUntil;
+          } else {
+            const remaining = serverDeadlineUpperBound - (data.serverNow as number);
             knownUntil = Math.min(knownUntil ?? Infinity, now + remaining);
             autoUntil = Math.min(
               autoUntil ?? Infinity,
               now + Math.max(0, remaining + settlementMs),
             );
             checkUntil = Math.min(checkUntil, autoUntil);
-          } else {
-            autoUntil ??= checkUntil;
           }
         }
         if (next.status === "expired" && performance.now() < checkUntil) {
