@@ -12,6 +12,30 @@ impl.Bind(ref.component("accounts")) {
     ]
 }
 
+impl.Bind(ref.component("accounts")) {
+    owns = [impl.glob(".mise/tasks/db-local"), impl.glob("worker/accounts/migrations.txt"), impl.glob("worker/accounts/migrations.ts"), impl.glob("tests/account-fixtures.ts")]
+    code = [
+        impl.file("worker/accounts/migrations.txt", "Lists migrations in application order.")
+        impl.symbol("loadMigrations", "worker/accounts/migrations.ts")
+        impl.symbol("stageMigrations", "worker/accounts/migrations.ts")
+        impl.file(".mise/tasks/db-local", "Stages the local migrations before invoking the local D1 command.")
+        impl.file("tests/account-fixtures.ts", "Applies ordered stages and adapts SQLite for account tests.")
+    ]
+    verified_by = [
+        impl.file("tests/account-fixtures.ts", "Provides the SQLite adapter and ordered migration fixture used by account tests.")
+        impl.file("worker/accounts/migrations.txt", "Provides the ordered migration data used by the fixture and staging tests.")
+        impl.file("worker/accounts/migrations.ts", "Provides the shared validation and staging helper exercised by the migration tests.")
+        impl.file("worker/accounts/migrations.test.ts", "Checks staging order, bytes, invalid inputs and distinct test migration stages.")
+        impl.file("worker/accounts/rematch.test.ts", "Exercises rematches with the local migration set.")
+        impl.file("worker/accounts/trial-budget.test.ts", "Exercises trial budget changes after local migrations.")
+        impl.file("worker/accounts/beta-capacity.test.ts", "Exercises beta capacity after trial budget migration.")
+        impl.file("worker/accounts/usage-guard.test.ts", "Exercises usage guard after beta capacity migration.")
+        impl.file("worker/accounts/beta-release.test.ts", "Exercises release after the preceding migration stages.")
+        impl.file("worker/accounts/guests.test.ts", "Exercises guest operations with the shared SQLite adapter.")
+        impl.file("tests/table.test.mjs", "Applies local migrations in the isolated table integration fixture.")
+    ]
+}
+
 impl.Bind(ref.component("accounts").operation("authorize")) {
     code = [
         impl.symbol("admit", "worker/accounts/admission.ts")

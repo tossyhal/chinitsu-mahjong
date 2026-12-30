@@ -3,9 +3,10 @@ import { createHash } from "node:crypto";
 import { mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { URL } from "node:url";
+import { sqlite } from "../../tests/account-fixtures.ts";
 import { authenticateGuest, createGuest, renameGuest } from "./guests.ts";
 import { recordResult } from "./results.ts";
 
@@ -18,30 +19,6 @@ function setup(path = ":memory:") {
   db.exec(readFileSync(new URL("./seats.sql", import.meta.url), "utf8"));
   db.exec(readFileSync(new URL("./nickname-version.sql", import.meta.url), "utf8"));
   return db;
-}
-
-function sqlite(db: DatabaseSync) {
-  return {
-    prepare(sql: string) {
-      const statement = db.prepare(sql);
-      return {
-        bind(...values: SQLInputValue[]) {
-          return {
-            async run() {
-              statement.run(...values);
-            },
-            async all() {
-              return { results: statement.all(...values) };
-            },
-            async first<T>() {
-              const row = statement.get(...values);
-              return row ? ({ ...row } as T) : null;
-            },
-          };
-        },
-      };
-    },
-  };
 }
 
 function assertEmpty(db: DatabaseSync) {

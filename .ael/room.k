@@ -30,6 +30,7 @@ impl.Bind(ref.component("table")) {
     verified_by = [
         impl.file("worker/table/transport.test.ts", "接続要求、予約・世代・期限、受信サイズと頻度を照合する。")
         impl.file("tests/table.test.mjs", "cf dev で2クライアント、実Wasm、D1、DO、WebSocket を接続して検証する。")
+        impl.file("tests/table-rig.mjs", "Isolated table test setup, fault injection and cleanup.")
     ]
 }
 

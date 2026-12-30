@@ -7,10 +7,12 @@ impl.Bind(ref.component("rules")) {
         impl.symbol("evaluate", file="engine-wasm/src/lib.rs")
         impl.symbol("createRoundEngine", file="engine-wasm/src/bridge.ts")
         impl.symbol("encodeRequest", file="engine-wasm/src/bridge.ts")
+        impl.file("engine-wasm/tests/support/native.rs", "Native replay framing helper used by the Wasm tests.")
     ]
     verified_by = [
         impl.file("engine-wasm/tests/boundary.rs", "不正な実牌IDを裁定結果と区別する。")
         impl.file("engine-wasm/tests/wasm.test.mjs", "T01〜T04の代表局面と不正入力をネイティブと Wasm で比較する。")
+        impl.file("engine-wasm/tests/support/native.rs", "Native replay framing helper exercised by the Wasm tests.")
     ]
 }
 

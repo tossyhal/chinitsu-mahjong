@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempDisposableSync, readFileSync } from "node:fs";
+import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { test } from "node:test";
+import { migrate } from "../../tests/account-fixtures.ts";
 import { finishMatch, type FinishedResult } from "./finished.ts";
 import { createGuest } from "./guests.ts";
 import { releaseInvalid } from "./invalid.ts";
@@ -31,12 +32,6 @@ const result: FinishedResult = {
   chombos: { A: 0, B: 0 },
   durationMs: 50_000,
 };
-
-function migrate(db: DatabaseSync) {
-  const script = readFileSync(".mise/tasks/db-local", "utf8");
-  for (const [, path] of script.matchAll(/^cp (worker\/accounts\/[^ ]+\.sql) /gm))
-    db.exec(readFileSync(path, "utf8"));
-}
 
 function sqlite(db: DatabaseSync, loseResponse = false) {
   return {
