@@ -5,7 +5,7 @@ const encode = (value) => Buffer.from(value).toString("base64url");
 const hash = (value) => createHash("sha256").update(value).digest();
 
 // ローカル試験のブラウザ役。鍵は試験ごとにメモリ上で作り、Workerには公開鍵だけを渡す。
-export function device(userHandle) {
+export function device(userHandle, origin) {
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
   const { x, y } = publicKey.export({ format: "jwk" });
   const cose = isoCBOR.encode(
@@ -28,7 +28,7 @@ export function device(userHandle) {
     Buffer.from(JSON.stringify({ type, challenge, origin }));
   return {
     create(challenge) {
-      const data = clientData("webauthn.create", challenge, "http://localhost:8787");
+      const data = clientData("webauthn.create", challenge, origin);
       const authData = Buffer.concat([
         hash("localhost"),
         Buffer.of(0x45),
@@ -49,8 +49,8 @@ export function device(userHandle) {
         response: { clientDataJSON: encode(data), attestationObject: encode(attestation) },
       };
     },
-    get(challenge, { origin = "http://localhost:8787", rp = "localhost", verified = true } = {}) {
-      const data = clientData("webauthn.get", challenge, origin);
+    get(challenge, { origin: requestOrigin = origin, rp = "localhost", verified = true } = {}) {
+      const data = clientData("webauthn.get", challenge, requestOrigin);
       const auth = Buffer.concat([hash(rp), Buffer.of(verified ? 5 : 1), Buffer.alloc(4)]);
       const signature = sign("sha256", Buffer.concat([auth, hash(data)]), privateKey);
       return {

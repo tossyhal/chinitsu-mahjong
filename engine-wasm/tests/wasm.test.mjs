@@ -776,6 +776,198 @@ test("version 1 remains readable; version 2 rejects malformed kan records", () =
   );
 });
 
+test("fixed ABI vectors encode and replay versions 1, 2 and 3", () => {
+  const order = Array.from({ length: 36 }, (_, i) => i);
+  const orderBytes = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223";
+  const forbidden = Array(9).fill(false);
+  // Hex groups follow wire fields; each action record includes its reserved bytes.
+  function vector(hex) {
+    return Uint8Array.from(Buffer.from(hex.join("").replaceAll(" ", ""), "hex"));
+  }
+  function check(request, hex, expected) {
+    const bytes = vector(hex);
+    assert.deepEqual(encodeRequest(request), bytes);
+    const actual = engine.runBytes(bytes);
+    assert.deepEqual(actual, nativeReplay(bytes));
+    for (const [key, value] of Object.entries(expected)) assert.deepEqual(actual[key], value, key);
+    return actual;
+  }
+
+  const legacy = check(
+    {
+      order,
+      dealer: 1,
+      points: [96000, 101000],
+      deposits: 3,
+      honba: 258,
+      actions: [
+        { seat: 1, kind: "discard", tile: 26 },
+        { seat: 0, kind: "pass" },
+      ],
+    },
+    ["01", orderBytes, "01 00770100 888a0100 0300 0201 02", "01001aff 0004ffff"],
+    {
+      status: "ongoing",
+      points: [96000, 101000],
+      deposits: 3,
+      wall_remaining: 8,
+      inventory_valid: true,
+      phase: { kind: "discard", seat: 0, forbidden },
+    },
+  );
+  assert.equal(legacy.players[0].drawn, 27);
+  assert.deepEqual(legacy.players[1].river, [{ tile: 26, claimed: false }]);
+  assert.equal(Object.hasOwn(legacy, "progress"), false);
+
+  const closed = check(
+    {
+      order,
+      dealer: 0,
+      points: [99000, 100000],
+      deposits: 1,
+      honba: 513,
+      actions: [
+        { seat: 0, kind: "closed_kan", tiles: [0, 1, 2, 3] },
+        { seat: 0, kind: "discard", tile: 35 },
+        { seat: 1, kind: "pass" },
+      ],
+    },
+    [
+      "02",
+      orderBytes,
+      "00 b8820100 a0860100 0100 0102 03",
+      "000800010203 000023ffffff 0104ffffffff",
+    ],
+    {
+      status: "ongoing",
+      points: [99000, 100000],
+      deposits: 1,
+      wall_remaining: 7,
+      inventory_valid: true,
+      phase: { kind: "discard", seat: 1, forbidden },
+    },
+  );
+  assert.deepEqual(closed.players[0].melds, [{ kind: "closed_kan", tiles: [0, 1, 2, 3] }]);
+  assert.equal(closed.players[1].drawn, 27);
+  assert.equal(Object.hasOwn(closed, "progress"), false);
+
+  const addedRequest = fixture("1223344667788", "1232556788999", "1595");
+  addedRequest.actions = [
+    { seat: 0, kind: "discard", tile: 2 },
+    { seat: 1, kind: "chi", tiles: [6, 10] },
+    { seat: 1, kind: "discard", tile: 34 },
+    { seat: 0, kind: "pass" },
+    { seat: 0, kind: "discard", tile: 18 },
+    { seat: 1, kind: "pon", tiles: [16, 17] },
+    { seat: 1, kind: "discard", tile: 33 },
+    { seat: 0, kind: "pass" },
+    { seat: 0, kind: "discard", tile: 35 },
+    { seat: 1, kind: "pass" },
+    { seat: 1, kind: "added_kan", tile: 19, pon: 1 },
+  ];
+  const added = check(
+    addedRequest,
+    [
+      "02",
+      "00040508090c0d141518191c1d01060a071011161a1e1f20212202122313030b0e0f171b",
+      "00 a0860100 a0860100 0000 0000 0b",
+      "000002ffffff 0105060affff 010022ffffff 0004ffffffff",
+      "000012ffffff 01061011ffff 010021ffffff 0004ffffffff",
+      "000023ffffff 0104ffffffff 01091301ffff",
+    ],
+    {
+      status: "ongoing",
+      points: [100000, 100000],
+      deposits: 0,
+      wall_remaining: 6,
+      inventory_valid: true,
+      phase: { kind: "rob_kan", declarer: 1, tile: 19, pon: 1 },
+    },
+  );
+  assert.deepEqual(added.players[1].melds, [
+    { kind: "chi", tiles: [2, 6, 10] },
+    { kind: "pon", tiles: [18, 16, 17] },
+  ]);
+  assert.equal(Object.hasOwn(added, "progress"), false);
+
+  const match = {
+    order,
+    dealer: 0,
+    points: [100000, 100000],
+    deposits: 0,
+    honba: 0x010203,
+    actions: [],
+  };
+  const halfHeader = [
+    "03",
+    orderBytes,
+    "00 a0860100 a0860100 0000 03020100 02 0400000000000000 ff",
+  ];
+  const pending = check(
+    { ...match, match: { mode: "half", handNumber: 4 } },
+    [...halfHeader, "00"],
+    {
+      status: "ongoing",
+      points: [100000, 100000],
+      deposits: 0,
+      wall_remaining: 9,
+      inventory_valid: true,
+      phase: { kind: "discard", seat: 0, forbidden },
+    },
+  );
+  assert.equal(pending.players[0].drawn, 26);
+
+  for (const [record, error, index] of [
+    ["00001affff00", "invalid_action_encoding", 0],
+    ["00001aff", "invalid_length", undefined],
+  ]) {
+    const bytes = vector([...halfHeader, "01", record]);
+    const expected = {
+      status: "error",
+      error,
+      ...(index === undefined ? {} : { action_index: index }),
+    };
+    assert.deepEqual(engine.runBytes(bytes), expected);
+    assert.deepEqual(nativeReplay(bytes), expected);
+  }
+
+  const actions = [];
+  for (let i = 0; i < 10; i++) {
+    actions.push({ seat: i % 2, kind: "discard", tile: 26 + i });
+    actions.push({ seat: 1 - (i % 2), kind: "pass" });
+  }
+  check(
+    {
+      ...match,
+      actions,
+      match: { mode: "deathmatch", handNumber: 0x0102030405, declarations: [true, false] },
+    },
+    [
+      "03",
+      orderBytes,
+      "00 a0860100 a0860100 0000 03020100 00",
+      "0504030201000000 01 14",
+      "00001affffff 0104ffffffff 01001bffffff 0004ffffffff",
+      "00001cffffff 0104ffffffff 01001dffffff 0004ffffffff",
+      "00001effffff 0104ffffffff 01001fffffff 0004ffffffff",
+      "000020ffffff 0104ffffffff 010021ffffff 0004ffffffff",
+      "000022ffffff 0104ffffffff 010023ffffff 0004ffffffff",
+    ],
+    {
+      status: "draw_settled",
+      points: [103000, 97000],
+      deposits: 0,
+      wall_remaining: 0,
+      inventory_valid: true,
+      phase: {
+        kind: "ended",
+        outcome: { kind: "draw", declared: [true, false], offenders: [], delta: [3000, -3000] },
+      },
+      progress: { kind: "next", dealer: 0, handNumber: 0x0102030405, honba: 0x010204 },
+    },
+  );
+});
+
 test("bad input is rejected without creating a chombo or partial result", () => {
   const request = fixture(A, C, "5");
   const invalid = [
