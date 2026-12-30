@@ -1729,6 +1729,154 @@ test("T23 disconnect rollback preserves both-missing deadline after restart", as
   assert.equal(t.writes.length, count + 1);
 });
 
+for (const scenario of [
+  "disconnect",
+  "reconnect",
+  "directReconnect",
+  "missingSocket",
+  "bothMissing",
+  "alarm",
+  "action",
+  "held",
+  "delayedOpen",
+  "recoverOpen",
+  "ordinary",
+  "surrender",
+  "sync-loss",
+  "changed",
+  "persistent",
+] as const) {
+  test(`T23 rollback preserves clock end: ${scenario}`, async () => {
+    const t = table();
+    await t.start(A, C, "5");
+    if (scenario === "delayedOpen" || scenario === "ordinary") await t.send("A", "discard");
+    await t.presence(
+      scenario === "delayedOpen" || scenario === "ordinary" ? 101 : 100,
+      "A",
+      "disconnect",
+    );
+    if (scenario === "reconnect" || scenario === "bothMissing" || scenario === "recoverOpen")
+      await t.presence(55100, "B", "disconnect");
+    const store = memoryStore(t.writes);
+    const before = t.current();
+    if (scenario === "held" || scenario === "recoverOpen") {
+      before.clock.decision = null;
+      await store.save(before);
+    }
+    const changed = structuredClone(before);
+    changed.clock.connections.B.generation++;
+    const failure = new Error("first save failed");
+    const attempts: Hand[] = [];
+    const runCounts: number[] = [];
+    let runs = 0;
+    let prepared = 0;
+    let published = 0;
+    const times: Record<string, number> = {
+      reconnect: 62100,
+      bothMissing: 65100,
+      recoverOpen: 59000,
+      delayedOpen: 102,
+      ordinary: 102,
+      surrender: 102,
+    };
+    const at = times[scenario] ?? 60100;
+    let time = at;
+    const flow = createHandFlow(
+      {
+        ...engine,
+        run: (...args: Parameters<typeof engine.run>) => {
+          runs++;
+          return engine.run(...args);
+        },
+      },
+      {
+        ...store,
+        load: t.current,
+        save: async (next) => {
+          attempts.push(structuredClone(next));
+          runCounts.push(runs);
+          if (attempts.length === (scenario === "delayedOpen" ? 2 : 1)) {
+            if (scenario === "sync-loss") await store.save(next);
+            if (scenario === "changed") await store.save(changed);
+            throw failure;
+          }
+          if (scenario === "persistent") throw new Error("second save failed");
+          await store.save(next);
+        },
+        prepareOpen: async () => {
+          prepared++;
+          time = scenario === "delayedOpen" ? 60101 : scenario === "recoverOpen" ? 60100 : time;
+          const publish = await store.prepareOpen();
+          return (opened) => {
+            published++;
+            return publish(opened);
+          };
+        },
+      },
+      () => time,
+    );
+    const connection = { seat: "B", generation: 1 } as const;
+    let operation: Promise<unknown>;
+    if (scenario === "held") operation = flow.resolveHeld(before, at);
+    else if (scenario === "alarm") operation = flow.alarm(before, at);
+    else if (["action", "delayedOpen", "ordinary"].includes(scenario))
+      operation = flow.receive(before, at, connection, t.input("B", "draw"));
+    else if (scenario === "surrender")
+      operation = flow.receive(before, at, connection, {
+        type: "surrender",
+        matchId: before.clock.matchId,
+        handId: before.handId,
+        version: before.version,
+      });
+    else {
+      const type = ["reconnect", "directReconnect", "bothMissing", "recoverOpen"].includes(scenario)
+        ? "reconnect"
+        : scenario === "missingSocket"
+          ? "missingSocket"
+          : "disconnect";
+      operation = flow.presence(before, at, connection, type);
+    }
+    await assert.rejects(operation, (error) => {
+      assert.equal(error, failure);
+      return true;
+    });
+    if (scenario === "disconnect")
+      await t.flow.presence(t.current(), 60101, connection, "missingSocket");
+    if (scenario === "reconnect") {
+      const later = [
+        await t.presence(63100, "A", "reconnect"),
+        await t.presence(64100, "B", "reconnect"),
+      ];
+      assert.deepEqual(later, ["ended", "ended"]);
+    }
+    if (scenario === "changed") assert.deepEqual(t.current(), changed);
+    else if (["persistent", "ordinary", "surrender"].includes(scenario))
+      assert.deepEqual(t.current(), before);
+    else {
+      const endAt = scenario === "delayedOpen" ? 60101 : scenario === "recoverOpen" ? 60100 : at;
+      assert.deepEqual(
+        t.current().clock.result,
+        scenario === "missingSocket" || scenario === "held" || scenario === "recoverOpen"
+          ? { kind: "invalid", reason: "serviceFailure", at: endAt }
+          : scenario === "bothMissing"
+            ? { kind: "invalid", reason: "bothMissing", at: endAt }
+            : { kind: "disconnect", loser: "A", at: endAt },
+      );
+      assert.deepEqual(t.current(), attempts[scenario === "delayedOpen" ? 1 : 0]);
+      if (scenario === "reconnect" || scenario === "recoverOpen")
+        assert.deepEqual(t.current().clock.connections.B, { generation: 2, disconnectedAt: null });
+    }
+    const once = ["sync-loss", "changed", "ordinary", "surrender"].includes(scenario);
+    assert.equal(attempts.length, once ? 1 : scenario === "delayedOpen" ? 3 : 2);
+    if (!once) {
+      assert.deepEqual(attempts.at(-1), attempts.at(-2));
+      assert.equal(runCounts.at(-1), runCounts.at(-2));
+    }
+    assert.equal(prepared, scenario === "delayedOpen" || scenario === "recoverOpen" ? 1 : 0);
+    assert.equal(published, 0);
+  });
+}
+
 test("T16 保存後だけ次の判断を開き、遅延した時間切れは次の打牌まで進めない", async () => {
   const t = table();
   await t.start(A, C, "5");

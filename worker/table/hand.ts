@@ -128,7 +128,12 @@ export function createHandFlow(
     return present(hand, replay(hand), clock, "initial");
   }
 
+  function clockEnd(clock: Clock) {
+    return clock.result?.kind === "disconnect" || clock.result?.kind === "invalid";
+  }
+
   function stop(hand: Hand, clock: Clock, before?: Hand) {
+    before ??= clockEnd(clock) && !hand.clock.result ? hand : undefined;
     if (hand.kind === "settled") return saveHand({ ...hand, clock }, before);
     const { points, deposits } = hand.kind === "cancelled" ? hand : hand.replay;
     return saveHand(
@@ -206,14 +211,14 @@ export function createHandFlow(
 
   type Presentation = "action" | "reconnect" | "initial" | "recovery";
 
-  async function open(hand: Hand, event: Offer, source: Presentation) {
+  async function open(hand: Hand, event: Offer, source: Presentation, before: Hand) {
     const publish = await store.prepareOpen();
     const next = adjudicate(hand.clock, now(), event);
     if (next.kind === "ended") {
       // 受理済みの手を正常に保存した場合は、準備中に来た切断期限を障害扱いしない。
       // 未提示からの復帰は、入口で成立した双方不在の解除を取り消さない。
-      if (source === "action") await stop(hand, next.clock);
-      else if (source === "reconnect") await cancelInterrupted(hand, next.clock);
+      if (source === "action") await stop(hand, next.clock, before);
+      else if (source === "reconnect") await cancelInterrupted(hand, next.clock, before);
       else return "held" as const;
       return "ended" as const;
     }
@@ -232,8 +237,9 @@ export function createHandFlow(
     if (hand.clock.result) return stop(hand, hand.clock, before);
     const event = offer(hand, state);
     // 再接続を伴う時間切れでも新世代は受付の提示と同時に有効にする。
-    await saveHand({ ...hand, clock: pendingClock }, before);
-    return open(hand, event, source);
+    const pending = { ...hand, clock: pendingClock };
+    await saveHand(pending, before);
+    return open(hand, event, source, pending);
   }
 
   function settle(hand: Unsettled, result: Result, clock: Clock): Settled {
@@ -273,7 +279,8 @@ export function createHandFlow(
         source,
       );
     }
-    return open(hand, offer(hand, state), source);
+    const before = beforeReconnect ? { ...hand, clock: beforeReconnect } : hand;
+    return open(hand, offer(hand, state), source, before);
   }
 
   function restore(hand: Unsettled) {
@@ -394,14 +401,15 @@ export function createHandFlow(
     return "ended" as const;
   }
 
-  function cancelInterrupted(hand: Hand, clock: Clock) {
+  function cancelInterrupted(hand: Hand, clock: Clock, before?: Hand) {
     const end = clock.result;
-    if (end?.kind === "invalid") return stop(hand, clock);
+    if (end?.kind === "invalid") return stop(hand, clock, before);
     if (end?.kind !== "disconnect") throw new Error("Missing disconnect deadline");
-    return stop(hand, {
-      ...clock,
-      result: { kind: "invalid", reason: "serviceFailure", at: end.at },
-    });
+    return stop(
+      hand,
+      { ...clock, result: { kind: "invalid", reason: "serviceFailure", at: end.at } },
+      before,
+    );
   }
 
   async function saveHand(next: Hand, before?: Hand) {
@@ -410,7 +418,12 @@ export function createHandFlow(
       await store.save(next);
     } catch (error) {
       try {
-        if (store.load && JSON.stringify(store.load()) === JSON.stringify(before))
+        if (
+          !before.clock.result &&
+          before.kind !== "cancelled" &&
+          store.load &&
+          JSON.stringify(store.load()) === JSON.stringify(before)
+        )
           await store.save(next);
       } catch {
         // Preserve the original save failure when reconciliation also fails.
@@ -553,7 +566,13 @@ export function createHandFlow(
         end ? markSettled(step.clock, step.kind === "timeout" ? step.expired.deadline : at) : clock,
       );
     }
-    const result = await present(saved, state, pendingClock, "action", before);
+    const result = await present(
+      saved,
+      state,
+      pendingClock,
+      "action",
+      before ?? (step.kind === "timeout" && clockEnd(saved.clock) ? hand : undefined),
+    );
     if (saved.clock.result && step.kind === "timeout") return "ended" as const;
     return result === "ended" ? result : applied;
   }
