@@ -85,7 +85,7 @@
           "content_hash": "46b3cb9ed7a70ef96cbb5acb8e192aef45c10b6f7919b290f5533e41536375e7"
         },
         "src/board/Board.test.tsx": {
-          "content_hash": "9e2608220b586980f80efd2ea5db683d68d3d2d5e10e7c6a189c7b4d99037235"
+          "content_hash": "95125c429119af44bb14ed916f5223e0588b2f3003991c290a4a2fc6b9527291"
         },
         "tests/table.test.mjs": {
           "content_hash": "150ff2fa5075dc34b83f4b5fa2ba2dca021b3812d5601c3f96ad3a332fba761c"
@@ -153,7 +153,7 @@
           "content_hash": "2acf6b898537da71472c6ed2b56c8aa8e0812431985d2729ea7a3b657f2212cf"
         },
         "src/lobby/Lobby.test.tsx": {
-          "content_hash": "0d7a036b788bc8798a50efcf0b11d261ee9a49992d22b6f4d86fb8fc543d490a"
+          "content_hash": "ac4e2f3d50b19d548a37806571a33ea78beaa1f02d50e91dd92586c1c32e502a"
         },
         "src/result/Result.test.tsx": {
           "content_hash": "ceb5b329a911c24caabce1926d994f6a1e21a58201a5c138ab978bc857361887"
@@ -237,7 +237,7 @@
           "content_hash": "2acf6b898537da71472c6ed2b56c8aa8e0812431985d2729ea7a3b657f2212cf"
         },
         "src/lobby/Lobby.test.tsx": {
-          "content_hash": "0d7a036b788bc8798a50efcf0b11d261ee9a49992d22b6f4d86fb8fc543d490a"
+          "content_hash": "ac4e2f3d50b19d548a37806571a33ea78beaa1f02d50e91dd92586c1c32e502a"
         },
         "src/lobby/Passkey.test.tsx": {
           "content_hash": "03bff0ede5a89ccdaa03fb1106f62260b7a95b73a3072751504d708446cd9f4c"
@@ -274,7 +274,7 @@
     "requirement.t14": {
       "verifier_files": {
         "src/board/Board.test.tsx": {
-          "content_hash": "9e2608220b586980f80efd2ea5db683d68d3d2d5e10e7c6a189c7b4d99037235"
+          "content_hash": "95125c429119af44bb14ed916f5223e0588b2f3003991c290a4a2fc6b9527291"
         },
         "src/board/Draw.test.tsx": {
           "content_hash": "db64d8c359732ca44a6ad9955505a22989b88efa30dd774b8457eb60c0587784"
@@ -595,7 +595,7 @@
           "content_hash": "bbbde965ae37df1888713ce0876668b00406d79b5d2d2ce81c04a2a24e79f397"
         },
         "src/board/Board.test.tsx": {
-          "content_hash": "9e2608220b586980f80efd2ea5db683d68d3d2d5e10e7c6a189c7b4d99037235"
+          "content_hash": "95125c429119af44bb14ed916f5223e0588b2f3003991c290a4a2fc6b9527291"
         },
         "tests/table.test.mjs": {
           "content_hash": "150ff2fa5075dc34b83f4b5fa2ba2dca021b3812d5601c3f96ad3a332fba761c"
@@ -618,7 +618,7 @@
     "invariant.no_hints": {
       "verifier_files": {
         "src/board/Board.test.tsx": {
-          "content_hash": "9e2608220b586980f80efd2ea5db683d68d3d2d5e10e7c6a189c7b4d99037235"
+          "content_hash": "95125c429119af44bb14ed916f5223e0588b2f3003991c290a4a2fc6b9527291"
         },
         "src/board/Draw.test.tsx": {
           "content_hash": "db64d8c359732ca44a6ad9955505a22989b88efa30dd774b8457eb60c0587784"
@@ -933,6 +933,10 @@
           "file": "src/lobby/StatisticsPanel.tsx",
           "signature_hash": "500b77c70ae1720713ba538c49ff52aa14be16d9e27a25653de149557547c677"
         },
+        "src::lobby::interaction::validNickname": {
+          "file": "src/lobby/interaction.ts",
+          "signature_hash": "583f742d6814bf9d31d8533e50a4af253041e8d0f6c779bf93a7d22075dd119c"
+        },
         "src::lobby::statistics::isStatistics": {
           "file": "src/lobby/statistics.ts",
           "signature_hash": "b83320173f8353e852cc7fa616496593f9a74080a04612cb095d3fee59a113fc"
@@ -990,13 +994,13 @@
           "content_hash": "eb03399ba6b68206630144e93413fe9820e8b8204f075e14e453bcd85511d1bd"
         },
         "src/board/Board.test.tsx": {
-          "content_hash": "9e2608220b586980f80efd2ea5db683d68d3d2d5e10e7c6a189c7b4d99037235"
+          "content_hash": "95125c429119af44bb14ed916f5223e0588b2f3003991c290a4a2fc6b9527291"
         },
         "src/board/Draw.test.tsx": {
           "content_hash": "db64d8c359732ca44a6ad9955505a22989b88efa30dd774b8457eb60c0587784"
         },
         "src/board/Surrender.test.tsx": {
-          "content_hash": "55e9c2b527af0124aab8d1c95acf130509f717fbc3467f8657618b6dfd6eeb73"
+          "content_hash": "d71cd60bafecf21cc4c55d4f46dd21ede4ffb964941ba4016c284fc1eafea0c7"
         },
         "src/board/channel.test.tsx": {
           "content_hash": "11af22e77d5f05a79b52f22b92d102bb22f0a08f3212e6c5588abcb20153f896"
@@ -1026,7 +1030,7 @@
           "content_hash": "1d996b8231902019912e6c692edefd96ef06881d9a6c21d00a2c97b5c65615c5"
         },
         "src/lobby/Lobby.test.tsx": {
-          "content_hash": "0d7a036b788bc8798a50efcf0b11d261ee9a49992d22b6f4d86fb8fc543d490a"
+          "content_hash": "ac4e2f3d50b19d548a37806571a33ea78beaa1f02d50e91dd92586c1c32e502a"
         },
         "src/lobby/Passkey.test.tsx": {
           "content_hash": "03bff0ede5a89ccdaa03fb1106f62260b7a95b73a3072751504d708446cd9f4c"

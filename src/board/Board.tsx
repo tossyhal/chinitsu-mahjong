@@ -159,6 +159,8 @@ export function Board(props: {
   const gesture = createGesture(settings, setNotice);
   const connected = createMemo(() => props.connected);
   const renderId = createMemo(() => ({ key: key(), connected: connected() }));
+  let focusOrigin: { epoch: ReturnType<typeof renderId>; button: HTMLButtonElement } | undefined;
+  let cancelButton: HTMLButtonElement | undefined;
   createComputed(() => {
     renderId();
     gesture.restart();
@@ -167,9 +169,11 @@ export function Board(props: {
   createComputed(() => {
     const snapshot = props.snapshot;
     const connected = props.connected;
-    setState(
-      (previous) => transition(previous, { type: "sync" }, snapshot, connected, settings).state,
-    );
+    setState((previous) => {
+      const next = transition(previous, { type: "sync" }, snapshot, connected, settings).state;
+      if (previous.key !== next.key || !connected || !previous.connected) focusOrigin = undefined;
+      return next;
+    });
     setError("");
   });
 
@@ -178,6 +182,7 @@ export function Board(props: {
     let landscape = window.innerWidth > window.innerHeight;
     const interrupt = () => {
       gesture.restart();
+      focusOrigin = undefined;
       dispatch({ type: "cancel", key: key() });
     };
     const resize = () => {
@@ -239,16 +244,48 @@ export function Board(props: {
   function dispatchFrom(
     epoch: ReturnType<typeof renderId>,
     event: Exclude<Event, { type: "sync" }>,
+    opener?: HTMLButtonElement,
   ) {
     if (epoch !== renderId() || (event.type !== "cancel" && gesture.blocked())) return;
+    const previous = state().draft;
+    const origin = focusOrigin;
+    const focused = document.activeElement;
     dispatch(event);
+    const draft = state().draft;
+    if (event.type === "cancel") {
+      focusOrigin = undefined;
+      if (previous && !draft && origin?.epoch === renderId()) {
+        if (origin.button.isConnected && !origin.button.disabled) origin.button.focus();
+      }
+    } else if (
+      draft &&
+      draft !== previous &&
+      draft.action !== "draw" &&
+      draft.action !== "discard" &&
+      (event.type === "action" || event.type === "addedKan")
+    ) {
+      if (opener) focusOrigin = { epoch, button: opener };
+      queueMicrotask(() => {
+        if (
+          epoch === renderId() &&
+          props.connected &&
+          state().draft === draft &&
+          cancelButton?.isConnected &&
+          !cancelButton.disabled &&
+          (document.activeElement === focused || document.activeElement === document.body)
+        )
+          cancelButton.focus();
+      });
+    } else if (!draft || draft.action === "draw" || draft.action === "discard") {
+      focusOrigin = undefined;
+    }
   }
 
   function DeclarationButton(button: {
     label: string;
     disabled: boolean;
     applyMethod: boolean;
-    activate: () => void;
+    activate: (target: HTMLButtonElement) => void;
   }) {
     const hold = () => button.applyMethod && settings.declaration === "hold";
     function clearSelection() {
@@ -258,17 +295,18 @@ export function Board(props: {
     function start(target: HTMLButtonElement, source: number | "Enter" | " ") {
       if (gesture.blocked()) return;
       clearSelection();
-      gesture.start(target, source, button.activate);
+      gesture.start(target, source, () => button.activate(target));
     }
     return (
       <button
         type="button"
         disabled={button.disabled}
         onClick={(event) => {
-          if (!button.applyMethod) return button.activate();
+          const target = event.currentTarget;
+          if (!button.applyMethod) return button.activate(target);
           if (gesture.blocked()) return;
           if (settings.declaration === "double") clearSelection();
-          gesture.click(event.currentTarget, button.activate);
+          gesture.click(target, () => button.activate(target));
         }}
         onPointerDown={(event) => {
           if (!hold() || !event.isPrimary || event.button !== 0) return;
@@ -358,7 +396,7 @@ export function Board(props: {
       aria-label="対局盤"
       onKeyDown={(event) => {
         if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
-        if (event.key === "Escape") dispatch({ type: "cancel", key: key() });
+        if (event.key === "Escape") dispatchFrom(renderId(), { type: "cancel", key: key() });
       }}
     >
       <header class="board-header">
@@ -380,7 +418,6 @@ export function Board(props: {
         <PublicPlayer snapshot={props.snapshot} seat={otherSeat()} label="相手" />
         <PublicPlayer snapshot={props.snapshot} seat={props.snapshot.board.seat} label="自分" />
       </Show>
-      <DecisionClock snapshot={props.snapshot} connected={props.connected} />
       <Show when={renderId()} keyed>
         <Show when={handBoard()} keyed>
           {(board) => {
@@ -432,52 +469,55 @@ export function Board(props: {
           const renderKey = epoch.key;
           return (
             <section class="board-controls" aria-label="対局操作">
-              <div class="board-actions">
-                <For each={actions}>
-                  {([action, label]) => (
-                    <DeclarationButton
-                      label={label}
-                      applyMethod={action === "tsumo" || action === "ron"}
-                      disabled={state().sent || !allowed()[action]}
-                      activate={() =>
-                        dispatchFrom(epoch, { type: "action", key: renderKey, action })
-                      }
-                    />
-                  )}
-                </For>
-              </div>
-              <div class="board-control-line board-wall">
-                <button
-                  type="button"
-                  disabled={state().sent || (!allowed().draw && !allowed().pass)}
-                  onClick={() =>
-                    dispatchFrom(epoch, {
-                      type: "action",
-                      key: renderKey,
-                      action: allowed().pass ? "pass" : "draw",
-                    })
-                  }
-                >
-                  <svg
-                    width="30"
-                    height="24"
-                    viewBox="0 0 30 24"
-                    aria-hidden="true"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.6"
+              <div class="board-side">
+                <DecisionClock snapshot={props.snapshot} connected={props.connected} />
+                <div class="board-actions">
+                  <For each={actions}>
+                    {([action, label]) => (
+                      <DeclarationButton
+                        label={label}
+                        applyMethod={action === "tsumo" || action === "ron"}
+                        disabled={state().sent || !allowed()[action]}
+                        activate={(opener) =>
+                          dispatchFrom(epoch, { type: "action", key: renderKey, action }, opener)
+                        }
+                      />
+                    )}
+                  </For>
+                </div>
+                <div class="board-control-line board-wall">
+                  <button
+                    type="button"
+                    disabled={state().sent || (!allowed().draw && !allowed().pass)}
+                    onClick={() =>
+                      dispatchFrom(epoch, {
+                        type: "action",
+                        key: renderKey,
+                        action: allowed().pass ? "pass" : "draw",
+                      })
+                    }
                   >
-                    <rect x="2" y="3" width="8" height="18" rx="1.5" />
-                    <rect x="11" y="3" width="8" height="18" rx="1.5" />
-                    <rect x="20" y="3" width="8" height="18" rx="1.5" />
-                  </svg>
-                  <span>
-                    山 {props.snapshot.board.wallRemaining}枚
-                    <Show when={allowed().pass || allowed().draw}>
-                      <small>{allowed().pass ? "見送り" : "見送り・摸牌"}</small>
-                    </Show>
-                  </span>
-                </button>
+                    <svg
+                      width="30"
+                      height="24"
+                      viewBox="0 0 30 24"
+                      aria-hidden="true"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.6"
+                    >
+                      <rect x="2" y="3" width="8" height="18" rx="1.5" />
+                      <rect x="11" y="3" width="8" height="18" rx="1.5" />
+                      <rect x="20" y="3" width="8" height="18" rx="1.5" />
+                    </svg>
+                    <span>
+                      山 {props.snapshot.board.wallRemaining}枚
+                      <Show when={allowed().pass || allowed().draw}>
+                        <small>{allowed().pass ? "見送り" : "見送り・摸牌"}</small>
+                      </Show>
+                    </span>
+                  </button>
+                </div>
               </div>
               <div class="board-strip">
                 <div class="board-feedback">
@@ -553,8 +593,8 @@ export function Board(props: {
                           label={label}
                           applyMethod={true}
                           disabled={state().sent || !allowed()[action]}
-                          activate={() =>
-                            dispatchFrom(epoch, { type: "action", key: renderKey, action })
+                          activate={(opener) =>
+                            dispatchFrom(epoch, { type: "action", key: renderKey, action }, opener)
                           }
                         />
                       )}
@@ -580,8 +620,12 @@ export function Board(props: {
                           <button
                             type="button"
                             disabled={state().sent || !allowed()[action]}
-                            onClick={() =>
-                              dispatchFrom(epoch, { type: "action", key: renderKey, action })
+                            onClick={(event) =>
+                              dispatchFrom(
+                                epoch,
+                                { type: "action", key: renderKey, action },
+                                event.currentTarget,
+                              )
                             }
                           >
                             {label}
@@ -644,6 +688,9 @@ export function Board(props: {
                           </For>
                         </Show>
                         <button
+                          ref={(button) => {
+                            cancelButton = button;
+                          }}
                           type="button"
                           onClick={() => dispatchFrom(epoch, { type: "cancel", key: renderKey })}
                         >
@@ -672,6 +719,9 @@ export function Board(props: {
                       </div>
                       <div class="board-confirm-actions">
                         <button
+                          ref={(button) => {
+                            cancelButton = button;
+                          }}
                           type="button"
                           onClick={() => dispatchFrom(epoch, { type: "cancel", key: renderKey })}
                         >
