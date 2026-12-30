@@ -13,6 +13,9 @@ export type Hand = {
   version: number;
   clock: Clock;
   accepted: readonly AcceptedReceipt[];
+  pendingPresence?:
+    | { kind: "close"; seat: Seat; generation: number; at: number }
+    | { kind: "alarm"; at: number };
 } & (
   | { kind: "playing" | "draw_pending"; replay: Replay; tileIds: readonly string[] }
   | { kind: "settled"; settlementId: string; result: Result; dealer: Seat; honba: number }
@@ -25,6 +28,7 @@ export type EndResult = FinishedResult | Extract<Clock["result"], { kind: "inval
 export type HandStore = {
   load?: () => Hand | null;
   save: (hand: Hand) => Promise<void>;
+  resolveDisconnect?: (hand: Hand) => Promise<Hand>;
   prepareOpen: () => Promise<(opened: Hand) => undefined>;
 };
 

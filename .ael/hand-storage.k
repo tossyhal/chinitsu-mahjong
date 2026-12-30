@@ -5,11 +5,13 @@ impl.Bind(ref.component("table")) {
     owns = [impl.glob("worker/table/hand-storage.ts"), impl.glob("worker/table/hand-snapshot.ts")]
     code = [
         impl.symbol("createHandStorage", "worker/table/hand-storage.ts")
+        impl.file("worker/table/hand-storage.ts", "Confirm a resumed generation and queue its snapshot in one synchronous transaction.")
         impl.symbol("readHandSnapshot", "worker/table/hand-snapshot.ts")
     ]
     verified_by = [
         impl.file("worker/table/hand-storage.test.ts", "Node SQLite で現局の一行保存、20回の二段保存の更新行数と物理予約の再利用を確認する。 Persist the failed resume marker across restart, timely reconnect, and the original deadline.")
-        impl.file("worker/table/hand-snapshot.test.ts", "旧形式スナップショットの読み込みと、受付履歴と再生履歴の独立性を検査する。 Failed resume markers are accepted only on disconnected seats.")
+        impl.file("worker/table/room.wasm.test.mts", "Exercise confirmation rollback and queued snapshots with SQLite and simulated socket and output gate failures.")
+        impl.file("worker/table/hand-snapshot.test.ts", "旧形式スナップショットの読み込みと、受付履歴と再生履歴の独立性を検査する。 Validate pending resumes, original both-missing starts and minimal held presence events against their saved connections.")
     ]
 }
 
