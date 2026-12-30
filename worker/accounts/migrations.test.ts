@@ -44,6 +44,7 @@ const expectedNames = [
   "usage-guard",
   "guest-retention",
   "beta-release",
+  "resume-receipts",
 ].map((name, index) => `${String(index + 1).padStart(4, "0")}_${name}.sql`);
 const localNames = expectedNames.slice(0, 21);
 
@@ -124,7 +125,7 @@ test("invalid manifests fail before any migration is applied", () => {
         lines[23] = "0024_beta-capacity.sql";
       },
     ],
-    ["extra entry", (lines) => lines.push("0027_beta-release.sql")],
+    ["extra entry", (lines) => lines.push("0028_beta-release.sql")],
     ["invalid UTF-8", () => {}],
     ["missing final newline", () => {}],
   ];
@@ -172,8 +173,8 @@ test("a missing final migration is rejected before applying any SQL", () => {
   assert.deepEqual(db.prepare("SELECT name FROM sqlite_schema").all(), []);
 });
 
-test("test fixtures apply the five later migrations at distinct ordered stages", () => {
-  const stages: (21 | 22 | 23 | 24 | 25 | 26)[] = [21, 22, 23, 24, 25, 26];
+test("test fixtures apply the six later migrations at distinct ordered stages", () => {
+  const stages: (21 | 22 | 23 | 24 | 25 | 26 | 27)[] = [21, 22, 23, 24, 25, 26, 27];
   for (const through of stages) {
     using db = new DatabaseSync(":memory:");
     migrate(db, through);
@@ -188,5 +189,74 @@ test("test fixtures apply the five later migrations at distinct ordered stages",
     assert.equal(exists("usage_guard"), through >= 24);
     assert.equal(columns.includes("guest_last_day"), through >= 25);
     assert.equal(exists("beta_release"), through >= 26);
+    assert.equal(exists("resume_receipts"), through >= 27);
+    assert.equal(exists("beta_receipt_release"), through >= 27);
+  }
+});
+
+test("receipt migration preserves beta data and both release identities", () => {
+  using db = new DatabaseSync(":memory:");
+  migrate(db, 26);
+  db.exec(`INSERT INTO players (player_id, nickname, session_generation) VALUES ('old', 'p', 2);
+    INSERT INTO sessions (session_id, player_id, generation, expires_at, token_hash)
+      VALUES ('old-session', 'old', 2, 10000, X'01');
+    INSERT INTO player_stats (player_id, wins) VALUES ('old', 3);
+    INSERT INTO result_receipts (match_id, fingerprint) VALUES ('old-match', X'02');`);
+  const tables = [
+    "players",
+    "sessions",
+    "player_stats",
+    "result_receipts",
+    "usage_guard",
+    "beta_release",
+  ];
+  const before = tables.map((table) => db.prepare(`SELECT * FROM ${table}`).all());
+  db.exec(readFileSync("worker/accounts/resume-receipts.sql", "utf8"));
+  assert.deepEqual(
+    tables.map((table) => db.prepare(`SELECT * FROM ${table}`).all()),
+    before,
+  );
+  assert.equal(db.prepare("SELECT id FROM beta_release").get()?.id, 1);
+  assert.equal(db.prepare("SELECT id FROM beta_receipt_release").get()?.id, 1);
+  for (const sql of [
+    "DELETE FROM beta_release",
+    "INSERT OR REPLACE INTO beta_release VALUES (1)",
+    "DELETE FROM beta_receipt_release",
+    "INSERT OR REPLACE INTO beta_receipt_release VALUES (1)",
+    "DELETE FROM usage_guard",
+  ])
+    assert.throws(() => db.exec(sql), /beta/i, sql);
+});
+
+test("receipt migration requires an existing stopped beta with no reserved seats", () => {
+  const migration = readFileSync("worker/accounts/resume-receipts.sql", "utf8");
+  for (const scenario of ["trial", "open", "seat", "damaged guard"] as const) {
+    using db = new DatabaseSync(":memory:");
+    migrate(db, scenario === "trial" ? 24 : 26);
+    if (scenario === "open") {
+      db.exec("UPDATE usage_guard SET status = 'ok', checked_at = unixepoch()");
+      db.exec("UPDATE usage_guard SET stopped = 0");
+    }
+    if (scenario === "seat") {
+      db.exec(`INSERT INTO players (player_id, nickname, session_generation) VALUES ('old', 'p', 1);
+        INSERT INTO seat_reservations (player_id, reservation_id, room_id, seat, expires_at)
+          VALUES ('old', 'old-seat', 'old-room', 'B', 1)`);
+    }
+    if (scenario === "damaged guard") db.exec("DROP TRIGGER beta_guard_resume");
+    assert.throws(() => db.exec(migration), scenario);
+    assert.equal(
+      db
+        .prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name = 'beta_receipt_release'")
+        .get()?.n,
+      0,
+      scenario,
+    );
+    if (scenario !== "trial")
+      assert.equal(db.prepare("SELECT id FROM beta_release").get()?.id, 1, scenario);
+    if (scenario === "seat")
+      assert.equal(
+        db.prepare("SELECT reservation_id FROM seat_reservations").get()?.reservation_id,
+        "old-seat",
+      );
   }
 });

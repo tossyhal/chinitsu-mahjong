@@ -3,7 +3,7 @@ import { loadMigrations } from "../worker/accounts/migrations.ts";
 
 export function migrate(
   db: DatabaseSync,
-  through: 21 | 22 | 23 | 24 | 25 | 26 = 21,
+  through: 21 | 22 | 23 | 24 | 25 | 26 | 27 = 21,
   directory?: string,
 ) {
   for (const { sql } of loadMigrations(directory).slice(0, through)) {

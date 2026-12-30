@@ -24,3 +24,4 @@
 0024_usage-guard.sql
 0025_guest-retention.sql
 0026_beta-release.sql
+0027_resume-receipts.sql

@@ -9,6 +9,7 @@ const testStages = [
   "0024_usage-guard.sql",
   "0025_guest-retention.sql",
   "0026_beta-release.sql",
+  "0027_resume-receipts.sql",
 ];
 
 export function loadMigrations(directory = accounts) {
@@ -17,8 +18,8 @@ export function loadMigrations(directory = accounts) {
   const text = readFileSync(manifest, "utf8");
   if (!text.endsWith("\n")) throw new Error("Invalid migration manifest bytes");
   const names = text.slice(0, -1).split("\n");
-  if (names.length !== 26 || names.slice(21).join("\n") !== testStages.join("\n")) {
-    throw new Error("Expected 21 local and 5 ordered test migrations");
+  if (names.length !== 27 || names.slice(21).join("\n") !== testStages.join("\n")) {
+    throw new Error("Expected 21 local and 6 ordered test migrations");
   }
 
   const sources = new Set<string>();
