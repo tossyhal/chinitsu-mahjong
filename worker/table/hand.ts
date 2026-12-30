@@ -75,6 +75,8 @@ export function createHandFlow(
   now: () => number,
   reserveNext?: (intervalId: number, at: number) => void,
 ) {
+  let publishing: { hand: Unsettled; state: RoundState } | null = null;
+
   function replay(hand: Unsettled, declarations?: [boolean, boolean]): RoundState {
     if (hand.replay.actions.length !== hand.version) throw new Error("Hand version mismatch");
     const { mode, handNumber } = hand.match;
@@ -211,7 +213,13 @@ export function createHandFlow(
 
   type Presentation = "action" | "reconnect" | "initial" | "recovery";
 
-  async function open(hand: Hand, event: Offer, source: Presentation, before: Hand) {
+  async function open(
+    hand: Hand,
+    state: RoundState,
+    event: Offer,
+    source: Presentation,
+    before: Hand,
+  ) {
     const publish = await store.prepareOpen();
     const next = adjudicate(hand.clock, now(), event);
     if (next.kind === "ended") {
@@ -223,7 +231,13 @@ export function createHandFlow(
       return "ended" as const;
     }
     if (next.kind !== "accepted") throw new Error("Cannot open decision");
-    publish({ ...hand, clock: next.clock });
+    const opened = { ...hand, clock: next.clock };
+    if ("replay" in opened) publishing = { hand: opened, state };
+    try {
+      publish(opened);
+    } finally {
+      publishing = null;
+    }
     return "opened" as const;
   }
 
@@ -239,7 +253,7 @@ export function createHandFlow(
     // 再接続を伴う時間切れでも新世代は受付の提示と同時に有効にする。
     const pending = { ...hand, clock: pendingClock };
     await saveHand(pending, before);
-    return open(hand, event, source, pending);
+    return open(hand, state, event, source, pending);
   }
 
   function settle(hand: Unsettled, result: Result, clock: Clock): Settled {
@@ -280,11 +294,14 @@ export function createHandFlow(
       );
     }
     const before = beforeReconnect ? { ...hand, clock: beforeReconnect } : hand;
-    return open(hand, offer(hand, state), source, before);
+    return open(hand, state, offer(hand, state), source, before);
   }
 
   function restore(hand: Unsettled) {
-    const state = replay(hand);
+    const state =
+      publishing?.hand === hand && hand.replay.actions.length === hand.version
+        ? publishing.state
+        : replay(hand);
     const decision = roundDecision(state, hand.tileIds);
     const open = hand.clock.decision;
     if (

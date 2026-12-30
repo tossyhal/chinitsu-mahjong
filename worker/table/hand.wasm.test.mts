@@ -170,6 +170,245 @@ async function exhaust(t: ReturnType<typeof table>, reach: readonly Seat[] = [])
   await t.send("A", "pass");
 }
 
+test("synchronous opened views reuse only the matching replay", async () => {
+  let runs = 0;
+  let saved: Hand | undefined;
+  let notify: (opened: Hand) => void = () => {};
+  const store: HandStore = {
+    save: async (hand) => {
+      saved = structuredClone(hand);
+    },
+    prepareOpen: async () => (hand) => {
+      saved = hand;
+      notify(hand);
+      return undefined;
+    },
+  };
+  const flow = createHandFlow(
+    {
+      ...engine,
+      run: (request) => {
+        runs++;
+        return engine.run(request);
+      },
+    },
+    store,
+    () => 100,
+  );
+  await flow.start(
+    createClock("match", { A: 1, B: 1 }),
+    { handId: "hand", dealer: "A", points: [100000, 100000], deposits: 0, honba: 0 },
+    deal(A, D, "2456777889"),
+  );
+  const initial = structuredClone(saved!);
+  const first = flow.view(initial, "A");
+  assert.equal(first.board.status, "ongoing");
+  assert.ok(first.board.hand.drawn);
+  assert.ok(first.decision);
+  const request = {
+    matchId: first.matchId,
+    handId: first.handId,
+    version: first.version,
+    receiptId: first.decision.receiptId,
+    operationId: "discard",
+    action: { type: "discard" },
+    tileIds: [first.board.hand.drawn.id],
+  };
+
+  let opened: Hand | undefined;
+  let aSnapshot: ReturnType<typeof flow.view> | undefined;
+  let bSnapshot: ReturnType<typeof flow.view> | undefined;
+  let runsAfterBoth = 0;
+  let cloneRuns = 0;
+  notify = (hand) => {
+    opened = hand;
+    const a = flow.view(hand, "A");
+    const b = flow.view(hand, "B");
+    runsAfterBoth = runs;
+    assert.equal(a.board.status, "ongoing");
+    assert.equal(b.board.status, "ongoing");
+    assert.equal(a.board.seat, "A");
+    assert.equal(b.board.seat, "B");
+    assert.notStrictEqual(a.board, b.board);
+    assert.notStrictEqual(a.board.players, b.board.players);
+    assert.notStrictEqual(a.decision, b.decision);
+    const bIds = new Set([
+      ...b.board.hand.concealed.map((tile) => tile.id),
+      ...(b.board.hand.drawn ? [b.board.hand.drawn.id] : []),
+    ]);
+    for (const tile of a.board.hand.concealed) assert.equal(bIds.has(tile.id), false);
+    if (a.board.hand.drawn) assert.equal(bIds.has(a.board.hand.drawn.id), false);
+    aSnapshot = structuredClone(a);
+    bSnapshot = structuredClone(b);
+
+    const beforeClone = runs;
+    assert.deepEqual(flow.view(structuredClone(hand), "A"), aSnapshot);
+    cloneRuns = runs - beforeClone;
+
+    const decision = hand.clock.decision;
+    assert.ok(decision);
+    decision.version++;
+    assert.throws(() => flow.view(hand, "A"), /Hand decision mismatch/);
+    decision.version--;
+    hand.version++;
+    decision.version++;
+    assert.throws(() => flow.view(hand, "A"), /Hand version mismatch/);
+    hand.version--;
+    decision.version--;
+    assert.ok("replay" in hand);
+    const ids = hand.tileIds;
+    hand.tileIds = [];
+    assert.throws(() => flow.view(hand, "A"), /Invalid tile ID mapping/);
+    hand.tileIds = ids;
+
+    a.board.players.A.points = 1;
+    a.board.hand.concealed.pop();
+    assert.ok(a.decision);
+    a.decision.deadline = 0;
+    assert.deepEqual(b, bSnapshot);
+    assert.deepEqual(flow.view(hand, "B"), bSnapshot);
+  };
+  const before = runs;
+  assert.equal(await flow.receive(initial, 100, { seat: "A", generation: 1 }, request), "accepted");
+  assert.equal(runsAfterBoth - before, 2);
+  assert.equal(cloneRuns, 1);
+  assert.ok(opened);
+  const afterNotification = runs;
+  assert.deepEqual(flow.view(opened, "A"), aSnapshot);
+  assert.equal(runs - afterNotification, 1);
+  const later = flow.view(opened, "B");
+  assert.deepEqual(later, bSnapshot);
+  assert.equal(runs - afterNotification, 2);
+  assert.ok(later.decision);
+  notify = () => {};
+  const beforeNextEvent = runs;
+  assert.equal(
+    await flow.receive(
+      opened,
+      100,
+      { seat: "B", generation: 1 },
+      {
+        matchId: later.matchId,
+        handId: later.handId,
+        version: later.version,
+        receiptId: later.decision.receiptId,
+        operationId: "draw",
+        action: { type: "draw" },
+        tileIds: [],
+      },
+    ),
+    "accepted",
+  );
+  assert.equal(runs - beforeNextEvent, 2);
+});
+
+test("unpresented recovery replays once for both opened views", async () => {
+  let runs = 0;
+  let pending: Hand | undefined;
+  let notify = false;
+  let viewRuns = -1;
+  const flow = createHandFlow(
+    {
+      ...engine,
+      run: (request) => {
+        runs++;
+        return engine.run(request);
+      },
+    },
+    {
+      save: async (hand) => {
+        pending = structuredClone(hand);
+      },
+      prepareOpen: async () => (hand) => {
+        if (notify) {
+          const beforeViews = runs;
+          const a = flow.view(hand, "A");
+          const b = flow.view(hand, "B");
+          viewRuns = runs - beforeViews;
+          assert.equal(a.board.seat, "A");
+          assert.equal(b.board.seat, "B");
+          assert.equal(a.board.status, "ongoing");
+          assert.equal(b.board.status, "ongoing");
+        }
+        return undefined;
+      },
+    },
+    () => 100,
+  );
+  await flow.start(
+    createClock("match", { A: 1, B: 1 }),
+    { handId: "hand", dealer: "A", points: [100000, 100000], deposits: 0, honba: 0 },
+    deal(A, D, "2456777889"),
+  );
+  assert.ok(pending);
+  notify = true;
+  const beforeRecovery = runs;
+  assert.equal(await flow.recover(pending), "opened");
+  assert.equal(runs - beforeRecovery, 1);
+  assert.equal(viewRuns, 0);
+});
+
+test("opened replay is discarded after a notification throws", async () => {
+  let runs = 0;
+  let opened: Hand | undefined;
+  const failure = new Error("notification failed");
+  let fail = false;
+  const flow = createHandFlow(
+    {
+      ...engine,
+      run: (request) => {
+        runs++;
+        return engine.run(request);
+      },
+    },
+    {
+      save: async () => {},
+      prepareOpen: async () => (hand) => {
+        opened = hand;
+        if (fail) {
+          flow.view(hand, "A");
+          throw failure;
+        }
+        return undefined;
+      },
+    },
+    () => 100,
+  );
+  await flow.start(
+    createClock("match", { A: 1, B: 1 }),
+    { handId: "hand", dealer: "A", points: [100000, 100000], deposits: 0, honba: 0 },
+    deal(A, D, "2456777889"),
+  );
+  assert.ok(opened);
+  const initial = structuredClone(opened);
+  const first = flow.view(initial, "A");
+  assert.equal(first.board.status, "ongoing");
+  assert.ok(first.board.hand.drawn);
+  assert.ok(first.decision);
+  fail = true;
+  await assert.rejects(
+    flow.receive(
+      initial,
+      100,
+      { seat: "A", generation: 1 },
+      {
+        matchId: first.matchId,
+        handId: first.handId,
+        version: first.version,
+        receiptId: first.decision.receiptId,
+        operationId: "discard",
+        action: { type: "discard" },
+        tileIds: [first.board.hand.drawn.id],
+      },
+    ),
+    (error) => error === failure,
+  );
+  assert.ok(opened);
+  const afterFailure = runs;
+  flow.view(opened, "A");
+  assert.equal(runs - afterFailure, 1);
+});
+
 test("T08 対局形式と局番号の既定値を両席へ表示", async () => {
   const t = table();
   await t.start(A, D, "2456777889");
