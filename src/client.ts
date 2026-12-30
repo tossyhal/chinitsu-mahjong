@@ -95,6 +95,8 @@ export function createClient(onState: (state: State) => void) {
   let startupRetry: ReturnType<typeof setTimeout> | undefined;
   let generation: number | null = null;
   let connectionId: string | null = null;
+  let connectionAttempt = 0;
+  let acceptedActions = 0;
   let invite: Invite | null = null;
   let pendingInvite: Invite | null = null;
   const usedGuestTokens = new Set<string>();
@@ -298,6 +300,7 @@ export function createClient(onState: (state: State) => void) {
       return;
     }
     socket = ws;
+    connectionAttempt += 1;
     channel.attach(ws, {
       beforeMessage(message, event) {
         if (socket !== ws || !state.room) return false;
@@ -329,8 +332,7 @@ export function createClient(onState: (state: State) => void) {
               finished.settlement = snapshot;
             cancelRequest();
             if (message.type === "pending") {
-              channel.clearPending();
-              update({ finished, busy: false, error: "" });
+              update({ board: channel.clearPending(), finished, busy: false, error: "" });
             } else {
               reset({ finished, busy: false, error: "" });
               offerRematch(room.roomId);
@@ -452,6 +454,18 @@ export function createClient(onState: (state: State) => void) {
     clearTimeout(startupRetry);
     const { type } = command;
     const { room, preview, session } = state;
+    const refreshOrigin =
+      type === "refresh" && startupAttempt === undefined && room
+        ? {
+            socket,
+            channel,
+            attempt: connectionAttempt,
+            acceptedActions,
+            hasUnresolvedAction: channel.hasUnresolvedAction,
+            settledSnapshots: channel.settledSnapshots,
+            board: state.board,
+          }
+        : null;
     if (rematch) {
       if (type === "refresh") await rematch.respond("status");
       return;
@@ -673,6 +687,32 @@ export function createClient(onState: (state: State) => void) {
       }
       const sameSeat = room?.roomId === next.roomId && room.seat === next.seat;
       if (sameSeat && state.room && stale(state.room, next)) return;
+      const original = refreshOrigin?.board;
+      const current = state.board;
+      const resync =
+        sameSeat &&
+        refreshOrigin &&
+        refreshOrigin.socket === socket &&
+        refreshOrigin.channel === channel &&
+        refreshOrigin.attempt === connectionAttempt &&
+        refreshOrigin.acceptedActions === acceptedActions &&
+        original &&
+        original.generation === current.generation &&
+        refreshOrigin.settledSnapshots === channel.settledSnapshots &&
+        (refreshOrigin.hasUnresolvedAction
+          ? channel.hasUnresolvedAction ||
+            current.connection === "held" ||
+            current.connection === "rejected"
+          : (original.connection === current.connection &&
+              (!refreshOrigin.socket ||
+                original.connection === "connecting" ||
+                (original.recoverable && current.recoverable) ||
+                (original.connection === "connected" &&
+                  !original.snapshot &&
+                  !current.snapshot &&
+                  next.status === "starting"))) ||
+            ((original.connection === "held" || original.connection === "rejected") &&
+              (current.connection === "held" || current.connection === "rejected")));
       const info = data.invitation;
       let invitation: Invitation | null = null;
       if (next.seat === "A" && next.status === "waiting") {
@@ -685,26 +725,39 @@ export function createClient(onState: (state: State) => void) {
             invitation = { code, token };
         }
       }
+      const inviteStartup = firstOnly || invite !== null || pendingInvite !== null;
       const nickname = next.names[next.seat];
       if (nickname === null || !state.session) throw new Error();
       const member = { ...state.session, nickname };
-      if (
-        !sameSeat ||
-        channel.state.connection === "disposed" ||
-        channel.state.connection === "held" ||
-        state.finished?.status === "pending"
-      )
+      const restartFinished = state.finished?.status === "pending";
+      if (!sameSeat || channel.state.connection === "disposed" || restartFinished)
         reset({
           session: member,
           room: next,
           invitation,
           finished: sameSeat ? state.finished : null,
         });
-      else update({ session: member, room: next, invitation });
+      else {
+        if (resync) {
+          clearTimeout(retry);
+          const previous = socket;
+          socket = null;
+          connectionId = null;
+          generation = null;
+          channel.resync();
+          previous?.close();
+        }
+        update({ session: member, room: next, invitation });
+      }
       if (startupAttempt !== undefined) {
         // 自動再照会では、別タブで進んだ世代を無条件に引き継がない。
-        connect(previousGeneration(next) ?? (retried || firstOnly ? 0 : null));
-      } else if (type === "create" || type === "join" || type === "refresh") connect(null);
+        connect(previousGeneration(next) ?? (retried || inviteStartup ? 0 : null));
+      } else if (
+        type === "create" ||
+        type === "join" ||
+        (type === "refresh" && (!sameSeat || resync || restartFinished))
+      )
+        connect(null);
     } catch (cause) {
       if (signal.aborted) return;
       let status = cause instanceof Response ? cause.status : 0;
@@ -870,17 +923,24 @@ export function createClient(onState: (state: State) => void) {
       started = true;
       window.addEventListener("hashchange", onHashChange);
       invite = readInvite();
-      await run({ type: "refresh" }, 0);
+      await run({ type: "refresh" }, 0, invite !== null);
     },
     run: (command: ClientCommand, turnstileToken?: string) =>
       run(command, undefined, false, command.type === "guest" ? turnstileToken : undefined),
     openStatistics,
     closeStatistics,
     confirm(input: ConfirmedInput) {
-      return state.finished ? false : channel.confirm(input);
+      const accepted = !state.finished && channel.confirm(input);
+      if (accepted) acceptedActions += 1;
+      return accepted;
     },
     surrender(input: SurrenderInput) {
-      return state.finished ? false : channel.surrender(input);
+      const accepted =
+        !state.finished &&
+        !(request?.type === "refresh" && state.board.recoverable) &&
+        channel.surrender(input);
+      if (accepted) acceptedActions += 1;
+      return accepted;
     },
     rematch(choice: RematchChoice) {
       return rematch?.respond(choice);

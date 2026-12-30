@@ -71,6 +71,29 @@ export type Effect = {
   tileIds: readonly string[];
 };
 
+export function sendConfirmation(options: {
+  confirm: () => unknown;
+  operationId: string;
+  setState: (update: (state: Interaction) => Interaction) => void;
+  setError: (error: string) => void;
+}) {
+  let result: unknown;
+  try {
+    result = options.confirm();
+  } catch {
+    options.setError("操作の送信結果を確認できません。接続と受付状況を確認してください。");
+    return;
+  }
+  if (result !== false) return;
+  let refused = false;
+  options.setState((state) => {
+    if (!state.sent || state.operationId !== options.operationId) return state;
+    refused = true;
+    return { ...state, sent: false, sentAction: null, operationId: null };
+  });
+  if (refused) options.setError("操作を送信できませんでした。接続と受付状況を確認してください。");
+}
+
 export const initialInteraction: Interaction = {
   key: null,
   receipt: null,

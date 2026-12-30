@@ -13,6 +13,7 @@ export type RematchView = {
   mode: GameMode | null;
   deadline: number | null;
   returning?: boolean;
+  recheck?: boolean;
 };
 
 export type RematchChoice = "status" | "accept" | "decline";
@@ -60,27 +61,44 @@ type Handlers = {
 export function createRematch(previousRoom: string, handlers: Handlers, initial?: RematchView) {
   let view: RematchView = initial ?? { status: "checking", mode: null, deadline: null };
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let cutoffTimer: ReturnType<typeof setTimeout> | undefined;
   let controller: AbortController | undefined;
   let busy = false;
   let leaving = false;
   let disposed = false;
   let error = "";
+  let possiblyAccepted = initial
+    ? ["waiting", "checking", "unavailable"].includes(initial.status)
+    : undefined;
   // 有効な同意がD1に届く前に期限の照会が追い越すことがある。受付は延ばさず、成立だけを追う。
   const settlementMs = 10_000;
   const retryUntil = Date.now() + 60_000 + settlementMs;
   // 再読み込み後の最初の照会では、直前の端末が同意済みかまだ分からない。
   let checkUntil = (initial?.deadline ?? Date.now()) + settlementMs;
+  let knownUntil = initial?.deadline == null ? null : checkUntil;
+  let autoUntil = knownUntil;
 
   function cancel() {
     clearTimeout(timer);
+    clearTimeout(cutoffTimer);
     controller?.abort();
     controller = undefined;
   }
 
+  function stopForRecheck() {
+    if (disposed || view.recheck || view.status === "closed" || view.status === "expired") return;
+    view = { ...view, status: "unavailable", deadline: null, returning: false, recheck: true };
+    handlers.show(view, busy, error);
+  }
+
   function schedule() {
-    if (disposed || view.status === "closed" || view.status === "expired") return;
+    if (disposed || view.recheck || view.status === "closed" || view.status === "expired") return;
     const now = Date.now();
-    if (view.status === "unavailable" && now >= retryUntil) return;
+    if (autoUntil !== null && now >= autoUntil) {
+      stopForRecheck();
+      return;
+    }
+    if (autoUntil === null && view.status === "unavailable" && now >= retryUntil) return;
     const period =
       view.status === "unavailable"
         ? 1000
@@ -89,12 +107,20 @@ export function createRematch(previousRoom: string, handlers: Handlers, initial?
           : 5000;
     const remaining = view.deadline === null ? period : view.deadline - now;
     const delay = remaining > 0 ? Math.min(period, remaining) : period;
-    timer = setTimeout(() => void respond("status", true), delay);
+    timer = setTimeout(
+      () => void respond("status", true),
+      autoUntil === null ? delay : Math.min(delay, autoUntil - now),
+    );
   }
 
   async function respond(action: RematchChoice | "lobby", automatic = false) {
     if (disposed || busy) return;
-    if (view.status === "closed" || view.status === "expired") {
+    const wasRecheck = !!view.recheck;
+    if (autoUntil !== null && Date.now() >= autoUntil) stopForRecheck();
+    if (view.recheck) {
+      if (action === "lobby") handlers.leave();
+      if (action !== "status" || (automatic && wasRecheck)) return;
+    } else if (view.status === "closed" || view.status === "expired") {
       if (action === "lobby") handlers.leave();
       return;
     }
@@ -114,6 +140,14 @@ export function createRematch(previousRoom: string, handlers: Handlers, initial?
     busy = choice !== "status";
     if (busy) handlers.show(view, true, "");
     const timeout = setTimeout(() => current.abort(), 4000);
+    if (autoUntil !== null && !view.recheck) {
+      cutoffTimer = setTimeout(
+        () => {
+          if (controller === current) stopForRecheck();
+        },
+        Math.max(0, autoUntil - Date.now()),
+      );
+    }
     try {
       const data = await handlers.send(choice, current.signal);
       if (current !== controller) return;
@@ -130,7 +164,34 @@ export function createRematch(previousRoom: string, handlers: Handlers, initial?
       } else {
         const next = readOffer(data, previousRoom);
         if (next.mode && view.mode && next.mode !== view.mode) throw new Error();
-        if (next.deadline !== null) checkUntil = next.deadline + settlementMs;
+        if (wasRecheck) {
+          view =
+            next.status === "closed" || (next.status === "expired" && possiblyAccepted === false)
+              ? next
+              : { ...view, status: "expired" };
+          return;
+        }
+        if (
+          next.status === "waiting" ||
+          (next.status === "expired" && (choice === "accept" || possiblyAccepted === undefined))
+        )
+          possiblyAccepted = true;
+        else if (
+          possiblyAccepted === undefined &&
+          (next.status === "open" || next.status === "offered")
+        )
+          possiblyAccepted = false;
+        if (next.deadline !== null) {
+          if (autoUntil !== null && Date.now() >= autoUntil) {
+            stopForRecheck();
+            return;
+          }
+          knownUntil = Math.min(knownUntil ?? Infinity, next.deadline + settlementMs);
+          autoUntil = knownUntil;
+          checkUntil = knownUntil;
+        } else if (next.status === "expired") {
+          autoUntil ??= checkUntil;
+        }
         if (next.status === "expired" && Date.now() < checkUntil) {
           view = { ...view, status: "checking", deadline: null, returning: leaving };
           return;
@@ -139,6 +200,10 @@ export function createRematch(previousRoom: string, handlers: Handlers, initial?
           error = "";
           if (leaving) {
             handlers.leave();
+            return;
+          }
+          if (next.status === "expired" && possiblyAccepted) {
+            view = { ...view, status: "expired", deadline: null, recheck: true };
             return;
           }
         }
@@ -154,13 +219,20 @@ export function createRematch(previousRoom: string, handlers: Handlers, initial?
         handlers.unauthorized();
         return;
       }
-      // 同意や辞退の応答だけが失われた可能性がある。自動で送るのは照会だけ。
+      // These responses are rejected before consent; later table failures remain uncertain.
+      if (
+        choice === "accept" &&
+        !(cause instanceof Response && [400, 403, 405, 413, 415, 429].includes(cause.status))
+      )
+        possiblyAccepted = true;
       view = { ...view, status: "unavailable", returning: false };
+      if (autoUntil !== null && Date.now() >= autoUntil) stopForRecheck();
       if (cause instanceof Response && cause.status === 429)
         error = "操作が続いています。少し待ってからお試しください。";
     } finally {
       clearTimeout(timeout);
       if (controller === current) {
+        clearTimeout(cutoffTimer);
         controller = undefined;
         busy = false;
         handlers.show(view, false, error);

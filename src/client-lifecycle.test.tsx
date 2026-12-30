@@ -1,5 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createClient, type State } from "./client";
+import { post } from "./client-session";
+import { createRematch } from "./result/rematch-state";
 import { createBoardChannel } from "./board/channel";
 import { initialInteraction, transition } from "./board/interaction";
 import { sharedActionResolved } from "./board/permissions";
@@ -548,6 +550,387 @@ it.each([
   resolve(Response.json({}));
   await pending;
   expect(states).toHaveLength(count);
+});
+
+it("aborts the actual HTTP transport on its deadline without aborting the caller", async () => {
+  vi.useFakeTimers();
+  const controller = new AbortController();
+  let transport!: AbortSignal;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((_path: string, init: RequestInit) => {
+      transport = init.signal as AbortSignal;
+      return new Promise<Response>(() => {});
+    }),
+  );
+  const pending = post("/api/session", {}, controller.signal).catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(7999);
+  expect(transport.aborted).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(transport.aborted).toBe(true);
+  expect(controller.signal.aborted).toBe(false);
+  expect(await pending).toBeInstanceOf(TypeError);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("shares the deadline across response headers and JSON reading", async () => {
+  vi.useFakeTimers();
+  const controller = new AbortController();
+  let transport!: AbortSignal;
+  let sendHeaders!: (response: Response) => void;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((_path: string, init: RequestInit) => {
+      transport = init.signal as AbortSignal;
+      return new Promise<Response>((resolve) => (sendHeaders = resolve));
+    }),
+  );
+  const pending = post("/api/session", {}, controller.signal).catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(6000);
+  sendHeaders({ ok: true, json: () => new Promise(() => {}) } as Response);
+  await vi.advanceTimersByTimeAsync(1999);
+  expect(transport.aborted).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(transport.aborted).toBe(true);
+  expect(controller.signal.aborted).toBe(false);
+  expect(await pending).toBeInstanceOf(TypeError);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("interrupts concurrent requests sharing a foreground signal and replaces the transport", async () => {
+  vi.useFakeTimers();
+  const controller = new AbortController();
+  const signals: AbortSignal[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((_path: string, init: RequestInit) => {
+      signals.push(init.signal as AbortSignal);
+      return signals.length < 3
+        ? new Promise<Response>(() => {})
+        : Promise.resolve(Response.json({ ok: true }));
+    }),
+  );
+  const first = post("/api/session", {}, controller.signal).catch((error: unknown) => error);
+  const second = post("/api/room", {}, controller.signal).catch((error: unknown) => error);
+  expect(signals[0]).toBe(signals[1]);
+  await vi.advanceTimersByTimeAsync(8000);
+  expect(await first).toBeInstanceOf(TypeError);
+  expect(await second).toBeInstanceOf(TypeError);
+  expect(signals[0].aborted).toBe(true);
+  expect(controller.signal.aborted).toBe(false);
+  expect(await post("/api/session", {}, controller.signal)).toEqual({ ok: true });
+  expect(signals[2]).not.toBe(signals[0]);
+  expect(signals[2].aborted).toBe(false);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each([
+  ["session", "fetch"],
+  ["session", "json"],
+  ["room", "fetch"],
+  ["room", "json"],
+] as const)(
+  "aborts each stalled startup %s %s and ignores late replies",
+  async (endpoint, stage) => {
+    vi.useFakeTimers();
+    vi.stubGlobal("location", new URL("https://example.test/"));
+    vi.stubGlobal("window", new EventTarget());
+    const signals: AbortSignal[] = [];
+    const release: (() => void)[] = [];
+    let online = false;
+    const session = { nickname: "A", nicknameVersion: 0, sessionId: "current" };
+    const fetcher = vi.fn((path: string, init: RequestInit) => {
+      if (online || path !== `/api/${endpoint}`)
+        return Promise.resolve(Response.json(path === "/api/session" ? session : { room: null }));
+      signals.push(init.signal as AbortSignal);
+      const stale = endpoint === "session" ? { ...session, sessionId: "stale" } : { room };
+      if (stage === "fetch")
+        return new Promise<Response>((resolve) =>
+          release.push(() => resolve(Response.json(stale))),
+        );
+      return Promise.resolve({
+        ok: true,
+        json: () => new Promise((resolve) => release.push(() => resolve(stale))),
+      } as Response);
+    });
+    vi.stubGlobal("fetch", fetcher);
+    const states: State[] = [];
+    const client = createClient((state) => states.push(state));
+    const started = client.start();
+    await vi.advanceTimersByTimeAsync(60_000);
+    await started;
+    expect(states.at(-1)?.busy).toBe(false);
+    expect(states.at(-1)?.error).not.toBe("");
+    expect(signals).toHaveLength(3);
+    expect(new Set(signals).size).toBe(3);
+    expect(signals.every((signal) => signal.aborted)).toBe(true);
+    online = true;
+    await client.run({ type: "refresh" });
+    expect(states.at(-1)?.session?.sessionId).toBe("current");
+    expect(states.at(-1)?.room).toBeNull();
+    const count = states.length;
+    release.forEach((resolve) => resolve());
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(states).toHaveLength(count);
+    client.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
+it("does not replay a timed-out mutation or accept its late response", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("location", new URL("https://example.test/"));
+  vi.stubGlobal("window", new EventTarget());
+  let release!: (response: Response) => void;
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(
+      Response.json({ nickname: "A", nicknameVersion: 0, sessionId: "session" }),
+    )
+    .mockResolvedValueOnce(Response.json({ room: null }))
+    .mockImplementationOnce(() => new Promise<Response>((resolve) => (release = resolve)));
+  vi.stubGlobal("fetch", fetcher);
+  const states: State[] = [];
+  const client = createClient((state) => states.push(state));
+  await client.start();
+  const pending = client.run({ type: "create" });
+  await vi.advanceTimersByTimeAsync(7999);
+  expect(states.at(-1)?.busy).toBe(true);
+  await vi.advanceTimersByTimeAsync(1);
+  await pending;
+  expect(states.at(-1)?.busy).toBe(false);
+  expect(states.at(-1)?.error).not.toBe("");
+  await vi.advanceTimersByTimeAsync(12_000);
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  fetcher.mockResolvedValueOnce(Response.json({ room: null }));
+  await client.run({ type: "refresh" });
+  const count = states.length;
+  release(Response.json({ room }));
+  await Promise.resolve();
+  expect(states).toHaveLength(count);
+  expect(states.at(-1)?.room).toBeNull();
+  client.dispose();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("reconciles a timed-out rename with a new transport and no mutation replay", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("location", new URL("https://example.test/"));
+  vi.stubGlobal("window", new EventTarget());
+  const session = { nickname: "A", nicknameVersion: 0, sessionId: "session" };
+  const signals: AbortSignal[] = [];
+  const requests: unknown[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((_path: string, init: RequestInit) => {
+      signals.push(init.signal as AbortSignal);
+      requests.push(JSON.parse(init.body as string));
+      if (signals.length === 3) return new Promise<Response>(() => {});
+      return Promise.resolve(
+        Response.json(
+          signals.length === 1
+            ? session
+            : signals.length === 2
+              ? { room: null }
+              : { ...session, nickname: "B", nicknameVersion: 1 },
+        ),
+      );
+    }),
+  );
+  const states: State[] = [];
+  const client = createClient((state) => states.push(state));
+  await client.start();
+  const pending = client.run({ type: "rename", nickname: "B" });
+  await vi.advanceTimersByTimeAsync(8000);
+  await pending;
+  expect(signals).toHaveLength(4);
+  expect(signals[2].aborted).toBe(true);
+  expect(signals[3].aborted).toBe(false);
+  expect(signals[3]).not.toBe(signals[2]);
+  expect(requests.slice(2)).toEqual([
+    { type: "rename", sessionId: "session", nickname: "B", nicknameVersion: 0 },
+    { type: "resume" },
+  ]);
+  expect(states.at(-1)?.session?.nickname).toBe("B");
+  expect(states.at(-1)?.busy).toBe(false);
+  client.dispose();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("forwards cancellation to a stalled transport and removes its deadline", async () => {
+  vi.useFakeTimers();
+  const controller = new AbortController();
+  let transport!: AbortSignal;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((_path: string, init: RequestInit) => {
+      transport = init.signal as AbortSignal;
+      return new Promise<Response>(() => {});
+    }),
+  );
+  const pending = post("/api/session", {}, controller.signal).catch((error: unknown) => error);
+  expect(transport).not.toBe(controller.signal);
+  controller.abort();
+  expect(transport.aborted).toBe(true);
+  expect(await pending).toBe(controller.signal.reason);
+  expect(vi.getTimerCount()).toBe(0);
+  const fetcher = vi.mocked(fetch);
+  await expect(post("/api/session", {}, controller.signal)).rejects.toBe(controller.signal.reason);
+  expect(fetcher).toHaveBeenCalledOnce();
+});
+
+it("preserves HTTP statuses and exposes the original 503 JSON without changing the response", async () => {
+  vi.useFakeTimers();
+  const signal = new AbortController().signal;
+  for (const status of [401, 403, 409, 500, 503]) {
+    const response = Response.json({ error: "capacity" }, { status, headers: { "x-test": "yes" } });
+    const json = response.json;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => response),
+    );
+    const result = await post("/api/session", {}, signal).catch((error: unknown) => error);
+    expect(result).toBeInstanceOf(Response);
+    if (!(result instanceof Response)) throw new Error("Expected an HTTP response");
+    expect(result.status).toBe(status);
+    expect(result.headers.get("x-test")).toBe("yes");
+    expect(response.json).toBe(json);
+    if (status === 503) expect(result).not.toBe(response);
+    else expect(result).toBe(response);
+    expect(await result.json()).toEqual({ error: "capacity" });
+  }
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("keeps a 503 response when its JSON is malformed", async () => {
+  const response = new Response("{", { status: 503 });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => response),
+  );
+  const result = await post("/api/room", {}, new AbortController().signal).catch(
+    (error: unknown) => error,
+  );
+  expect(result).toBeInstanceOf(Response);
+  if (!(result instanceof Response)) throw new Error("Expected an HTTP response");
+  expect(result.status).toBe(503);
+  await expect(result.json()).rejects.toThrow();
+});
+
+it.each(["deadline", "cancel"] as const)(
+  "bounds a stalled 503 body on %s without modifying the response",
+  async (ending) => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    let transport!: AbortSignal;
+    const response = new Response(new ReadableStream<Uint8Array>({}), { status: 503 });
+    const json = response.json;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_path: string, init: RequestInit) => {
+        transport = init.signal as AbortSignal;
+        return response;
+      }),
+    );
+    const pending = post("/api/room", {}, controller.signal).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(1);
+    if (ending === "deadline") await vi.advanceTimersByTimeAsync(7999);
+    else controller.abort();
+    const result = await pending;
+    expect(transport.aborted).toBe(true);
+    expect(response.json).toBe(json);
+    if (ending === "cancel") expect(result).toBe(controller.signal.reason);
+    else {
+      expect(controller.signal.aborted).toBe(false);
+      expect(result).toBeInstanceOf(Response);
+      if (!(result instanceof Response)) throw new Error("Expected an HTTP response");
+      expect(result.status).toBe(503);
+      await expect(result.json()).rejects.toThrow();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
+it("keeps the shorter rematch deadline for a stalled transport", async () => {
+  vi.useFakeTimers();
+  let transport!: AbortSignal;
+  const fetcher = vi.fn((_path: string, init: RequestInit) => {
+    transport = init.signal as AbortSignal;
+    return new Promise<Response>(() => {});
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const show = vi.fn();
+  const rematch = createRematch(
+    room.roomId,
+    {
+      send: (choice, signal) => post("/api/room", { choice }, signal),
+      show,
+      start: vi.fn(),
+      unauthorized: vi.fn(),
+      leave: vi.fn(),
+    },
+    { status: "open", mode: "deathmatch", deadline: Date.now() + 60_000 },
+  );
+  const pending = rematch.respond("accept");
+  await vi.advanceTimersByTimeAsync(3999);
+  expect(show.mock.lastCall?.[1]).toBe(true);
+  await vi.advanceTimersByTimeAsync(1);
+  await pending;
+  expect(transport.aborted).toBe(true);
+  expect(show.mock.lastCall?.[0].status).toBe("unavailable");
+  expect(show.mock.lastCall?.[1]).toBe(false);
+  expect(fetcher).toHaveBeenCalledOnce();
+  rematch.dispose();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("does not limit the human passkey wait between HTTP requests", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("location", new URL("http://localhost:8787/"));
+  vi.stubGlobal("window", new EventTarget());
+  class PublicKey {
+    static parseCreationOptionsFromJSON(options: unknown) {
+      return options;
+    }
+    static parseRequestOptionsFromJSON(options: unknown) {
+      return options;
+    }
+    toJSON() {
+      return { type: "public-key" };
+    }
+  }
+  vi.stubGlobal("PublicKeyCredential", PublicKey);
+  let finish!: (credential: PublicKey) => void;
+  vi.stubGlobal("navigator", {
+    credentials: {
+      create: () => new Promise<PublicKey>((resolve) => (finish = resolve)),
+      get: async () => new PublicKey(),
+    },
+  });
+  const session = { nickname: "A", nicknameVersion: 0, sessionId: "old" };
+  const replies = [
+    session,
+    { room: null },
+    { challenge: "challenge" },
+    { ...session, sessionId: "new", registered: true },
+    { room: null },
+  ];
+  const fetcher = vi.fn(async () => Response.json(replies.shift()));
+  vi.stubGlobal("fetch", fetcher);
+  const states: State[] = [];
+  const client = createClient((state) => states.push(state));
+  await client.start();
+  const pending = client.run({ type: "registerPasskey" });
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(states.at(-1)?.busy).toBe(true);
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  finish(new PublicKey());
+  await pending;
+  expect(states.at(-1)?.session?.sessionId).toBe("new");
+  expect(states.at(-1)?.busy).toBe(false);
+  client.dispose();
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 it("ends passkey foreground work before the session refresh starts", async () => {

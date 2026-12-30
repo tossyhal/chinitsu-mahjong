@@ -102,6 +102,9 @@ select {
   background: #ffdc88;
   border-radius: 6px;
 }
+.app-table:has(.board-surrender-confirm) .app-reconnect {
+  visibility: hidden;
+}
 .app-reconnect button {
   margin-left: 0.5rem;
   min-height: 44px;

@@ -30,6 +30,14 @@ impl.Bind(ref.requirement("t11")) {
     unverified = [impl.Gap { reason = "応答も切断通知も届かないままの回線障害や、実機での再読み込みは未検証。" }]
 }
 
+impl.Bind(ref.requirement("t10")) {
+    verified_by = [impl.file("src/client.test.tsx", "Keep automatic invite startup and concurrent invite lookup generation-guarded.")]
+}
+
+impl.Bind(ref.requirement("t11")) {
+    verified_by = [impl.file("src/client.test.tsx", "Recheck silent sockets and stalled operations only after an explicit update.")]
+}
+
 impl.Bind(ref.requirement("t13")) {
     verified_by = [impl.file("src/client.test.tsx", "名前変更は現セッションで成功したときだけ反映し、別タブでの変更後は本人の席と表示名を合わせる。パスキー未登録のゲストも有効なセッションで招待URLを開くと、待機中・対戦中の本人の席へ復帰する。")]
 }

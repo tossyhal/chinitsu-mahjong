@@ -12,6 +12,10 @@ impl.Bind(ref.component("client")) {
     verified_by = [impl.file("src/board/channel.test.tsx", "模擬ソケットで確定、再同期、再送、失効と不正形式を検証する。")]
 }
 
+impl.Bind(ref.component("client")) {
+    verified_by = [impl.file("src/client.test.tsx", "Exercise stalled operations and explicit resynchronization with synthetic sockets.")]
+}
+
 impl.Bind(ref.invariant("no_hints")) {
     verified_by = [impl.file("src/board/channel.test.tsx", "3種の槓を含め、異なる本人の牌で確定前に通信せず、確定と復帰時の送信内容・回数を比較する。")]
 }
@@ -29,4 +33,12 @@ impl.Bind(ref.requirement("t14")) {
 impl.Bind(ref.requirement("t17")) {
     verified_by = [impl.file("src/board/channel.test.tsx", "新旧接続の遅着・世代・失効・再送時の対戦、局、受付の照合を確認する。")]
     unverified = [impl.Gap { reason = "卓の認証済み世代更新、端末引き継ぎと実通信の競合は未検証。" }]
+}
+
+impl.Bind(ref.requirement("t14")) {
+    verified_by = [impl.file("src/client.test.tsx", "Expose the existing update control for a stalled action and hide the board while resynchronizing.")]
+}
+
+impl.Bind(ref.requirement("t17")) {
+    verified_by = [impl.file("src/client.test.tsx", "Check manual recovery, stale messages, generation and acknowledged receipts without replay.")]
 }
