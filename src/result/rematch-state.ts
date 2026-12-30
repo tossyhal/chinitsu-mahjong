@@ -13,6 +13,7 @@ export type RematchView = {
   mode: GameMode | null;
   deadline: number | null;
   elapsedDeadline?: number;
+  serverDeadline?: number;
   returning?: boolean;
   recheck?: boolean;
 };
@@ -54,6 +55,7 @@ export function readOffer({ rematch, serverNow }: Reply, previousRoom: string): 
     mode,
     deadline: Date.now() + remaining,
     elapsedDeadline: performance.now() + remaining,
+    serverDeadline: expiresAt,
   };
 }
 
@@ -89,6 +91,7 @@ export function createRematch(previousRoom: string, handlers: Handlers, initial?
   // 再読み込み後の最初の照会では、直前の端末が同意済みかまだ分からない。
   let checkUntil = (initialUntil ?? now) + settlementMs;
   let knownUntil = initialUntil;
+  let knownServerDeadline = initial?.serverDeadline;
   let autoUntil = initialUntil === null ? null : checkUntil;
 
   function cancel() {
@@ -201,12 +204,28 @@ export function createRematch(previousRoom: string, handlers: Handlers, initial?
             stopForRecheck();
             return;
           }
+          const firstDeadline = knownUntil === null;
           knownUntil = Math.min(knownUntil ?? Infinity, next.elapsedDeadline);
-          next = { ...next, elapsedDeadline: knownUntil };
-          autoUntil = knownUntil + settlementMs;
+          if (next.serverDeadline !== undefined)
+            knownServerDeadline = Math.min(knownServerDeadline ?? Infinity, next.serverDeadline);
+          next = { ...next, elapsedDeadline: knownUntil, serverDeadline: knownServerDeadline };
+          autoUntil = firstDeadline
+            ? knownUntil + settlementMs
+            : Math.min(autoUntil ?? Infinity, knownUntil + settlementMs);
           checkUntil = autoUntil;
         } else if (next.status === "expired") {
-          autoUntil ??= checkUntil;
+          if (knownServerDeadline !== undefined) {
+            const now = performance.now();
+            const remaining = knownServerDeadline - (data.serverNow as number);
+            knownUntil = Math.min(knownUntil ?? Infinity, now + remaining);
+            autoUntil = Math.min(
+              autoUntil ?? Infinity,
+              now + Math.max(0, remaining + settlementMs),
+            );
+            checkUntil = Math.min(checkUntil, autoUntil);
+          } else {
+            autoUntil ??= checkUntil;
+          }
         }
         if (next.status === "expired" && performance.now() < checkUntil) {
           view = { ...view, status: "checking", deadline: null, returning: leaving };
