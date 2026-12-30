@@ -101,6 +101,6 @@ export async function verifyGuest(request: Request, env: AbuseEnv): Promise<Resp
   } catch {
     return failure(503);
   } finally {
-    clearTimeout(timeout);
+    if (timeout !== undefined) clearTimeout(timeout);
   }
 }
