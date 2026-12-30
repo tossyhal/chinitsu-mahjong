@@ -276,7 +276,7 @@ export function Board(props: {
         )
           cancelButton.focus();
       });
-    } else if (!draft) {
+    } else if (!draft || draft.action === "draw" || draft.action === "discard") {
       focusOrigin = undefined;
     }
   }
@@ -620,8 +620,12 @@ export function Board(props: {
                           <button
                             type="button"
                             disabled={state().sent || !allowed()[action]}
-                            onClick={() =>
-                              dispatchFrom(epoch, { type: "action", key: renderKey, action })
+                            onClick={(event) =>
+                              dispatchFrom(
+                                epoch,
+                                { type: "action", key: renderKey, action },
+                                event.currentTarget,
+                              )
                             }
                           >
                             {label}
