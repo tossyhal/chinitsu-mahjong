@@ -609,7 +609,13 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     const link: Attachment = { ...identity, seat, generation: current + 1, windowAt: at, count: 0 };
     let notice: Notice | null = null;
     if (hand) {
-      const checked = await this.reconcileSockets(hand, at);
+      let checked: Hand;
+      try {
+        checked = await this.reconcileSockets(hand, at);
+      } catch {
+        // Do not repeat a failed initial reconciliation in the fetch recovery catch.
+        return blocked(503);
+      }
       let result;
       try {
         result = await this.flow.presence(checked, at, { seat, generation: current }, "reconnect");
