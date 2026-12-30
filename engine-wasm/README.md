@@ -4,7 +4,7 @@
 
 ## 呼び出し
 
-`src/bridge.ts` は Node 固有の API を使いません。事前にロードした `WebAssembly.Module` を渡し、戻り値をサーバー内だけで使います。Node 24 とローカルの `cf dev` で検証します。実デプロイは未検証です。
+`src/bridge.ts` は Node 固有の API を使いません。事前にロードした `WebAssembly.Module` を渡し、戻り値をサーバー内だけで使います。Node 24 とローカルの `cf dev` で検証します。2026-12-30（JST）に `main`（`37e846b`）から公開したゲスト専用公開β（v7）で基本到達は確認済みですが、本番での友人対戦や実機・実回線での性能は未検証です。
 
 ```js
 import { createRoundEngine } from "./engine-wasm/src/bridge.ts";
