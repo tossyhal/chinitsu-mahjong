@@ -19,7 +19,7 @@ impl.Bind(ref.component("accounts").operation("authorize")) {
 }
 
 impl.Bind(ref.component("client")) {
-    code = [impl.symbol("PasskeyManagementPanel", "src/lobby/Lobby.tsx")]
+    code = [impl.symbol("PasskeyManagementPanel", "src/lobby/AccountPanels.tsx")]
     verified_by = [impl.file("src/lobby/PasskeyManagement.test.tsx", "登録番号の一覧、確認・取消と古い画面の操作拒否を検査する。")]
 }
 

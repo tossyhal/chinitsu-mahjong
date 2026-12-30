@@ -1,4 +1,7 @@
-import { createComputed, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
+import { createComputed, createSignal, Match, onCleanup, Show, Switch } from "solid-js";
+import { modeLabels } from "../modes";
+import { AccountDeletionForm } from "./AccountDeletionForm";
+import { PasskeyConfirmationForm, PasskeyManagementPanel, RenameForm } from "./AccountPanels";
 import { InputSettings } from "./InputSettings";
 import {
   initialInteraction,
@@ -15,17 +18,13 @@ import { Statistics } from "./StatisticsPanel";
 import { verifyGuest } from "./turnstile";
 import "./lobby.css";
 
+export { AccountDeletionForm } from "./AccountDeletionForm";
+export { PasskeyConfirmationForm, PasskeyManagementPanel, RenameForm } from "./AccountPanels";
 export type { LobbyCommand, LobbyProps, RoomView } from "./protocol";
 
 export function invitationUrl(origin: string, token: string): string {
   return `${origin}/#invite=${token}`;
 }
-
-const modeLabels: Record<GameMode, string> = {
-  deathmatch: "デスマッチ",
-  east: "東風戦",
-  half: "半荘戦",
-};
 
 const modeDescriptions: Record<GameMode, string> = {
   deathmatch: "いずれかが飛ぶまで続行。降参・切断や局間の合意でも終了します。",
@@ -46,246 +45,6 @@ function Rules(props: { mode: GameMode }) {
 
 function expiresAt(value: number): string {
   return new Date(value).toLocaleString("ja-JP");
-}
-
-export function RenameForm(props: {
-  nickname: string;
-  invalid: boolean;
-  disabled: boolean;
-  onEdit: (nickname: string) => void;
-  onSave: () => void;
-  onCancel: () => void;
-}) {
-  return (
-    <section class="lobby-section" aria-labelledby="rename-heading">
-      <h2 id="rename-heading">名前を変更</h2>
-      <form
-        novalidate
-        onSubmit={(event) => {
-          event.preventDefault();
-          props.onSave();
-        }}
-      >
-        <label for="lobby-rename">ニックネーム</label>
-        <p id="lobby-rename-hint" class="lobby-hint">
-          1〜12文字。ほかの人と同じ名前も使えます。
-        </p>
-        <input
-          id="lobby-rename"
-          autocomplete="nickname"
-          value={props.nickname}
-          aria-invalid={props.invalid}
-          aria-describedby="lobby-rename-hint lobby-rename-error"
-          disabled={props.disabled}
-          onInput={(event) => props.onEdit(event.currentTarget.value)}
-        />
-        <p id="lobby-rename-error" class="lobby-error" aria-live="polite">
-          {props.invalid ? "表示できる文字を1〜12文字で入力してください。" : ""}
-        </p>
-        <div class="lobby-actions">
-          <button type="button" disabled={props.disabled} onClick={props.onCancel}>
-            取消
-          </button>
-          <button type="submit" disabled={props.disabled}>
-            保存
-          </button>
-        </div>
-      </form>
-    </section>
-  );
-}
-
-export function PasskeyConfirmationForm(props: {
-  type: "registerPasskey" | "loginPasskey";
-  registered: boolean;
-  disabled: boolean;
-  onRegisterInstead: () => void;
-  onConfirm: () => void;
-  onCancel: () => void;
-}) {
-  return (
-    <section class="lobby-section" aria-labelledby="passkey-heading">
-      <h2 id="passkey-heading">
-        {props.type === "registerPasskey" ? "パスキーを登録" : "アカウントの切り替え"}
-      </h2>
-      <div class="lobby-confirm" role="group" aria-label="操作の確認">
-        <Switch>
-          <Match when={props.type === "registerPasskey"}>
-            <p>
-              すべてのパスキーを失うとログインや再認証ができません。予備のパスキーも登録しておいてください。
-            </p>
-          </Match>
-          <Match when={props.type === "loginPasskey"}>
-            <p>現在のアカウントの戦績は移動・統合されません。</p>
-            <Show when={!props.registered}>
-              <p>パスキー未登録のゲストには戻れなくなる場合があります。</p>
-            </Show>
-          </Match>
-        </Switch>
-        <div class="lobby-actions">
-          <button type="button" disabled={props.disabled} onClick={props.onCancel}>
-            取消
-          </button>
-          <Show when={props.type === "loginPasskey" && !props.registered}>
-            <button type="button" disabled={props.disabled} onClick={props.onRegisterInstead}>
-              今のゲストに登録して残す
-            </button>
-          </Show>
-          <button type="button" disabled={props.disabled} onClick={props.onConfirm}>
-            {props.type === "registerPasskey" ? "登録を確定" : "了承して切り替える"}
-          </button>
-        </div>
-      </div>
-    </section>
-  );
-}
-
-export function AccountDeletionForm(props: {
-  nickname: string;
-  registered: boolean;
-  passkeysAvailable: boolean;
-  disabled: boolean;
-  pending?: boolean;
-  onConfirm: () => void;
-  onCancel: () => void;
-}) {
-  return (
-    <section class="lobby-section" aria-labelledby="account-deletion-heading">
-      <h2 id="account-deletion-heading">
-        {props.pending ? "アカウントの削除を申請" : "アカウントを削除"}
-      </h2>
-      <div class="lobby-confirm" role="group" aria-label="操作の確認">
-        <p>
-          <strong>{props.nickname}</strong>
-          {props.pending ? " のアカウントの削除を申請します。" : " のアカウントを削除します。"}
-        </p>
-        <Show
-          when={props.pending}
-          fallback={
-            <p>
-              本人の戦績と登録情報、セッションは削除され、アプリから復元できません。相手の集計は残ります。
-            </p>
-          }
-        >
-          <p>
-            申請を受け付けるとゲーム側のパスキー登録とセッションを削除し、ログインできなくなります。戦績の反映後に本人のアカウントと戦績を削除します。アプリからは復元できません。相手の集計は残ります。
-          </p>
-        </Show>
-        <p>
-          {props.pending
-            ? "端末の設定や端末・同期先に保存されたパスキーは削除されません。"
-            : "端末の設定や保存済みのパスキーは削除されません。"}
-        </p>
-        <p>
-          アプリから削除しても、事業者のバックアップにはデータが残る場合があります。Cloudflareの無料プランで復元できる期間は、アカウント用のデータベースで7日、卓の保存データで30日です。
-        </p>
-        <Show when={props.registered} fallback={<p>ゲストの削除にパスキーは不要です。</p>}>
-          <p>
-            {props.pending
-              ? "登録済みのため、申請には既存のパスキーによる本人確認が必要です（再認証）。"
-              : "登録済みのため、削除には既存のパスキーによる本人確認が必要です。"}
-          </p>
-          <Show when={!props.passkeysAvailable}>
-            <p>このブラウザではパスキーによる本人確認ができません。</p>
-          </Show>
-        </Show>
-        <div class="lobby-actions">
-          <button type="button" disabled={props.disabled} onClick={props.onCancel}>
-            取消
-          </button>
-          <button
-            type="button"
-            disabled={props.disabled || (props.registered && !props.passkeysAvailable)}
-            onClick={props.onConfirm}
-          >
-            {props.pending ? "削除を申請する" : "削除を確定"}
-          </button>
-        </div>
-      </div>
-    </section>
-  );
-}
-
-export function PasskeyManagementPanel(props: {
-  slots: readonly number[];
-  confirmation: ManagedPasskeyConfirmation | null;
-  disabled: boolean;
-  onAdd: () => void;
-  onRemove: (slot: number) => void;
-  onConfirm: (key: object) => void;
-  onCancel: (key: object) => void;
-  onClose: () => void;
-}) {
-  const blocked = () => props.disabled || props.confirmation !== null;
-  return (
-    <section class="lobby-section" aria-labelledby="passkey-management-heading">
-      <h2 id="passkey-management-heading">パスキーの管理</h2>
-      <p>登録済み {props.slots.length}本（最大8本）</p>
-      <Show when={props.slots.length > 0} fallback={<p>登録済みのパスキーがありません。</p>}>
-        <ul class="lobby-players" aria-label="登録済みのパスキー">
-          <For each={props.slots}>
-            {(slot) => (
-              <li>
-                <span>登録番号 {slot}</span>
-                <button
-                  type="button"
-                  disabled={blocked() || props.slots.length <= 1}
-                  onClick={() => props.onRemove(slot)}
-                >
-                  登録番号{slot}を削除
-                </button>
-              </li>
-            )}
-          </For>
-        </ul>
-      </Show>
-      <p class="lobby-hint">最後の1本は削除できません。</p>
-      <div class="lobby-actions">
-        <button
-          type="button"
-          disabled={blocked() || props.slots.length < 1 || props.slots.length >= 8}
-          onClick={props.onAdd}
-        >
-          予備のパスキーを追加
-        </button>
-        <button type="button" disabled={blocked()} onClick={props.onClose}>
-          閉じる
-        </button>
-      </div>
-      <Show when={props.confirmation} keyed>
-        {(confirmation) => (
-          <div class="lobby-confirm" role="group" aria-label="操作の確認">
-            <Show
-              when={confirmation.type === "removePasskey"}
-              fallback={<p>既存のパスキーで再認証してから、予備のパスキーを登録します。</p>}
-            >
-              <p>
-                登録番号 {confirmation.type === "removePasskey" ? confirmation.slot : ""}
-                をサービスから削除します。端末のパスキーは削除されません。
-              </p>
-              <p>残すパスキーのうち1本で再認証します。</p>
-            </Show>
-            <div class="lobby-actions">
-              <button
-                type="button"
-                disabled={props.disabled}
-                onClick={() => props.onCancel(confirmation.key)}
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={props.disabled}
-                onClick={() => props.onConfirm(confirmation.key)}
-              >
-                {confirmation.type === "addPasskey" ? "追加を確定" : "削除を確定"}
-              </button>
-            </div>
-          </div>
-        )}
-      </Show>
-    </section>
-  );
 }
 
 export function Lobby(props: LobbyProps) {
@@ -913,13 +672,13 @@ export function Lobby(props: LobbyProps) {
                   onChange={(event) => setMode(event.currentTarget.value as GameMode)}
                 >
                   <option value="deathmatch" selected={mode() === "deathmatch"}>
-                    デスマッチ
+                    {modeLabels.deathmatch}
                   </option>
                   <option value="east" selected={mode() === "east"}>
-                    東風戦
+                    {modeLabels.east}
                   </option>
                   <option value="half" selected={mode() === "half"}>
-                    半荘戦
+                    {modeLabels.half}
                   </option>
                 </select>
                 <Rules mode={mode()} />

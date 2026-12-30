@@ -1,4 +1,5 @@
 import { For, Show } from "solid-js";
+import { modeLabels } from "../modes";
 import { summarize, type StatisticsRecord, type StatisticsState } from "./statistics";
 
 function number(value: number) {
@@ -74,9 +75,9 @@ export function Statistics(props: {
               <For
                 each={
                   [
-                    { key: "deathmatch", label: "デスマッチ" },
-                    { key: "east", label: "東風戦" },
-                    { key: "half", label: "半荘戦" },
+                    { key: "deathmatch", label: modeLabels.deathmatch },
+                    { key: "east", label: modeLabels.east },
+                    { key: "half", label: modeLabels.half },
                   ] as const
                 }
               >

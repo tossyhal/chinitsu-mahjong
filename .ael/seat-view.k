@@ -7,8 +7,15 @@ impl.Bind(ref.component("table")) {
 
 impl.Bind(ref.component("table").operation("render_seat")) {
     code = [impl.symbol("seatView", "worker/table/seat-view.ts")]
-    verified_by = [impl.file("worker/table/seat-view.test.ts", "T01〜T04・T12：本人だけの実牌ID、公開局面、未精算流局と精算後の開示を両席で照合する。")]
+    verified_by = [
+        impl.file("worker/table/seat-view.test.ts", "T01〜T04・T12：本人だけの実牌ID、公開局面、未精算流局と精算後の開示を両席で照合する。"),
+        impl.file("worker/seat-protocol.test.ts", "Projects both seats and delivers the active seat's snapshot to the client channel."),
+    ]
     unverified = [impl.Gap { reason = "保存後の通知、差分生成、再接続時の復元、エラー応答とログは実際の卓では未試験。" }]
+}
+
+impl.Bind(ref.component("table").operation("accept")) {
+    verified_by = [impl.file("worker/seat-protocol.test.ts", "Accepts the client's confirmed discard once and rejects stale, unauthorized and conflicting requests.")]
 }
 
 impl.Bind(ref.invariant("no_hints")) {
@@ -36,6 +43,9 @@ impl.Bind(ref.requirement("t19")) {
 }
 
 impl.Bind(ref.requirement("t12")) {
-    verified_by = [impl.file("worker/table/seat-view.test.ts", "未知の属性、手出し・選択順の非開示と不正入力の拒否を席別表示関数で検証する。")]
+    verified_by = [
+        impl.file("worker/table/seat-view.test.ts", "未知の属性、手出し・選択順の非開示と不正入力の拒否を席別表示関数で検証する。"),
+        impl.file("worker/seat-protocol.test.ts", "Checks private projections and invalid or duplicate receipts; the discard traverses an in-memory channel."),
+    ]
     unverified = [impl.Gap { reason = "認証済みの接続、送信・差分・再送、障害復旧やログを含む実通信は未試験。" }]
 }

@@ -4,6 +4,9 @@ import ael.ref
 impl.Bind(ref.component("client")) {
     code = [
         impl.symbol("Board", "src/board/Board.tsx")
+        impl.symbol("Settlement", "src/board/Settlement.tsx")
+        impl.symbol("ReadonlyTile", "src/board/BoardTiles.tsx")
+        impl.symbol("Melds", "src/board/BoardTiles.tsx")
         impl.file("src/board/protocol.ts", "席別の表示と確定入力の公開形式。")
         impl.file("src/board/interaction.ts", "公開条件による受付、未確定の選択と重複操作の抑止。")
         impl.file("src/board/gesture.ts", "宣言の長押し、ダブルタップと中断。")

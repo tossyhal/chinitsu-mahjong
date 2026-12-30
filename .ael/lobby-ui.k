@@ -4,7 +4,8 @@ import ael.ref
 impl.Bind(ref.component("client")) {
     code = [
         impl.symbol("Lobby", "src/lobby/Lobby.tsx")
-        impl.symbol("RenameForm", "src/lobby/Lobby.tsx")
+        impl.symbol("RenameForm", "src/lobby/AccountPanels.tsx")
+        impl.symbol("modeLabels", "src/modes.ts")
         impl.file("src/input-settings.ts", "端末の設定を検証して読み書きし、保存済みの値をタブごとに保持する。")
         impl.file("src/lobby/InputSettings.tsx", "対局前の操作設定を編集し、明示的に保存する。")
         impl.file("src/lobby/protocol.ts", "ロビーの表示状態と親に渡すコマンドの形式。")
