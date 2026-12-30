@@ -4,7 +4,7 @@ import ael.impl
 impl.Bind(ref.component("table")) {
     owns = [impl.glob("worker/table/round-actions.ts"), impl.glob("worker/table/tile-ids.ts")]
     code = [impl.symbol("validTileIds", "worker/table/tile-ids.ts")]
-    verified_by = [impl.file("worker/table/tile-ids.test.ts", "Checks shared opaque tile ID validation and caller errors.")]
+    verified_by = [impl.file("worker/table/tile-ids.test.ts", "共通の実牌ID検証と各呼び出し元のエラー順序を検査する。")]
 }
 
 impl.Bind(ref.component("table").operation("accept")) {

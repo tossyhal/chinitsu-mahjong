@@ -9,7 +9,7 @@ impl.Bind(ref.component("table")) {
     ]
     verified_by = [
         impl.file("worker/table/hand-storage.test.ts", "Node SQLite で現局の一行保存、20回の二段保存の更新行数と物理予約の再利用を確認する。")
-        impl.file("worker/table/hand-snapshot.test.ts", "Verify legacy snapshots and independent receipt and replay histories.")
+        impl.file("worker/table/hand-snapshot.test.ts", "旧形式スナップショットの読み込みと、受付履歴と再生履歴の独立性を検査する。")
     ]
 }
 

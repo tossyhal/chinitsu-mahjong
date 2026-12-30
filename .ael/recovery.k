@@ -17,7 +17,7 @@ impl.Bind(ref.component("gateway")) {
 impl.Bind(ref.component("table")) {
     owns = [impl.glob("worker/table/hand-recovery.ts")]
     code = [impl.symbol("resumeHand", "worker/table/hand-recovery.ts")]
-    verified_by = [impl.file("worker/table/hand-recovery.test.ts", "Verify recovery order, inspection, and failure boundaries.")]
+    verified_by = [impl.file("worker/table/hand-recovery.test.ts", "復旧の実行順、独立照合と失敗時の境界を検査する。")]
 }
 
 impl.Bind(ref.flow("recovery")) {
@@ -30,7 +30,7 @@ impl.Bind(ref.flow("recovery")) {
     ]
     verified_by = [
         impl.file("tests/table.test.mjs", "ローカルのscheduledから卓を呼び、戦績と無効通知を再送する。")
-        impl.file("worker/table/hand-recovery.test.ts", "Verify recovery order, inspection, and failure boundaries.")
+        impl.file("worker/table/hand-recovery.test.ts", "復旧の実行順、独立照合と失敗時の境界を検査する。")
     ]
 }
 
