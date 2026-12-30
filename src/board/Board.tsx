@@ -11,6 +11,7 @@ import {
   initialInteraction,
   permissions,
   selectionCount,
+  sendConfirmation,
   transition,
   type Event,
 } from "./interaction";
@@ -201,7 +202,8 @@ export function Board(props: {
   function dispatch(event: Event) {
     gesture.cancel();
     const result = transition(state(), event, props.snapshot, props.connected, settings);
-    if (!result.effect) {
+    const effect = result.effect;
+    if (!effect) {
       setState(result.state);
       return;
     }
@@ -217,19 +219,21 @@ export function Board(props: {
     if (!decision) return;
     setState({ ...result.state, operationId });
     setError("");
-    try {
-      props.onConfirm({
-        matchId: props.snapshot.matchId,
-        handId: props.snapshot.handId,
-        version: props.snapshot.version,
-        receiptId: decision.receiptId,
-        operationId,
-        action: result.effect.action,
-        tileIds: result.effect.tileIds,
-      });
-    } catch {
-      setError("操作を送信できませんでした。接続と受付状況を確認してください。");
-    }
+    sendConfirmation({
+      operationId,
+      setState,
+      setError,
+      confirm: () =>
+        props.onConfirm({
+          matchId: props.snapshot.matchId,
+          handId: props.snapshot.handId,
+          version: props.snapshot.version,
+          receiptId: decision.receiptId,
+          operationId,
+          action: effect.action,
+          tileIds: effect.tileIds,
+        }),
+    });
   }
 
   function dispatchFrom(

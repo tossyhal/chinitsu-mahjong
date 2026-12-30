@@ -325,7 +325,7 @@
           "content_hash": "11af22e77d5f05a79b52f22b92d102bb22f0a08f3212e6c5588abcb20153f896"
         },
         "src/board/surrender-channel.test.tsx": {
-          "content_hash": "c629fdb229c0c5078655c43614395185a84e6b6ba76921c17bd3a74566cd6880"
+          "content_hash": "cf06320fb0adfbb984639c1e8e1093485e7bd16cc3fd101e9f95e73a36b533e6"
         },
         "src/client.test.tsx": {
           "content_hash": "5cc080b043b8bbb52015ed0283f0c79bdb3bfd155b3d2f6d83785a193c4c5c09"
@@ -1005,7 +1005,7 @@
           "content_hash": "156c5794500fc47d783a167dad76a573c8af2719c20414ac98adc2a053cfb27d"
         },
         "src/board/surrender-channel.test.tsx": {
-          "content_hash": "c629fdb229c0c5078655c43614395185a84e6b6ba76921c17bd3a74566cd6880"
+          "content_hash": "cf06320fb0adfbb984639c1e8e1093485e7bd16cc3fd101e9f95e73a36b533e6"
         },
         "src/client-lifecycle.test.tsx": {
           "content_hash": "cbbca907538119801760286ec161b894fe9fee99287a9d11c9975b71521fec19"

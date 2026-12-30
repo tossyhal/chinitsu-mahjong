@@ -1,5 +1,13 @@
 import { expect, it, vi } from "vitest";
 import { createBoardChannel } from "./channel";
+import {
+  decisionKey,
+  initialInteraction,
+  sendConfirmation,
+  transition,
+  type Event,
+  type Interaction,
+} from "./interaction";
 import type { BoardSnapshot, ConfirmedInput } from "./protocol";
 
 class Socket extends EventTarget {
@@ -309,6 +317,318 @@ function interval(): BoardSnapshot {
     },
   };
 }
+
+function step(state: Interaction, board: BoardSnapshot, event: Event, connected = true) {
+  return transition(state, event, board, connected);
+}
+
+function sentDiscard(board: BoardSnapshot): Interaction {
+  const key = decisionKey(board);
+  const event = { type: "tile", key, id: "drawn" } as const;
+  const first = step(initialInteraction, board, event);
+  const second = step(first.state, board, event);
+  expect(second.effect).toEqual({ action: { type: "discard" }, tileIds: ["drawn"] });
+  return { ...second.state, operationId: "operation-1" };
+}
+
+it.each([true, undefined])(
+  "keeps a confirmation pending when its callback returns %s",
+  (result) => {
+    const board = snapshot();
+    let state = sentDiscard(board);
+    let error = "";
+    sendConfirmation({
+      operationId: "operation-1",
+      confirm: () => result,
+      setState: (update) => (state = update(state)),
+      setError: (message) => (error = message),
+    });
+    expect(state.sent).toBe(true);
+    expect(state.operationId).toBe("operation-1");
+    expect(error).toBe("");
+    expect(
+      step(state, board, { type: "tile", key: decisionKey(board), id: "drawn" }).effect,
+    ).toBeUndefined();
+  },
+);
+
+it("observes false through the existing void-typed confirmation callback", () => {
+  let state = sentDiscard(snapshot());
+  let error = "";
+  const onConfirm: (request: ConfirmedInput) => void = () => false;
+  sendConfirmation({
+    operationId: "operation-1",
+    confirm: () => onConfirm(input()),
+    setState: (update) => (state = update(state)),
+    setError: (message) => (error = message),
+  });
+  expect(state).toMatchObject({ sent: false, sentAction: null, operationId: null });
+  expect(error).toContain("操作を送信できませんでした");
+});
+
+it("keeps an ambiguous throwing confirmation pending and reports that its result is unknown", () => {
+  const board = snapshot();
+  let state = sentDiscard(board);
+  let error = "";
+  sendConfirmation({
+    operationId: "operation-1",
+    confirm: () => {
+      throw new Error("unknown outcome");
+    },
+    setState: (update) => (state = update(state)),
+    setError: (message) => (error = message),
+  });
+  expect(state.sent).toBe(true);
+  expect(state.operationId).toBe("operation-1");
+  expect(error).toContain("送信結果を確認できません");
+  expect(
+    step(state, board, { type: "tile", key: decisionKey(board), id: "drawn" }).effect,
+  ).toBeUndefined();
+});
+
+it("does not overwrite a newer confirmed operation when the previous callback returns false", () => {
+  const board = snapshot();
+  let state = sentDiscard(board);
+  let newer: Interaction | undefined;
+  let error = "";
+  sendConfirmation({
+    operationId: "operation-1",
+    confirm: () => {
+      const nextBoard = { ...board, version: board.version + 1 };
+      const result = transition(
+        state,
+        { type: "tile", key: decisionKey(nextBoard), id: "drawn" },
+        nextBoard,
+        true,
+        { discard: 1, draw: 1, declaration: "dialog" },
+      );
+      expect(result.effect).toEqual({ action: { type: "discard" }, tileIds: ["drawn"] });
+      newer = { ...result.state, operationId: "operation-2" };
+      state = newer;
+      return false;
+    },
+    setState: (update) => (state = update(state)),
+    setError: (message) => (error = message),
+  });
+  expect(state).toBe(newer);
+  expect(state.sent).toBe(true);
+  expect(state.operationId).toBe("operation-2");
+  expect(error).toBe("");
+});
+
+it("preserves a synchronous disconnect while releasing the explicitly refused operation", () => {
+  const board = snapshot();
+  let state = sentDiscard(board);
+  let error = "";
+  sendConfirmation({
+    operationId: "operation-1",
+    confirm: () => {
+      state = transition(state, { type: "sync" }, board, false).state;
+      return false;
+    },
+    setState: (update) => (state = update(state)),
+    setError: (message) => (error = message),
+  });
+  expect(state).toMatchObject({
+    connected: false,
+    sent: false,
+    sentAction: null,
+    operationId: null,
+  });
+  expect(error).toContain("操作を送信できませんでした");
+  expect(
+    step(state, board, { type: "tile", key: decisionKey(board), id: "drawn" }, false).effect,
+  ).toBeUndefined();
+});
+
+function prepareConfirmation(
+  view: BoardSnapshot,
+  state: Interaction,
+  kind: "discard" | "interval",
+) {
+  const key = decisionKey(view);
+  const select: Event =
+    kind === "discard"
+      ? { type: "tile", key, id: "drawn" }
+      : { type: "action", key, action: "acceptDraw" };
+  const confirm: Event = kind === "discard" ? select : { type: "confirm", key };
+  const draft = transition(state, select, view, true);
+  expect(draft.effect).toBeUndefined();
+  const result = transition(draft.state, confirm, view, true);
+  expect(result.effect).toEqual({
+    action: { type: kind === "discard" ? "discard" : "acceptDraw" },
+    tileIds: kind === "discard" ? ["drawn"] : [],
+  });
+  if (!result.effect) throw new Error("missing confirmation effect");
+  return result;
+}
+
+it.each(["discard", "interval"] as const)(
+  "re-enables a fresh %s after an explicitly refused confirmation and generation recovery",
+  (kind) => {
+    const channel = createBoardChannel(() => {});
+    try {
+      const first = new Socket();
+      const view = kind === "discard" ? snapshot() : interval();
+      channel.attach(first);
+      first.message({ type: "snapshot", snapshot: view, generation: 1 });
+      const original: ConfirmedInput = {
+        ...input(),
+        action: { type: kind === "discard" ? "discard" : "nextHand" },
+        tileIds: kind === "discard" ? ["drawn"] : [],
+      };
+      expect(channel.confirm(original)).toBe(true);
+      expect(
+        channel.surrender({ matchId: view.matchId, handId: view.handId, version: view.version }),
+      ).toBe(true);
+      first.message({ type: "rejected" });
+      first.message({ type: "snapshot", snapshot: view, generation: 1 });
+
+      const current = structuredClone(view);
+      if (kind === "interval") {
+        if (current.decision?.phase !== "interval") throw new Error("fixture");
+        current.decision.drawOfferedBy = "B";
+        current.decision.canOfferDraw = false;
+        current.decision.canAcceptDraw = true;
+        first.message({ type: "snapshot", snapshot: current, generation: 1 });
+      }
+      expect(channel.state.snapshot).toEqual(current);
+      let state = initialInteraction;
+      let error = "";
+      const attempted = prepareConfirmation(current, state, kind);
+      const rejected: ConfirmedInput = {
+        ...original,
+        ...attempted.effect,
+        operationId: "operation-refused",
+      };
+      state = { ...attempted.state, operationId: rejected.operationId };
+      const confirm = vi.fn((request: ConfirmedInput) => channel.confirm(request));
+      sendConfirmation({
+        operationId: rejected.operationId,
+        confirm: () => confirm(rejected),
+        setState: (update) => (state = update(state)),
+        setError: (message) => (error = message),
+      });
+      expect(confirm).toHaveReturnedWith(false);
+      expect(first.sent).toHaveLength(2);
+      expect(state.sent).toBe(false);
+      expect(state.operationId).toBeNull();
+      expect(error).toContain("操作を送信できませんでした");
+
+      first.close();
+      state = transition(state, { type: "sync" }, current, false).state;
+      const second = new Socket();
+      channel.attach(second);
+      second.message({ type: "snapshot", snapshot: current, generation: 2 });
+      state = transition(state, { type: "sync" }, current, true).state;
+      expect(channel.state.connection).toBe("connected");
+      expect(channel.state.recoverable).toBeUndefined();
+      expect(second.sent).toEqual([]);
+      const fresh = prepareConfirmation(current, state, kind);
+      const accepted: ConfirmedInput = {
+        ...rejected,
+        ...fresh.effect,
+        operationId: "operation-fresh",
+      };
+      state = { ...fresh.state, operationId: accepted.operationId };
+      sendConfirmation({
+        operationId: accepted.operationId,
+        confirm: () => confirm(accepted),
+        setState: (update) => (state = update(state)),
+        setError: (message) => (error = message),
+      });
+      expect(confirm).toHaveReturnedWith(true);
+      expect(second.sent).toEqual([JSON.stringify(accepted)]);
+      const key = decisionKey(current);
+      const repeat: Event =
+        kind === "discard"
+          ? { type: "tile", key, id: "drawn" }
+          : { type: "action", key, action: "acceptDraw" };
+      expect(transition(state, repeat, current, true).effect).toBeUndefined();
+      expect(channel.confirm({ ...accepted, operationId: "operation-duplicate" })).toBe(false);
+      expect(second.sent).toHaveLength(1);
+    } finally {
+      channel.dispose();
+    }
+  },
+);
+
+it("does not transmit repeated manual attempts before an abandoned receipt is reconciled", () => {
+  const channel = createBoardChannel(() => {});
+  try {
+    const socket = new Socket();
+    const view = snapshot();
+    channel.attach(socket);
+    socket.message({ type: "snapshot", snapshot: view, generation: 1 });
+    expect(channel.confirm(input())).toBe(true);
+    expect(
+      channel.surrender({ matchId: view.matchId, handId: view.handId, version: view.version }),
+    ).toBe(true);
+    socket.message({ type: "rejected" });
+    socket.message({ type: "snapshot", snapshot: view, generation: 1 });
+    let state = initialInteraction;
+    let error = "";
+    for (const operationId of ["refused-1", "refused-2"]) {
+      const result = prepareConfirmation(view, state, "discard");
+      const command: ConfirmedInput = { ...input(), ...result.effect, operationId };
+      state = { ...result.state, operationId };
+      const confirm = vi.fn(() => channel.confirm(command));
+      sendConfirmation({
+        operationId,
+        confirm,
+        setState: (update) => (state = update(state)),
+        setError: (message) => (error = message),
+      });
+      expect(confirm).toHaveReturnedWith(false);
+      expect(state.sent).toBe(false);
+      expect(error).toContain("操作を送信できませんでした");
+    }
+    expect(socket.sent).toHaveLength(2);
+  } finally {
+    channel.dispose();
+  }
+});
+
+it("retains an ambiguously sent operation and its normal automatic retry", () => {
+  const channel = createBoardChannel(() => {});
+  try {
+    const first = new Socket();
+    const view = snapshot();
+    channel.attach(first);
+    first.message({ type: "snapshot", snapshot: view, generation: 1 });
+    const result = prepareConfirmation(view, initialInteraction, "discard");
+    const command: ConfirmedInput = { ...input(), ...result.effect };
+    let state: Interaction = { ...result.state, operationId: command.operationId };
+    let error = "";
+    sendConfirmation({
+      operationId: command.operationId,
+      confirm: () => {
+        expect(channel.confirm(command)).toBe(true);
+        throw new Error("unknown outcome");
+      },
+      setState: (update) => (state = update(state)),
+      setError: (message) => (error = message),
+    });
+    expect(first.sent).toEqual([JSON.stringify(command)]);
+    expect(state.sent).toBe(true);
+    expect(error).toContain("送信結果を確認できません");
+    first.close();
+    state = transition(state, { type: "sync" }, view, false).state;
+    const second = new Socket();
+    channel.attach(second);
+    second.message({ type: "snapshot", snapshot: view, generation: 2 });
+    state = transition(state, { type: "sync" }, view, true).state;
+    expect(second.sent).toEqual([JSON.stringify(command)]);
+    expect(state.sent).toBe(true);
+    expect(
+      transition(state, { type: "tile", key: decisionKey(view), id: "drawn" }, view, true).effect,
+    ).toBeUndefined();
+    expect(channel.confirm({ ...command, operationId: "fresh" })).toBe(false);
+    expect(second.sent).toHaveLength(1);
+  } finally {
+    channel.dispose();
+  }
+});
 
 it.each(["unprocessed", "acknowledged", "invalidated"] as const)(
   "reconciles an %s offer on the shared interval receipt without replay",
