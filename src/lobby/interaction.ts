@@ -97,9 +97,12 @@ export function validNickname(name: string): boolean {
   if (!/[^\p{White_Space}\p{Default_Ignorable_Code_Point}\p{Mark}]/u.test(name)) return false;
   if (/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]|(?!\p{Join_Control})\p{Cf}/u.test(name)) return false;
   // Non-ASCII grapheme counts are left to the server when segmentation is unavailable.
-  return segmenter
-    ? Array.from(segmenter.segment(name)).length <= 12
-    : !/^[\x20-\x7e]{13,}$/.test(name);
+  if (!segmenter) return !/^[\x20-\x7e]{13,}$/.test(name);
+  let count = 0;
+  for (const _ of segmenter.segment(name)) {
+    if (++count > 12) return false;
+  }
+  return true;
 }
 
 export function roomKey(room: RoomView | null): string {

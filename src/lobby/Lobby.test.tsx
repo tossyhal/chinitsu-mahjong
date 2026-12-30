@@ -74,6 +74,34 @@ it("名前は見た目の文字数で検証し、空白・制御文字・13文�
   }
   expect(validNickname("👨‍👩‍👧‍👦".repeat(12))).toBe(true);
   expect(validNickname("か\u3099")).toBe(true);
+  for (const unit of ["a", "か\u3099", "👨‍👩‍👧‍👦"]) {
+    for (let count = 1; count <= 12; count++) expect(validNickname(unit.repeat(count))).toBe(true);
+  }
+});
+
+it("stops segmenting after the thirteenth grapheme", () => {
+  const iterator = new Intl.Segmenter("ja", { granularity: "grapheme" })
+    .segment("x")
+    [Symbol.iterator]();
+  const prototype = Object.getPrototypeOf(iterator) as typeof iterator;
+  const next = prototype.next;
+  let yielded = 0;
+  const spy = vi.spyOn(prototype, "next").mockImplementation(function (this: typeof iterator) {
+    const result = next.call(this);
+    if (!result.done) yielded++;
+    return result;
+  });
+  try {
+    for (const unit of ["a", "か\u3099", "👨‍👩‍👧‍👦"]) {
+      for (const length of [1, 12, 13, 512]) {
+        yielded = 0;
+        expect(validNickname(unit.repeat(length))).toBe(length <= 12);
+        expect(yielded).toBe(Math.min(length, 13));
+      }
+    }
+  } finally {
+    spy.mockRestore();
+  }
 });
 
 it("enforces the 12-grapheme boundary for guest registration and rename", () => {
@@ -127,6 +155,9 @@ it("starts and validates nicknames without Intl.Segmenter", async () => {
     "か\u3099".repeat(12),
     "ש\u05bc\u05c1".repeat(12),
     "👨‍👩‍👧‍👦".repeat(12),
+    "か\u3099".repeat(13),
+    "👨‍👩‍👧‍👦".repeat(13),
+    "a".repeat(13) + "か",
   ];
   const invalidNames = ["", "　 ", "\u0301", "\u200d", "a\n", "a\u202e", "\ud800", "a".repeat(13)];
   for (const [names, accepted] of [
