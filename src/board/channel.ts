@@ -471,7 +471,14 @@ export function createBoardChannel(onState: (state: BoardChannelState) => void) 
     },
     clearPending() {
       pending = null;
-      if (!surrendered) clearRecovery();
+      attempted = null;
+      abandoned = false;
+      surrendered = null;
+      manualSync = false;
+      clearRecovery();
+      const { recoverable: _recoverable, ...next } = state;
+      state = next;
+      return state;
     },
     resync() {
       manualSync = true;

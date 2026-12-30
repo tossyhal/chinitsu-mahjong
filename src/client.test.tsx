@@ -2643,6 +2643,68 @@ it("降参は現局面で一度だけ送り、復帰時には再送しない", a
   expect(sockets[1].send).not.toHaveBeenCalled();
 });
 
+it.each(
+  (["discard", "surrender", "discard and surrender"] as const).flatMap((action) =>
+    (["refresh", "requestDeletion"] as const).map((operation) => ({ action, operation })),
+  ),
+)(
+  "T20 pending stops the board recovery timer before $operation errors ($action)",
+  async ({ action, operation }) => {
+    const app = await resume();
+    const ws = sockets[0];
+    ws.message({ type: "snapshot", generation: 4, snapshot });
+    if (action !== "surrender") expect(app.client.confirm(input)).toBe(true);
+    if (action !== "discard") expect(app.client.surrender(snapshot)).toBe(true);
+    await vi.advanceTimersByTimeAsync(250);
+    ws.message({ type: "pending", result });
+    ws.message({ type: "pending", result });
+    expect(app.state.finished?.status).toBe("pending");
+    expect(app.client.confirm(input)).toBe(false);
+    expect(app.client.surrender(snapshot)).toBe(false);
+    await vi.advanceTimersByTimeAsync(3600);
+    app.reply({}, operation === "refresh" ? 503 : 409);
+    await app.client.run({ type: operation });
+    const error =
+      operation === "refresh"
+        ? "通信できませんでした。接続を確認して更新してください。"
+        : "状況を更新してください。戦績に反映済みの場合はロビーの設定から削除できます。";
+    expect(app.state.error).toBe(error);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(app.state.error).toBe(error);
+    expect(app.state.board).not.toHaveProperty("recoverable");
+    expect(ws.send).toHaveBeenCalledTimes(action === "discard and surrender" ? 2 : 1);
+    expect(app.requests).toHaveLength(3);
+    app.client.dispose();
+  },
+);
+
+it.each(["discard", "surrender", "discard and surrender"] as const)(
+  "T20 pending clears already recoverable %s and does not replay it after reconnect",
+  async (action) => {
+    const app = await resume();
+    const ws = sockets[0];
+    ws.message({ type: "snapshot", generation: 4, snapshot });
+    if (action !== "surrender") expect(app.client.confirm(input)).toBe(true);
+    if (action !== "discard") expect(app.client.surrender(snapshot)).toBe(true);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(app.state.board).toMatchObject({ recoverable: true });
+    ws.message({ type: "pending", result });
+    expect(app.state.finished?.status).toBe("pending");
+    expect(app.state.board).not.toHaveProperty("recoverable");
+    ws.message({ type: "pending", result });
+    expect(app.client.confirm(input)).toBe(false);
+    expect(app.client.surrender(snapshot)).toBe(false);
+    ws.close();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sockets).toHaveLength(2);
+    sockets[1].message({ type: "snapshot", generation: 5, snapshot });
+    expect(sockets[1].send).not.toHaveBeenCalled();
+    expect(app.state.finished?.status).toBe("pending");
+    expect(app.state.board).not.toHaveProperty("recoverable");
+    app.client.dispose();
+  },
+);
+
 it("戦績保留中は結果を保ち次戦を禁止し、同じ接続で反映完了を受け取る", async () => {
   const app = await resume();
   const ws = sockets[0];

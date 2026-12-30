@@ -332,8 +332,7 @@ export function createClient(onState: (state: State) => void) {
               finished.settlement = snapshot;
             cancelRequest();
             if (message.type === "pending") {
-              channel.clearPending();
-              update({ finished, busy: false, error: "" });
+              update({ board: channel.clearPending(), finished, busy: false, error: "" });
             } else {
               reset({ finished, busy: false, error: "" });
               offerRematch(room.roomId);
