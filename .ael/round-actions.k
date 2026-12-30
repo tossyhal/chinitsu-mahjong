@@ -2,7 +2,9 @@ import ael.ref
 import ael.impl
 
 impl.Bind(ref.component("table")) {
-    owns = [impl.glob("worker/table/round-actions.ts")]
+    owns = [impl.glob("worker/table/round-actions.ts"), impl.glob("worker/table/tile-ids.ts")]
+    code = [impl.symbol("validTileIds", "worker/table/tile-ids.ts")]
+    verified_by = [impl.file("worker/table/tile-ids.test.ts", "Checks shared opaque tile ID validation and caller errors.")]
 }
 
 impl.Bind(ref.component("table").operation("accept")) {

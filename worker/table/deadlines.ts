@@ -2,6 +2,8 @@ export type Seat = "A" | "B";
 type Pair<T> = Readonly<Record<Seat, T>>;
 
 export const BASIC_MS = 20_000;
+export const DECLARATION_MS = 10_000;
+export const INTERVAL_MS = 20_000;
 export const MAX_RESERVE_MS = 40_000;
 const FULL_RESERVE = { A: MAX_RESERVE_MS, B: MAX_RESERVE_MS } as const;
 
@@ -115,10 +117,10 @@ function offerDecision(clock: Clock, at: number, offer: Offer): Step {
   let duration: number;
   if (phase === "interval") {
     pending = ["A", "B"];
-    duration = 20_000;
+    duration = INTERVAL_MS;
   } else if (phase === "declaration") {
     pending = offer.pending;
-    duration = 10_000;
+    duration = DECLARATION_MS;
   } else {
     pending = [offer.seat];
     duration = BASIC_MS + reserveMs[offer.seat];

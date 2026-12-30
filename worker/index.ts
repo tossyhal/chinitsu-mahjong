@@ -3,6 +3,7 @@ import { purgeExpired, purgeInactiveGuests } from "./accounts/retention.ts";
 import { reply, session, statistics, type TableContext } from "./gateway.ts";
 import { passkey, pendingDeletion } from "./passkey-gateway.ts";
 import { connect, roomCommand } from "./room-gateway.ts";
+import { recoveryRequest } from "./table/ingress.ts";
 
 type Env = {
   DB: D1Database;
@@ -17,12 +18,7 @@ async function recoverSeats(db: D1Database, ctx: TableContext) {
   const results = await Promise.allSettled(
     batch.map(async (seat) => {
       const table = ctx.exports.GameTable.getByName(seat.roomId);
-      return table.fetch(
-        new Request("https://table.invalid/recover", {
-          method: "POST",
-          body: JSON.stringify(seat),
-        }),
-      );
+      return table.fetch(recoveryRequest(seat));
     }),
   );
   if (results.some((r) => r.status === "rejected" || !r.value.ok))

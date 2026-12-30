@@ -2,9 +2,15 @@ import ael.impl
 import ael.ref
 
 impl.Bind(ref.component("table")) {
-    owns = [impl.glob("worker/table/hand.ts")]
-    code = [impl.symbol("createHandFlow", "worker/table/hand.ts")]
-    verified_by = [impl.file("worker/table/hand.wasm.test.mts", "配牌・確定操作・期限と実Wasmの局再生を接続し、保存した状態を席別に表示する。")]
+    owns = [impl.glob("worker/table/hand.ts"), impl.glob("worker/table/hand-model.ts")]
+    code = [
+        impl.symbol("createHandFlow", "worker/table/hand.ts")
+        impl.symbol("countRound", "worker/table/hand-model.ts")
+        impl.symbol("unpresented", "worker/table/hand-model.ts")
+    ]
+    verified_by = [
+        impl.file("worker/table/hand.wasm.test.mts", "配牌・確定操作・期限と実Wasmの局再生を接続し、保存した状態を席別に表示する。")
+    ]
 }
 
 impl.Bind(ref.component("table").operation("commit")) {

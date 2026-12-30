@@ -19,7 +19,10 @@ impl.Bind(ref.component("table").operation("accept")) {
 }
 
 impl.Bind(ref.invariant("no_hints")) {
-    verified_by = [impl.file("worker/table/seat-view.test.ts", "非公開状態だけが異なる席別JSONの内容と長さを比較する。")]
+    verified_by = [
+        impl.file("worker/table/seat-view.test.ts", "非公開状態だけが異なる席別JSONの内容と長さを比較する。")
+        impl.file("worker/table/delivery.test.ts", "Checks that the first draw declaration targets only its own seat.")
+    ]
 }
 
 impl.Bind(ref.requirement("t01")) {

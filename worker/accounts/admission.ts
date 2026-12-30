@@ -58,6 +58,25 @@ export class CapacityUnavailable extends Error {
   name = "CapacityUnavailable";
 }
 
+export function isGuestCapacityError(error: unknown): boolean {
+  return error instanceof Error && error.message.includes("guest capacity reached");
+}
+
+export function isRoomCapacityError(error: unknown): boolean {
+  return (
+    error instanceof CapacityUnavailable ||
+    (error instanceof Error && error.message.includes("room capacity reached"))
+  );
+}
+
+export function isRematchCapacityError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.message === "rematch capacity reached" ||
+      error.message.startsWith("D1_ERROR: rematch capacity reached: SQLITE_CONSTRAINT"))
+  );
+}
+
 type CapacityRow = {
   day: number;
   starts: number;

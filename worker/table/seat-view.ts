@@ -1,5 +1,6 @@
 import type { Position, RoundState, Scoring } from "../../engine-wasm/src/bridge.ts";
 import type { Seat } from "./deadlines.ts";
+import { validTileIds } from "./tile-ids.ts";
 
 type Context = { dealer: Seat; honba: number; tileIds: readonly string[] | null };
 type Player = RoundState["players"][number];
@@ -282,15 +283,7 @@ export function seatView(state: RoundState, seat: Seat, { tileIds, dealer, honba
   check(dealer === "A" || dealer === "B");
   checkInventory(state);
   check(Array.isArray(state.points) && state.points.length === 2);
-  if (tileIds !== null) {
-    check(Array.isArray(tileIds) && tileIds.length === 36);
-    const ids = new Set<string>();
-    for (const id of tileIds) {
-      check(typeof id === "string" && /^[0-9a-f]{32}$/i.test(id));
-      ids.add(id.toLowerCase());
-    }
-    check(ids.size === 36);
-  }
+  if (tileIds !== null) check(validTileIds(tileIds));
   const [a, b] = state.players;
   const common = {
     seat,

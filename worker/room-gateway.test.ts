@@ -24,9 +24,9 @@ vi.mock("./accounts/seats.ts", () => ({
   previewRoom: vi.fn(),
   reserveSeat: vi.fn(),
 }));
-vi.mock("./accounts/admission.ts", () => ({
+vi.mock("./accounts/admission.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./accounts/admission.ts")>()),
   admit: vi.fn(async () => true),
-  CapacityUnavailable: class extends Error {},
 }));
 
 const guest = {
