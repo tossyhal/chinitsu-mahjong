@@ -59,16 +59,18 @@ export async function readUsage(
   const results = await Promise.allSettled(
     queries.map(async ({ sql }) => {
       const query = async () => {
+        let response: unknown;
         try {
-          return await analytics.query({ query: sql, params });
+          response = await analytics.query({ query: sql, params });
         } catch (error) {
-          if (expired || !isRetryable(error) || performance.now() + retryDelayMs >= deadline)
+          if (expired || performance.now() + retryDelayMs >= deadline || !isRetryable(error))
             throw error;
           await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
           // A delayed timer must not start a query after the shared deadline.
           if (expired || performance.now() >= deadline) throw error;
-          return analytics.query({ query: sql, params });
+          response = await analytics.query({ query: sql, params });
         }
+        return { response, expired: performance.now() >= deadline };
       };
       return Promise.race([query(), timeout]);
     }),
@@ -82,7 +84,8 @@ export async function readUsage(
       continue;
     }
     try {
-      const response: unknown = result.value;
+      if (result.value.expired) unknown = true;
+      const response = result.value.response;
       if (!isRecord(response) || !Array.isArray(response.data) || response.data.length !== 1) {
         unknown = true;
         continue;

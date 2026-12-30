@@ -275,6 +275,87 @@ describe("readUsage", () => {
     }
   });
 
+  it.each([
+    ["初回・正常", 9_999, "ok", false, 0, 0],
+    ["初回・正常", 10_000, "unknown", false, 0, 0],
+    ["初回・正常", 10_032, "unknown", false, 0, 0],
+    ["再照会・正常", 9_999, "ok", true, 0, 0],
+    ["再照会・正常", 10_000, "unknown", true, 0, 0],
+    ["再照会・正常", 10_032, "unknown", true, 0, 0],
+    ["初回・同照会の警戒", 10_032, "limit", false, 50_000, 0],
+    ["初回・別照会の警戒", 10_032, "limit", false, 0, 2_500_000],
+    ["再照会・同照会の警戒", 10_032, "limit", true, 50_000, 0],
+    ["再照会・別照会の警戒", 10_032, "limit", true, 0, 2_500_000],
+  ] as const)(
+    "%s の応答が単調時計 %i ms に届いた場合は %s",
+    async (_, elapsed, expected, retry, requests, reads) => {
+      vi.useFakeTimers();
+      const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+      try {
+        const response = deferred<unknown>();
+        const { analytics, query } = setup({
+          workers: response.promise,
+          d1: result({ reads, writes: 0 }),
+        });
+        if (retry) query.mockImplementationOnce(() => Promise.reject(retryable()));
+        const pending = readUsage(analytics, now);
+        await vi.advanceTimersByTimeAsync(retry ? 100 : 0);
+        expect(query).toHaveBeenCalledTimes(retry ? 4 : 3);
+        expect(vi.getTimerCount()).toBe(1);
+        clock.mockReturnValue(elapsed);
+        response.resolve(result({ requests }));
+        await expect(pending).resolves.toBe(expected);
+      } finally {
+        clock.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([
+    [9_899, "ok", 4],
+    [9_900, "unknown", 3],
+    [10_000, "unknown", 3],
+    [10_032, "unknown", 3],
+  ] as const)("初回の失敗を単調時計 %i ms に受けた場合は %s", async (elapsed, expected, calls) => {
+    vi.useFakeTimers();
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    try {
+      const first = deferred<unknown>();
+      const { analytics, query } = setup();
+      query.mockImplementationOnce(() => first.promise);
+      const pending = readUsage(analytics, now);
+      await vi.advanceTimersByTimeAsync(0);
+      clock.mockReturnValue(elapsed);
+      first.reject(retryable());
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(pending).resolves.toBe(expected);
+      expect(query).toHaveBeenCalledTimes(calls);
+    } finally {
+      clock.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("タイマー確定後の初回照会の警戒値を無視する", async () => {
+    vi.useFakeTimers();
+    try {
+      const first = deferred<unknown>();
+      const { analytics, query } = setup({ workers: first.promise });
+      const pending = readUsage(analytics, now);
+      const outcomes: string[] = [];
+      void pending.then((status) => outcomes.push(status));
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expect(pending).resolves.toBe("unknown");
+      first.resolve(result({ requests: 50_000 }));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(outcomes).toEqual(["unknown"]);
+      expect(query).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("期限後に最初の照会が再試行可能な例外を返しても追加照会しない", async () => {
     vi.useFakeTimers();
     try {
