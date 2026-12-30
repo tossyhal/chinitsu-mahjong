@@ -694,7 +694,11 @@ export function createClient(onState: (state: State) => void) {
           original.connection === "connecting" ||
           original.connection === "held" ||
           original.connection === "rejected" ||
-          (original.recoverable && current.recoverable));
+          (original.recoverable && current.recoverable) ||
+          (original.connection === "connected" &&
+            !original.snapshot &&
+            !current.snapshot &&
+            next.status === "starting"));
       const info = data.invitation;
       let invitation: Invitation | null = null;
       if (next.seat === "A" && next.status === "waiting") {

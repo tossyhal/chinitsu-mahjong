@@ -179,8 +179,12 @@ export function createRematch(previousRoom: string, handlers: Handlers, initial?
         handlers.unauthorized();
         return;
       }
-      // 同意や辞退の応答だけが失われた可能性がある。自動で送るのは照会だけ。
-      if (choice === "accept") possiblyAccepted = true;
+      // These responses are rejected before consent; later table failures remain uncertain.
+      if (
+        choice === "accept" &&
+        !(cause instanceof Response && [400, 403, 405, 413, 415, 429].includes(cause.status))
+      )
+        possiblyAccepted = true;
       view = { ...view, status: "unavailable", returning: false };
       if (cause instanceof Response && cause.status === 429)
         error = "操作が続いています。少し待ってからお試しください。";

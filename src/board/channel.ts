@@ -32,9 +32,11 @@ type DecisionKey = {
   seat: Seat;
   phase: NonNullable<BoardSnapshot["decision"]>["phase"];
 };
-type Pending = DecisionKey & {
+type Attempt = DecisionKey & {
   operationId: string;
   action: ConfirmedInput["action"]["type"];
+};
+type Pending = Attempt & {
   payload: string;
   retried: boolean;
 };
@@ -98,7 +100,8 @@ export function createBoardChannel(onState: (state: BoardChannelState) => void) 
   let session: Session | null = null;
   let closeHook: { socket: BoardSocket; listener: EventListener } | null = null;
   let pending: Pending | null = null;
-  let attempted: DecisionKey | null = null;
+  let attempted: Attempt | null = null;
+  let abandoned = false;
   let surrendered: SurrenderInput | null = null;
   let refused = false;
   let manualSync = false;
@@ -128,7 +131,7 @@ export function createBoardChannel(onState: (state: BoardChannelState) => void) 
     clearRecovery();
     recoveryTimer = setTimeout(() => {
       recoveryTimer = undefined;
-      if (!pending && !surrendered) return;
+      if (!pending && !surrendered && !abandoned) return;
       recoverable = true;
       notify(state);
     }, 4000);
@@ -178,19 +181,23 @@ export function createBoardChannel(onState: (state: BoardChannelState) => void) 
     if (message.type === "replaced") {
       pending = null;
       attempted = null;
+      abandoned = false;
       clearRecovery();
       disconnect("replaced");
       return;
     }
     if (message.type === "rejected") {
       surrendered = null;
+      if (pending) attempted = null;
       pending = null;
-      attempted = null;
-      clearRecovery();
       if (current.generation === null) {
+        attempted = null;
+        abandoned = false;
+        clearRecovery();
         refused = true;
         disconnect("rejected");
       } else {
+        if (!abandoned) clearRecovery();
         notify({ ...state, connection: "rejected" });
       }
       return;
@@ -231,12 +238,13 @@ export function createBoardChannel(onState: (state: BoardChannelState) => void) 
       next.decision.receiptId <= latestReceipt
     )
       return;
-    if (pending && matches(pending, next) && next.lastOperationId === pending.operationId) {
+    const submitted = pending ?? (abandoned ? attempted : null);
+    if (submitted && matches(submitted, next) && next.lastOperationId === submitted.operationId) {
       const decision = next.decision;
       if (
         (decision?.phase === "declaration" && !decision.submitted) ||
         (decision?.phase === "interval" &&
-          (pending.action === "offerDraw" ? decision.canOfferDraw : !decision.submitted))
+          (submitted.action === "offerDraw" ? decision.canOfferDraw : !decision.submitted))
       )
         return;
     }
@@ -305,23 +313,25 @@ export function createBoardChannel(onState: (state: BoardChannelState) => void) 
     )
       surrendered = null;
     if (attempted && !matches(attempted, next)) attempted = null;
-    if (pending) {
-      const acknowledged = next.lastOperationId === pending.operationId;
-      const resolved = sharedActionResolved(next, pending.action, acknowledged);
+    if (submitted) {
+      const acknowledged = next.lastOperationId === submitted.operationId;
+      const resolved = sharedActionResolved(next, submitted.action, acknowledged);
       if (resolved) attempted = null;
       if (
         acknowledged ||
-        !matches(pending, next) ||
+        !matches(submitted, next) ||
         resolved ||
-        (pending.action !== "offerDraw" && !allowedSharedAction(next, pending.action))
-      )
+        (submitted.action !== "offerDraw" && !allowedSharedAction(next, submitted.action))
+      ) {
         pending = null;
-      else if (first && manualSync) {
+        abandoned = false;
+      } else if (first && (manualSync || abandoned)) {
         pending = null;
         attempted = null;
+        abandoned = false;
       }
     }
-    if (!pending && !surrendered) clearRecovery();
+    if (!pending && !surrendered && !abandoned) clearRecovery();
     const retry = first && !manualSync ? pending : null;
     if (first) manualSync = false;
     notify({ snapshot: next, connection: "connected", generation: message.generation });
@@ -346,7 +356,7 @@ export function createBoardChannel(onState: (state: BoardChannelState) => void) 
       if (session?.socket === socket) return;
       detach();
       surrendered = null;
-      if (!pending) clearRecovery();
+      if (!pending && !abandoned) clearRecovery();
       if (socket.readyState !== 0 && socket.readyState !== 1) {
         notify({ ...state, connection: "disconnected" });
         return;
@@ -362,6 +372,7 @@ export function createBoardChannel(onState: (state: BoardChannelState) => void) 
           if (replaced) {
             pending = null;
             attempted = null;
+            abandoned = false;
             clearRecovery();
           }
           disconnect(
@@ -412,14 +423,8 @@ export function createBoardChannel(onState: (state: BoardChannelState) => void) 
       )
         return false;
       const payload = JSON.stringify(input);
-      pending = {
-        ...key,
-        operationId: input.operationId,
-        action: input.action.type,
-        payload,
-        retried: false,
-      };
-      attempted = key;
+      attempted = { ...key, operationId: input.operationId, action: input.action.type };
+      pending = { ...attempted, payload, retried: false };
       waitForRecovery();
       send(current, payload);
       return true;
@@ -438,6 +443,7 @@ export function createBoardChannel(onState: (state: BoardChannelState) => void) 
         input.version !== view.version
       )
         return false;
+      if (pending) abandoned = true;
       pending = null;
       surrendered = { ...input };
       waitForRecovery();
@@ -466,6 +472,7 @@ export function createBoardChannel(onState: (state: BoardChannelState) => void) 
       detach();
       pending = null;
       attempted = null;
+      abandoned = false;
       surrendered = null;
       clearRecovery();
       closedShared.clear();

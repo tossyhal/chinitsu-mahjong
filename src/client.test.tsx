@@ -1263,6 +1263,119 @@ it("T17 recovery: standalone rejection can be manually resynchronized", async ()
   app.client.dispose();
 });
 
+it.each(["ready", "refresh"] as const)(
+  "T10/T11/T17 lobby recovery: %s reports starting before the first snapshot",
+  async (source) => {
+    const storage = tabStorage();
+    const app = await resume();
+    const old = sockets[0];
+    const waiting = { ...room, ready: { A: false, B: true } };
+    const starting = {
+      ...waiting,
+      status: "starting" as const,
+      ready: { A: true, B: true },
+      revision: 2,
+    };
+    old.message({ type: "lobby", connectionId, room, generation: 1 });
+    expect(JSON.parse(storage.get("chinitsu:connection")!)).toMatchObject({ generation: 1 });
+    app.navigate(`#invite=${token}`);
+    app.reply({ room: source === "ready" ? starting : waiting });
+    await app.client.run({ type: "ready" });
+    expect(app.requests.at(-1)?.body).toMatchObject({ type: "ready", connectionId });
+    expect(sockets).toHaveLength(1);
+    if (source === "refresh") {
+      app.reply({ room: waiting });
+      await app.client.run({ type: "refresh" });
+      expect(sockets).toHaveLength(1);
+    }
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sockets).toHaveLength(1);
+    expect(app.state.board.snapshot).toBeNull();
+    app.reply({ room: starting });
+    await app.client.run({ type: "refresh" });
+    expect(sockets).toHaveLength(2);
+    const current = sockets[1];
+    expect(old.readyState).toBe(3);
+    expect(current.protocols.at(-1)).toBe("open");
+    expect(app.client.confirm(input)).toBe(false);
+    old.message({ type: "snapshot", generation: 1, snapshot });
+    old.message({ type: "replaced" });
+    old.close(4001);
+    expect(app.state.board.snapshot).toBeNull();
+    current.message({ type: "snapshot", generation: 2, snapshot });
+    expect(app.state.board).toMatchObject({ connection: "connected", generation: 2, snapshot });
+    expect(JSON.parse(storage.get("chinitsu:connection")!)).toMatchObject({ generation: 2 });
+    expect(current.send).not.toHaveBeenCalled();
+    app.reply({ room: starting });
+    await app.client.run({ type: "refresh" });
+    expect(sockets).toHaveLength(2);
+    expect(app.state.preview).toBeNull();
+    expect(
+      app.requests.some(({ body }) =>
+        ["preview", "join"].includes((body as { type: string }).type),
+      ),
+    ).toBe(false);
+    app.client.dispose();
+  },
+);
+
+it("T10/T11/T17 lobby recovery: a snapshot during refresh keeps the current socket", async () => {
+  const app = await resume();
+  const current = sockets[0];
+  current.message({ type: "lobby", connectionId, room, generation: 1 });
+  const reply = app.defer();
+  const pending = app.client.run({ type: "refresh" });
+  current.message({ type: "snapshot", generation: 1, snapshot });
+  reply(Response.json({ room: { ...room, status: "starting" } }));
+  await pending;
+  expect(sockets).toHaveLength(1);
+  expect(current.readyState).toBe(1);
+  expect(app.state.board).toMatchObject({ connection: "connected", generation: 1, snapshot });
+  expect(current.send).not.toHaveBeenCalled();
+  app.client.dispose();
+});
+
+it("T10/T11/T17 lobby recovery: a new generation during refresh is not taken over", async () => {
+  const app = await resume();
+  const old = sockets[0];
+  old.message({ type: "lobby", connectionId, room, generation: 1 });
+  const reply = app.defer();
+  const pending = app.client.run({ type: "refresh" });
+  old.close();
+  await vi.advanceTimersByTimeAsync(1000);
+  const current = sockets[1];
+  expect(current.protocols.at(-1)).toBe("g.1");
+  current.message({ type: "lobby", generation: 2, connectionId: crypto.randomUUID(), room });
+  reply(Response.json({ room: { ...room, status: "starting" } }));
+  await pending;
+  expect(sockets).toHaveLength(2);
+  expect(current.readyState).toBe(1);
+  current.message({ type: "snapshot", generation: 2, snapshot });
+  expect(app.state.board).toMatchObject({ connection: "connected", generation: 2, snapshot });
+  expect(current.send).not.toHaveBeenCalled();
+  app.client.dispose();
+});
+
+it.each(["replaced", "4001", "1008"] as const)(
+  "T10/T11/T17 lobby recovery: %s during refresh does not take the seat",
+  async (reason) => {
+    const app = await resume();
+    const old = sockets[0];
+    old.message({ type: "lobby", connectionId, room, generation: 1 });
+    const reply = app.defer();
+    const pending = app.client.run({ type: "refresh" });
+    if (reason === "replaced") old.message({ type: "replaced" });
+    else old.close(Number(reason));
+    reply(Response.json({ room: { ...room, status: "starting" } }));
+    await pending;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sockets).toHaveLength(1);
+    expect(old.send).not.toHaveBeenCalled();
+    expect(app.client.confirm(input)).toBe(false);
+    app.client.dispose();
+  },
+);
+
 it.each([0, 1])(
   "T17 recovery: refreshes a socket without a first frame (readyState %i)",
   async (readyState) => {
