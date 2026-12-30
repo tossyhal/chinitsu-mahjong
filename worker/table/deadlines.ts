@@ -82,6 +82,31 @@ function disconnectDeadline({ A, B }: Pair<Connection>): DisconnectResult | null
     : { kind: "disconnect", loser: seat, at };
 }
 
+export function shouldMarkFailedResume(
+  saved: Clock | null,
+  original: Clock,
+  at: number,
+  seat: Seat,
+  generation: number,
+) {
+  const before = original.connections[seat];
+  const deadline = disconnectDeadline(original.connections);
+  const connection = saved?.connections[seat];
+  return !!(
+    !original.result &&
+    before.generation === generation &&
+    before.disconnectedAt !== null &&
+    at >= before.disconnectedAt &&
+    deadline &&
+    at < deadline.at &&
+    saved &&
+    !saved.result &&
+    saved.matchId === original.matchId &&
+    connection?.generation === before.generation &&
+    connection.disconnectedAt === before.disconnectedAt
+  );
+}
+
 export function nextDeadline(clock: Clock) {
   if (clock.result) return null;
   const loss = disconnectDeadline(clock.connections);

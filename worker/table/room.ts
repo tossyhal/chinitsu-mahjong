@@ -19,7 +19,7 @@ import {
 } from "../accounts/passkeys.ts";
 import { issueDeletionChallenge, requestDeletion } from "../accounts/deletion.ts";
 import { completeMatch, ensureCleanupAlarm } from "./completion.ts";
-import { createClock, type Seat } from "./deadlines.ts";
+import { createClock, shouldMarkFailedResume, type Seat } from "./deadlines.ts";
 import { deliveryTarget } from "./delivery.ts";
 import { createHandFlow, unpresented, type Hand } from "./hand.ts";
 import { createHandStorage } from "./hand-storage.ts";
@@ -610,41 +610,23 @@ export class GameTable extends DurableObject<{ DB: D1Database }> {
     let notice: Notice | null = null;
     if (hand) {
       const checked = await this.reconcileSockets(hand, at);
-      const before = checked.clock.connections[seat];
       let result;
       try {
         result = await this.flow.presence(checked, at, { seat, generation: current }, "reconnect");
       } catch (error) {
-        const other = checked.clock.connections[seat === "A" ? "B" : "A"];
-        if (
-          !checked.clock.result &&
-          checked.clock.decision &&
-          before.generation === current &&
-          before.disconnectedAt !== null &&
-          at >= before.disconnectedAt &&
-          (other.disconnectedAt === null
-            ? at < before.disconnectedAt + 60_000
-            : at < Math.max(before.disconnectedAt, other.disconnectedAt) + 10_000)
-        ) {
-          const saved = this.store.load();
-          const connection = saved?.clock.connections[seat];
-          if (
-            saved &&
-            !saved.clock.result &&
-            saved.clock.matchId === checked.clock.matchId &&
-            connection?.generation === before.generation &&
-            connection.disconnectedAt === before.disconnectedAt
-          )
-            await this.store.save({
-              ...saved,
-              clock: {
-                ...saved.clock,
-                connections: {
-                  ...saved.clock.connections,
-                  [seat]: { ...connection, failedResume: true },
-                },
+        const saved = this.store.load();
+        if (saved && shouldMarkFailedResume(saved.clock, checked.clock, at, seat, current)) {
+          const connection = saved.clock.connections[seat];
+          await this.store.save({
+            ...saved,
+            clock: {
+              ...saved.clock,
+              connections: {
+                ...saved.clock.connections,
+                [seat]: { ...connection, failedResume: true },
               },
-            });
+            },
+          });
         }
         throw error;
       }
