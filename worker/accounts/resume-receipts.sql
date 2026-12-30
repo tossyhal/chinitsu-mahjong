@@ -26,8 +26,39 @@ CREATE TABLE resume_receipts (
     generation INTEGER NOT NULL CHECK (typeof(generation) = 'integer' AND generation BETWEEN 0 AND 9007199254740991),
     disconnected_at INTEGER CHECK (disconnected_at IS NULL OR (typeof(disconnected_at) = 'integer' AND disconnected_at BETWEEN 0 AND 9007199254740991)),
     received_at INTEGER CHECK (received_at IS NULL OR (typeof(received_at) = 'integer' AND received_at BETWEEN 0 AND 9007199254740991)),
-    CHECK (received_at IS NOT NULL OR disconnected_at IS NOT NULL),
-    CHECK (received_at IS NULL OR disconnected_at IS NULL OR received_at >= disconnected_at)
+    fence_epoch INTEGER NOT NULL DEFAULT 0 CHECK (fence_epoch IN (0, 1)),
+    window_version INTEGER NOT NULL DEFAULT 0 CHECK (typeof(window_version) = 'integer' AND window_version BETWEEN 0 AND 9007199254740991),
+    decisive_generation INTEGER CHECK (decisive_generation IS NULL OR (typeof(decisive_generation) = 'integer' AND decisive_generation BETWEEN 0 AND 9007199254740991)),
+    decisive_disconnected_at INTEGER CHECK (decisive_disconnected_at IS NULL OR (typeof(decisive_disconnected_at) = 'integer' AND decisive_disconnected_at BETWEEN 0 AND 9007199254740991)),
+    decisive_received_at INTEGER CHECK (decisive_received_at IS NULL OR (typeof(decisive_received_at) = 'integer' AND decisive_received_at BETWEEN 0 AND 9007199254740991)),
+    decisive_peer_reservation_id TEXT,
+    decisive_peer_generation INTEGER CHECK (decisive_peer_generation IS NULL OR (typeof(decisive_peer_generation) = 'integer' AND decisive_peer_generation BETWEEN 0 AND 9007199254740991)),
+    decisive_peer_disconnected_at INTEGER CHECK (decisive_peer_disconnected_at IS NULL OR (typeof(decisive_peer_disconnected_at) = 'integer' AND decisive_peer_disconnected_at BETWEEN 0 AND 9007199254740991)),
+    decisive_epoch INTEGER CHECK (decisive_epoch IS NULL OR decisive_epoch IN (0, 1)),
+    both_generation INTEGER CHECK (both_generation IS NULL OR (typeof(both_generation) = 'integer' AND both_generation BETWEEN 0 AND 9007199254740991)),
+    both_disconnected_at INTEGER CHECK (both_disconnected_at IS NULL OR (typeof(both_disconnected_at) = 'integer' AND both_disconnected_at BETWEEN 0 AND 9007199254740991)),
+    both_peer_reservation_id TEXT,
+    both_peer_generation INTEGER CHECK (both_peer_generation IS NULL OR (typeof(both_peer_generation) = 'integer' AND both_peer_generation BETWEEN 0 AND 9007199254740991)),
+    both_peer_disconnected_at INTEGER CHECK (both_peer_disconnected_at IS NULL OR (typeof(both_peer_disconnected_at) = 'integer' AND both_peer_disconnected_at BETWEEN 0 AND 9007199254740991)),
+    CHECK (received_at IS NOT NULL OR disconnected_at IS NOT NULL OR window_version > 0),
+    CHECK (received_at IS NULL OR disconnected_at IS NULL OR received_at >= disconnected_at),
+    CHECK (
+        (decisive_received_at IS NULL AND decisive_generation IS NULL AND decisive_disconnected_at IS NULL
+            AND decisive_peer_reservation_id IS NULL AND decisive_peer_generation IS NULL AND decisive_peer_disconnected_at IS NULL AND decisive_epoch IS NULL)
+        OR (decisive_received_at IS NOT NULL AND decisive_generation IS NOT NULL AND decisive_disconnected_at IS NOT NULL
+            AND decisive_peer_reservation_id IS NOT NULL AND decisive_peer_generation IS NOT NULL AND decisive_peer_disconnected_at IS NOT NULL AND decisive_epoch IS NOT NULL
+            AND decisive_peer_reservation_id <> reservation_id AND decisive_generation <= generation
+            AND decisive_received_at >= decisive_disconnected_at AND decisive_received_at >= decisive_peer_disconnected_at)
+    ),
+    CHECK (
+        (both_generation IS NULL AND both_disconnected_at IS NULL AND both_peer_reservation_id IS NULL
+            AND both_peer_generation IS NULL AND both_peer_disconnected_at IS NULL)
+        OR (both_generation IS NOT NULL AND both_disconnected_at IS NOT NULL AND both_peer_reservation_id IS NOT NULL
+            AND both_peer_generation IS NOT NULL AND both_peer_disconnected_at IS NOT NULL
+            AND both_peer_reservation_id <> reservation_id AND both_generation <= generation
+            AND both_peer_disconnected_at > both_disconnected_at
+            AND both_peer_disconnected_at - both_disconnected_at < 60000)
+    )
 ) WITHOUT ROWID;
 
 CREATE TABLE beta_receipt_release (id INTEGER PRIMARY KEY CHECK (id = 1));

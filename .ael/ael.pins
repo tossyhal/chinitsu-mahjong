@@ -184,7 +184,7 @@
           "content_hash": "150ff2fa5075dc34b83f4b5fa2ba2dca021b3812d5601c3f96ad3a332fba761c"
         },
         "worker/accounts/resume-receipts.test.ts": {
-          "content_hash": "bddeb9398cd0eed23fbed23c781b7b73623b857de22fc97dafa3057f6b321f13"
+          "content_hash": "ca9782c34a9768c69c29ee2ab4cbfc5e5dbbe5f01a4e564a9df3026fa36d2027"
         },
         "worker/table/hand-storage.test.ts": {
           "content_hash": "b4946170c93ca14d6d63f84a94384284ac816ec546e8fcbf05fd6d1611fb5b21"
@@ -312,7 +312,7 @@
     "requirement.t16": {
       "verifier_files": {
         "worker/accounts/resume-receipts.test.ts": {
-          "content_hash": "bddeb9398cd0eed23fbed23c781b7b73623b857de22fc97dafa3057f6b321f13"
+          "content_hash": "ca9782c34a9768c69c29ee2ab4cbfc5e5dbbe5f01a4e564a9df3026fa36d2027"
         },
         "worker/table/hand-storage.test.ts": {
           "content_hash": "b4946170c93ca14d6d63f84a94384284ac816ec546e8fcbf05fd6d1611fb5b21"
@@ -343,7 +343,7 @@
           "content_hash": "371f075d4feb87207575ec35af53c7f3590e7e78f54f1aba85fec9506cd9fbd7"
         },
         "worker/accounts/resume-receipts.test.ts": {
-          "content_hash": "bddeb9398cd0eed23fbed23c781b7b73623b857de22fc97dafa3057f6b321f13"
+          "content_hash": "ca9782c34a9768c69c29ee2ab4cbfc5e5dbbe5f01a4e564a9df3026fa36d2027"
         },
         "worker/room-gateway.test.ts": {
           "content_hash": "6efef248f9ceb4ef80eebbbb385c1e39cbb48384279e0f78bd42e86d2f133d35"
@@ -516,7 +516,7 @@
           "content_hash": "371f075d4feb87207575ec35af53c7f3590e7e78f54f1aba85fec9506cd9fbd7"
         },
         "worker/accounts/resume-receipts.test.ts": {
-          "content_hash": "bddeb9398cd0eed23fbed23c781b7b73623b857de22fc97dafa3057f6b321f13"
+          "content_hash": "ca9782c34a9768c69c29ee2ab4cbfc5e5dbbe5f01a4e564a9df3026fa36d2027"
         },
         "worker/accounts/seats.test.ts": {
           "content_hash": "d9a1fdc97861c401e54b664750d8b8a71141aea51f29540b9bd356ee7e007b01"
@@ -559,7 +559,7 @@
           "content_hash": "5247253c789327e1fdf0bb8c0a450abaaf1a650fc59c94a2c7a50b0a1fa8fb9f"
         },
         "worker/accounts/resume-receipts.test.ts": {
-          "content_hash": "bddeb9398cd0eed23fbed23c781b7b73623b857de22fc97dafa3057f6b321f13"
+          "content_hash": "ca9782c34a9768c69c29ee2ab4cbfc5e5dbbe5f01a4e564a9df3026fa36d2027"
         },
         "worker/table/hand-storage.test.ts": {
           "content_hash": "b4946170c93ca14d6d63f84a94384284ac816ec546e8fcbf05fd6d1611fb5b21"
@@ -597,7 +597,7 @@
           "content_hash": "371f075d4feb87207575ec35af53c7f3590e7e78f54f1aba85fec9506cd9fbd7"
         },
         "worker/accounts/resume-receipts.test.ts": {
-          "content_hash": "bddeb9398cd0eed23fbed23c781b7b73623b857de22fc97dafa3057f6b321f13"
+          "content_hash": "ca9782c34a9768c69c29ee2ab4cbfc5e5dbbe5f01a4e564a9df3026fa36d2027"
         },
         "worker/accounts/trial-budget.test.ts": {
           "content_hash": "1be805944c2c18c2f7707770815856b463e3fe591d61b3908c7547b1995b753e"
@@ -767,11 +767,23 @@
         },
         "worker::accounts::resume-receipts::admitResume": {
           "file": "worker/accounts/resume-receipts.ts",
-          "signature_hash": "e580cd80a67534e080b6a3ffcdb5fabf702681a54be21f5175b3ffb3a7922a27"
+          "signature_hash": "1a7f7e80bff2ab6e753e71e5eb94433590cf41096d3b62f41ee72939b045bb08"
+        },
+        "worker::accounts::resume-receipts::advanceResumeWindow": {
+          "file": "worker/accounts/resume-receipts.ts",
+          "signature_hash": "37cfc749bbb18d33b66cceceba49165fc8f0dd5554a16f3789960c8ab93b23fc"
+        },
+        "worker::accounts::resume-receipts::readDecisiveResume": {
+          "file": "worker/accounts/resume-receipts.ts",
+          "signature_hash": "a91b829fd0d2479e2da0332e817d8ec41d621423c3b140fef5e7af97c7bacf60"
+        },
+        "worker::accounts::resume-receipts::readResumeWindow": {
+          "file": "worker/accounts/resume-receipts.ts",
+          "signature_hash": "2d26e36854079814c5bfc7426425d964f61c666b535ebc94047f1bb62c1b7ce4"
         },
         "worker::accounts::resume-receipts::resolveDisconnect": {
           "file": "worker/accounts/resume-receipts.ts",
-          "signature_hash": "4d8a28c8ecd54a37481dfe9f71ad5b12edea1275f334855ac6bd13f45a220aea"
+          "signature_hash": "e1fc5cd6524bc8f9d94c426b13a51d1d6853e8e0f3492856846fa9cdbf15630f"
         },
         "worker::accounts::retention::purgeExpired": {
           "file": "worker/accounts/retention.ts",
@@ -838,7 +850,7 @@
           "content_hash": "371f075d4feb87207575ec35af53c7f3590e7e78f54f1aba85fec9506cd9fbd7"
         },
         "worker/accounts/resume-receipts.test.ts": {
-          "content_hash": "bddeb9398cd0eed23fbed23c781b7b73623b857de22fc97dafa3057f6b321f13"
+          "content_hash": "ca9782c34a9768c69c29ee2ab4cbfc5e5dbbe5f01a4e564a9df3026fa36d2027"
         },
         "worker/accounts/trial-budget.test.ts": {
           "content_hash": "1be805944c2c18c2f7707770815856b463e3fe591d61b3908c7547b1995b753e"

@@ -53,10 +53,13 @@ impl.Bind(ref.component("accounts")) {
         impl.file("worker/accounts/resume-receipts.sql", "Require a stopped beta with no reservations; retain existing data and add seat-scoped receipts.")
         impl.symbol("admitResume", "worker/accounts/resume-receipts.ts")
         impl.symbol("resolveDisconnect", "worker/accounts/resume-receipts.ts")
+        impl.symbol("readDecisiveResume", "worker/accounts/resume-receipts.ts")
+        impl.symbol("readResumeWindow", "worker/accounts/resume-receipts.ts")
+        impl.symbol("advanceResumeWindow", "worker/accounts/resume-receipts.ts")
         impl.symbol("recordUsage", "worker/accounts/trial-budget.ts")
     ]
     verified_by = [
-        impl.file("worker/accounts/resume-receipts.test.ts", "Verify SQLite authorization, generation-scoped receipts, fencing, retry, failure and seat release.")
+        impl.file("worker/accounts/resume-receipts.test.ts", "Verify SQLite authorization, versioned window races, exact decisive compare-and-set, both-missing fencing, retry, failure and seat release.")
     ]
 }
 
