@@ -98,7 +98,7 @@ export function createRematch(previousRoom: string, handlers: Handlers, initial?
       stopForRecheck();
       return;
     }
-    if (view.status === "unavailable" && now >= retryUntil) return;
+    if (autoUntil === null && view.status === "unavailable" && now >= retryUntil) return;
     const period =
       view.status === "unavailable"
         ? 1000
@@ -166,7 +166,7 @@ export function createRematch(previousRoom: string, handlers: Handlers, initial?
         if (next.mode && view.mode && next.mode !== view.mode) throw new Error();
         if (wasRecheck) {
           view =
-            next.status === "expired" && possiblyAccepted === false
+            next.status === "closed" || (next.status === "expired" && possiblyAccepted === false)
               ? next
               : { ...view, status: "expired" };
           return;
