@@ -76,6 +76,80 @@ it("名前は見た目の文字数で検証し、空白・制御文字・13文�
   expect(validNickname("か\u3099")).toBe(true);
 });
 
+it("enforces the 12-grapheme boundary for guest registration and rename", () => {
+  for (const unit of ["a", "か\u3099", "ש\u05bc\u05c1", "👨‍👩‍👧‍👦"]) {
+    for (const count of [12, 13]) {
+      const nickname = unit.repeat(count);
+      const guest = { type: "guest", nickname } as const;
+      expect(
+        transition(
+          initialInteraction,
+          { type: "request", command: guest },
+          context({ session: null }),
+        ).effect,
+      ).toEqual(count === 12 ? guest : undefined);
+      const ctx = context();
+      const opened = transition(initialInteraction, { type: "openRename" }, ctx).state;
+      const edited = transition(opened, { type: "editRename", nickname }, ctx).state;
+      const rename = { type: "rename", nickname } as const;
+      const result = transition(edited, { type: "request", command: rename }, ctx);
+      expect(result.effect).toEqual(count === 12 ? rename : undefined);
+      if (count === 13) expect(result.state.rename?.invalid).toBe(true);
+    }
+  }
+});
+
+it("starts and validates nicknames without Intl.Segmenter", async () => {
+  vi.stubGlobal("Intl", Object.create(Intl, { Segmenter: { value: undefined } }));
+  vi.resetModules();
+  const { Lobby: CompatibleLobby } = await import("./Lobby");
+  const {
+    initialInteraction: initial,
+    transition: move,
+    validNickname: valid,
+  } = await import("./interaction");
+  const props: LobbyProps = {
+    ...context(),
+    invitation: null,
+    connected: true,
+    onCommand: () => {},
+    onOpenStatistics: () => {},
+    onCloseStatistics: () => {},
+  };
+  expect(renderToString(() => <CompatibleLobby {...props} session={null} />)).toContain(
+    "ゲストで始める",
+  );
+  expect(renderToString(() => <CompatibleLobby {...props} />)).toContain("部屋を作る");
+
+  const validNames = [
+    "a".repeat(12),
+    "a".repeat(11) + "a\u0301",
+    "か\u3099".repeat(12),
+    "ש\u05bc\u05c1".repeat(12),
+    "👨‍👩‍👧‍👦".repeat(12),
+  ];
+  const invalidNames = ["", "　 ", "\u0301", "\u200d", "a\n", "a\u202e", "\ud800", "a".repeat(13)];
+  for (const [names, accepted] of [
+    [validNames, true],
+    [invalidNames, false],
+  ] as const) {
+    for (const nickname of names) {
+      expect(valid(nickname)).toBe(accepted);
+      const guest = { type: "guest", nickname } as const;
+      expect(
+        move(initial, { type: "request", command: guest }, context({ session: null })).effect,
+      ).toEqual(accepted ? guest : undefined);
+      const ctx = context();
+      const opened = move(initial, { type: "openRename" }, ctx).state;
+      const edited = move(opened, { type: "editRename", nickname }, ctx).state;
+      const rename = { type: "rename", nickname } as const;
+      const result = move(edited, { type: "request", command: rename }, ctx);
+      expect(result.effect).toEqual(accepted ? rename : undefined);
+      if (!accepted) expect(result.state.rename?.invalid).toBe(true);
+    }
+  }
+});
+
 it("名前変更フォームは入力値をテキストで示し、検証エラーと送信中を表す", () => {
   const view = (invalid: boolean, disabled: boolean) =>
     renderToString(() => (

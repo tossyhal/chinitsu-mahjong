@@ -10,6 +10,7 @@ impl.Bind(ref.component("client")) {
         impl.file("src/lobby/InputSettings.tsx", "対局前の操作設定を編集し、明示的に保存する。")
         impl.file("src/lobby/protocol.ts", "ロビーの表示状態と親に渡すコマンドの形式。")
         impl.file("src/lobby/interaction.ts", "未確定の確認、古い表示の拒否と重複操作の抑止。")
+        impl.symbol("validNickname", "src/lobby/interaction.ts")
         impl.file("src/lobby/lobby.css", "ロビー、招待、待機室、設定と戦績の配置。")
     ]
     verified_by = [
@@ -25,7 +26,7 @@ impl.Bind(ref.requirement("t14")) {
 }
 
 impl.Bind(ref.requirement("t13")) {
-    verified_by = [impl.file("src/lobby/Lobby.test.tsx", "設定からの名前変更、取消、入力検査、再試行、本人変更時の下書き破棄を確認する。")]
+    verified_by = [impl.file("src/lobby/Lobby.test.tsx", "設定からの名前変更、取消、入力検査、再試行、本人変更時の下書き破棄を確認する。 Tests startup and nickname validation without Intl.Segmenter.")]
 }
 
 impl.Bind(ref.requirement("t10")) {

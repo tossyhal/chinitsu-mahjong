@@ -585,6 +585,45 @@ it("本人の牌が異なっても操作ボタンの表示と活性は同じ", (
   expect(controls(render(responseA))).toEqual(controls(render(responseB)));
 });
 
+it("対局操作に時計・6宣言・山をまとめる", () => {
+  const html = renderToString(() => (
+    <Board snapshot={snapshot()} connected={true} onConfirm={() => {}} />
+  )).replace(/<!--.*?-->/g, "");
+  const controls = html.split('aria-label="対局操作"')[1]?.split("</section>")[0] ?? "";
+  for (const text of [
+    "通信により受付時刻とずれます",
+    "リーチ",
+    "ツモ",
+    "ロン",
+    "チー",
+    "ポン",
+    "カン",
+    "山 8枚",
+  ])
+    expect(controls).toContain(text);
+});
+
+it("使用牌を選ぶ確認中も手牌を選択できる", () => {
+  const board = snapshot();
+  const initial = { ...initialInteraction };
+  try {
+    Object.assign(initialInteraction, {
+      key: decisionKey(board),
+      connected: true,
+      draft: { action: "reach", tileIds: [] },
+    });
+    const html = renderToString(() => (
+      <Board snapshot={board} connected={true} onConfirm={() => {}} />
+    ));
+    const hand = html.match(/<section[^>]*class="board-hand"[\s\S]*?<\/section>/)?.[0] ?? "";
+    expect(html).toContain('aria-label="リーチの確認"');
+    expect(hand.match(/<button/g)).toHaveLength(5);
+    expect(hand).not.toMatch(/<button[^>]* disabled/);
+  } finally {
+    Object.assign(initialInteraction, initial);
+  }
+});
+
 it("山の残り枚数と判断時計を示し、基本時間の後だけ考慮時間を減らす", () => {
   const view = snapshot("response");
   if (!view.decision) throw new Error("fixture");
