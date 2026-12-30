@@ -11,13 +11,13 @@ impl.Bind(ref.component("table").operation("expire")) {
         impl.symbol("adjudicate", "worker/table/deadlines.ts")
         impl.symbol("markSettled", "worker/table/deadlines.ts")
     ]
-    verified_by = [impl.file("worker/table/deadlines.test.ts", "T09・T11・T16・T23：判断と切断の論理期限、同時到来、遅延と終局の優先順。")]
+    verified_by = [impl.file("worker/table/deadlines.test.ts", "T09・T11・T16・T23：判断と切断の論理期限、同時到来、遅延と終局の優先順。 Failed resume preserves deadline and result precedence.")]
     unverified = [impl.Gap { reason = "実卓での時間切れ後の永続化・物理アラームとの統合は未試験。" }]
 }
 
 impl.Bind(ref.component("table").operation("presence_changed")) {
     code = [impl.symbol("adjudicate", "worker/table/deadlines.ts")]
-    verified_by = [impl.file("worker/table/deadlines.test.ts", "T11・T17・T22・T23：世代交代、片側60秒と双方連続10秒、元の期限の復元。通常の切断通知と、期限までの接続を証明できない障害を区別する。")]
+    verified_by = [impl.file("worker/table/deadlines.test.ts", "T11・T17・T22・T23：世代交代、片側60秒と双方連続10秒、元の期限の復元。通常の切断通知と、期限までの接続を証明できない障害を区別する。 A valid reconnect clears the failed resume marker without extending the original deadline.")]
     unverified = [impl.Gap { reason = "接続の検出、認証済み世代の一括保存と再送は未試験。" }]
 }
 

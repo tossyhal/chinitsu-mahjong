@@ -57,12 +57,12 @@ impl.Bind(ref.component("table").operation("presence_changed")) {
 
 impl.Bind(ref.requirement("t10")) {
     verified_by = [
-        impl.file("tests/table.test.mjs", "招待確認、URLトークンとコードによる同時参加、二重着席の拒否、退出・再入室での準備解除、削除後の予約と招待の失効。最後の準備と削除は片方だけ成立し、両席の戦績と解放が結果に一致する。残り5秒の予約から復帰し、両席が接続中でも待機期限にAlarmで失効を通知し、戦績を付けず招待・両席・卓を解放することを確認する。")
+        impl.file("tests/table.test.mjs", "招待確認、URLトークンとコードによる同時参加、二重着席の拒否、退出・再入室での準備解除、削除後の予約と招待の失効。最後の準備と削除は片方だけ成立し、両席の戦績と解放が結果に一致する。残り5秒の予約から復帰し、両席が接続中でも待機期限にAlarmで失効を通知し、戦績を付けず招待・両席・卓を解放することを確認する。 ReadyLoss: recover ready notifications after a lost synchronization response.")
         impl.file("worker/room-gateway.test.ts", "部屋主の待機室再読込で既存コードだけを返し、別タブの改名・着席や作成応答消失後の復帰と作成時の応答維持を確認する。")
     ]
 }
 impl.Bind(ref.requirement("t11")) {
-    verified_by = [impl.file("tests/table.test.mjs", "復帰保存後の同期応答消失から再接続しても、元の判断と期限を維持する。")]
+    verified_by = [impl.file("tests/table.test.mjs", "復帰保存後の同期応答消失から再接続しても、元の判断と期限を維持する。 TxRollback: a failed resume transaction does not become a disconnect loss.")]
 }
 impl.Bind(ref.requirement("t12")) {
     verified_by = [
@@ -83,7 +83,7 @@ impl.Bind(ref.requirement("t21")) {
     verified_by = [impl.file("tests/table.test.mjs", "接続済みでもセッション期限後の降参には失効を通知し、相手の有効な降参だけを戦績に反映する。")]
 }
 impl.Bind(ref.requirement("t22")) {
-    verified_by = [impl.file("tests/table.test.mjs", "復帰直後の同期不能で残った現世代の不在を、独立巡回または相手の切断で検出する。片側の期限にAlarmで初めて検出した場合は障害無効とし戦績を加算しない。")]
+    verified_by = [impl.file("tests/table.test.mjs", "復帰直後の同期不能で残った現世代の不在を、独立巡回または相手の切断で検出する。片側の期限にAlarmで初めて検出した場合は障害無効とし戦績を加算しない。 TxRollback: a failed resume transaction is invalidated at the original disconnect deadline.")]
 }
 impl.Bind(ref.requirement("t23")) {
     verified_by = [impl.file("tests/table.test.mjs", "ローカルの実接続を双方とも閉じ、10秒経過後の無効と両者の再着席を確認する。復帰保存後に新しい接続がないときも、双方不在で無効となり戦績に反映しない。")]

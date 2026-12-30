@@ -395,6 +395,26 @@ export function createHandFlow(
     });
   }
 
+  async function savePresence(
+    hand: Hand,
+    clock: Clock,
+    type: "disconnect" | "missingSocket" | "reconnect",
+  ) {
+    const next = { ...hand, clock };
+    if (type !== "disconnect") return store.save(next);
+    try {
+      await store.save(next);
+    } catch (error) {
+      try {
+        if (store.load && JSON.stringify(store.load()) === JSON.stringify(hand))
+          await store.save(next);
+      } catch {
+        // Preserve the original save failure when reconciliation also fails.
+      }
+      throw error;
+    }
+  }
+
   async function presence(
     hand: Hand,
     at: number,
@@ -423,7 +443,7 @@ export function createHandFlow(
         if (result === "ended") return "ended";
         return result === "opened" ? "accepted" : "held";
       }
-      await store.save({ ...hand, clock: step.clock });
+      await savePresence(hand, step.clock, type);
       return "held";
     }
     if (step.kind === "timeout") {
@@ -431,7 +451,7 @@ export function createHandFlow(
       return result === "timeout" ? "ignored" : result;
     }
     if (step.kind === "ended") await stop(hand, step.clock);
-    if (step.kind === "accepted") await store.save({ ...hand, clock: step.clock });
+    if (step.kind === "accepted") await savePresence(hand, step.clock, type);
     return step.kind;
   }
 

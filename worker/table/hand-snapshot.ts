@@ -68,7 +68,7 @@ function consistent(hand: Hand) {
   )
     return false;
   for (const seat of ["A", "B"] as const) {
-    const { generation, disconnectedAt } = connections[seat];
+    const { generation, disconnectedAt, failedResume } = connections[seat];
     if (
       !Number.isSafeInteger(hand.match.wins[seat]) ||
       hand.match.wins[seat] < 0 ||
@@ -77,6 +77,7 @@ function consistent(hand: Hand) {
       !Number.isSafeInteger(generation) ||
       generation < 0 ||
       (disconnectedAt !== null && !Number.isSafeInteger(disconnectedAt)) ||
+      (failedResume !== undefined && (failedResume !== true || disconnectedAt === null)) ||
       !Number.isSafeInteger(clock.reserveMs[seat]) ||
       clock.reserveMs[seat] < 0 ||
       clock.reserveMs[seat] > MAX_RESERVE_MS

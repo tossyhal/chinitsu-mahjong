@@ -164,6 +164,66 @@ test("T11/T22 相手の現世代の接続が確認できないときは片側の
   }
 });
 
+test("a failed resume changes only the affected disconnect loss into service failure", () => {
+  const flagged: Clock = {
+    ...missingA,
+    connections: { ...missingA.connections, A: { ...missingA.connections.A, failedResume: true } },
+  };
+  const serviceFailure = { kind: "invalid", reason: "serviceFailure", at: 60_000 };
+  assert.deepEqual(nextDeadline(missingA), lostA);
+  assert.deepEqual(nextDeadline(flagged), serviceFailure);
+  assert.equal(send(flagged, 59_999).clock.result, null);
+  for (const at of [60_000, 60_001]) {
+    assert.deepEqual(send(flagged, at).clock.result, serviceFailure);
+    assert.deepEqual(send(flagged, at, reconnectA).clock.result, serviceFailure);
+  }
+  assert.deepEqual(send(flagged, 59_999, { ...reconnectA, generation: 0 }).clock, flagged);
+  const back = send(flagged, 59_999, reconnectA).clock;
+  assert.deepEqual(back.connections.A, { generation: 2, disconnectedAt: null });
+  const again = send(back, 60_001, connection("disconnect", "A", 2)).clock;
+  assert.deepEqual(nextDeadline(again), { kind: "disconnect", loser: "A", at: 120_001 });
+});
+
+test("failed resume preserves both-missing, decision, surrender and settled precedence", () => {
+  const flagged: Clock = {
+    ...missingA,
+    connections: { ...missingA.connections, A: { ...missingA.connections.A, failedResume: true } },
+  };
+  const both = send(flagged, 55_000, disconnectB).clock;
+  assert.deepEqual(nextDeadline(both), { ...invalid, at: 65_000 });
+  assert.deepEqual(send(both, 65_000).clock.result, { ...invalid, at: 65_000 });
+  assert.deepEqual(send(both, 62_000, reconnectB).clock.result, {
+    kind: "invalid",
+    reason: "serviceFailure",
+    at: 62_000,
+  });
+  const earlyBack = send(both, 59_999, reconnectB).clock;
+  assert.deepEqual(send(earlyBack, 60_000).clock.result, {
+    kind: "invalid",
+    reason: "serviceFailure",
+    at: 60_000,
+  });
+  const active = send(
+    { ...flagged, handId: receipt.handId, reserveMs: { A: 0, B: 40_000 } },
+    0,
+    response,
+  ).clock;
+  const earlier = timeout(active, 60_000);
+  assert.equal(earlier.expired.deadline, 20_000);
+  assert.deepEqual(send(earlier.clock, 60_000).clock.result, {
+    kind: "invalid",
+    reason: "serviceFailure",
+    at: 60_000,
+  });
+  assert.deepEqual(send(flagged, 59_999, connection("surrender", "B")).clock.result, {
+    kind: "surrender",
+    loser: "B",
+    at: 59_999,
+  });
+  const settled = markSettled(flagged, 1_000);
+  assert.deepEqual(send(settled, 60_000).clock, settled);
+});
+
 test("T11 59秒・59.999秒なら復帰。重複切断・旧世代通知では元の60秒期限を変えない", () => {
   const open = send(missingA, 1_000, response).clock;
   const duplicate = send(open, 2_000, connection("disconnect", "A"));

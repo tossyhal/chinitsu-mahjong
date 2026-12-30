@@ -41,6 +41,26 @@ function injectFaults(directory, waitingCode) {
     import { GameTable as Table } from "./original.ts";
     export class GameTable extends Table {
       async fetch(request) {
+        if (new URL(request.url).pathname === "/lobby") {
+          const storage = this.ctx.storage;
+          const lobby = storage.kv.get("room")?.lobby;
+          if (lobby?.members.A.nickname === "ReadyLoss" && !lobby.ready.A && !lobby.ready.B) {
+            const command = await request.clone().json();
+            if (command.type === "ready" && command.seat.seat === "A") {
+              const sync = storage.sync;
+              storage.sync = async () => {
+                await sync.call(storage);
+                const ready = storage.kv.get("room")?.lobby.ready;
+                if (ready?.A && !ready.B) {
+                  storage.sync = sync;
+                  throw Error("ready save reply lost");
+                }
+              };
+              try { return await super.fetch(request); }
+              finally { storage.sync = sync; }
+            }
+          }
+        }
         if (new URL(request.url).pathname === "/lobby" && !this.ctx.storage.kv.get("room")) {
           const { seat, nickname } = await request.clone().json();
           if (seat.confirmed && nickname === "再戦未到着") return new Response(null, { status: 503 });
@@ -53,6 +73,39 @@ function injectFaults(directory, waitingCode) {
             };
             try { return await super.fetch(request); }
             finally { storage.sync = sync; }
+          }
+        }
+        if (request.headers.get("Upgrade") === "websocket") {
+          const storage = this.ctx.storage;
+          const lobby = storage.kv.get("room")?.lobby;
+          if (lobby?.status === "starting" && lobby.members.B?.nickname === "TxRollback" &&
+              storage.sql.exec("SELECT 1 FROM sqlite_schema WHERE name = 'current_hand'").toArray().length) {
+            const access = JSON.parse(request.headers.get("X-Table-Access") || "{}");
+            const [before] = storage.sql.exec("SELECT json_extract(snapshot, '$.clock.connections.B.generation') AS generation, json_extract(snapshot, '$.clock.connections.B.disconnectedAt') AS disconnectedAt FROM current_hand WHERE id = 1").toArray();
+            if (access.seat === "B" && before?.generation === 1 &&
+                before.disconnectedAt !== null && access.previous === before.generation) {
+              const transaction = storage.transaction;
+              let injected = false;
+              storage.transaction = (run) => transaction.call(storage, async () => {
+                const result = await run();
+                const [after] = storage.sql.exec("SELECT json_extract(snapshot, '$.clock.connections.B.generation') AS generation, json_extract(snapshot, '$.clock.connections.B.disconnectedAt') AS disconnectedAt FROM current_hand WHERE id = 1").toArray();
+                if (!injected && after?.generation === before.generation + 1 && after.disconnectedAt === null) {
+                  injected = true;
+                  throw Error("reconnect transaction rolled back");
+                }
+                return result;
+              });
+              try { return await super.fetch(request); }
+              finally {
+                storage.transaction = transaction;
+                if (injected) {
+                  // This marker is outside the rollback so the test can prove the fault was reached.
+                  storage.sql.exec("CREATE TABLE IF NOT EXISTS test_reconnect_fault (id INTEGER PRIMARY KEY)");
+                  storage.sql.exec("INSERT INTO test_reconnect_fault DEFAULT VALUES");
+                  await storage.sync();
+                }
+              }
+            }
           }
         }
         if (request.headers.get("Upgrade") !== "websocket" || !this.ctx.getWebSockets("B").length)
@@ -79,6 +132,23 @@ function injectFaults(directory, waitingCode) {
             await storage.setAlarm(deadline);
           }
         }
+      }
+      async webSocketClose(ws) {
+        await super.webSocketClose(ws);
+        const storage = this.ctx.storage;
+        const lobby = storage.kv.get("room")?.lobby;
+        if (lobby?.status !== "starting" || lobby.members.B?.nickname !== "TxRollback" ||
+            ws.deserializeAttachment()?.seat !== "B" ||
+            !storage.sql.exec("SELECT 1 FROM sqlite_schema WHERE name = 'current_hand'").toArray().length) return;
+        const [seat] = storage.sql.exec("SELECT json_extract(snapshot, '$.clock.connections.B.generation') AS generation, json_extract(snapshot, '$.clock.connections.B.disconnectedAt') AS disconnectedAt FROM current_hand WHERE id = 1").toArray();
+        if (seat?.generation !== 1 || seat.disconnectedAt === null) return;
+        const deadline = Date.now() + 4000;
+        await storage.transaction(async () => {
+          const result = storage.sql.exec("UPDATE current_hand SET snapshot = json_set(snapshot, '$.clock.connections.B.disconnectedAt', ?) WHERE id = 1", deadline - 60000);
+          if (result.rowsWritten !== 1) throw Error("disconnect deadline not set");
+          await storage.setAlarm(deadline);
+        });
+        await storage.sync();
       }
     }`,
   );
@@ -428,7 +498,34 @@ export function createTableRig() {
           .get()?.absent === 1
       );
     }
-    return { ...result, stored, absentA };
+    function reconnectState() {
+      using db = new DatabaseSync(join(directory, added[0]), { readOnly: true });
+      const row = db
+        .prepare(`SELECT json_extract(snapshot, '$.kind') AS kind,
+          json_extract(snapshot, '$.clock.decision') AS decision,
+          json_extract(snapshot, '$.clock.connections.A.generation') AS generationA,
+          json_extract(snapshot, '$.clock.connections.A.disconnectedAt') AS disconnectedAtA,
+          json_extract(snapshot, '$.clock.connections.B.generation') AS generationB,
+          json_extract(snapshot, '$.clock.connections.B.disconnectedAt') AS disconnectedAtB
+          FROM current_hand WHERE id = 1`)
+        .get();
+      if (!row) return null;
+      const faults = db
+        .prepare("SELECT 1 FROM sqlite_schema WHERE name = 'test_reconnect_fault'")
+        .get()
+        ? db.prepare("SELECT count(*) AS n FROM test_reconnect_fault").get().n
+        : 0;
+      return {
+        kind: row.kind,
+        decision: row.decision === null ? null : JSON.parse(row.decision),
+        connections: {
+          A: { generation: row.generationA, disconnectedAt: row.disconnectedAtA },
+          B: { generation: row.generationB, disconnectedAt: row.disconnectedAtB },
+        },
+        faults,
+      };
+    }
+    return { ...result, stored, absentA, reconnectState };
   }
 
   function localAccounts() {

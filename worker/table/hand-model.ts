@@ -23,6 +23,7 @@ export type EndResult = FinishedResult | Extract<Clock["result"], { kind: "inval
 // 局面の保存と通知準備は非同期。最後の受付開始は通知と同じ同期トランザクションで
 // 記録する。失敗時は未提示のまま残し、未確定の通知を外に出さない。
 export type HandStore = {
+  load?: () => Hand | null;
   save: (hand: Hand) => Promise<void>;
   prepareOpen: () => Promise<(opened: Hand) => undefined>;
 };
