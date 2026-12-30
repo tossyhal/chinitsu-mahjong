@@ -83,6 +83,9 @@ export function invalidEnding(result: unknown, releaseUnconfirmed = false) {
   return result.reason === "serviceFailure" ? `${reason}戦績には反映されません。` : reason;
 }
 
+// Keep one fetch signal per foreground operation, replacing it after a timeout.
+const transports = new WeakMap<AbortSignal, AbortController>();
+
 export async function post(
   path: `/api/${string}`,
   body: object,
@@ -90,20 +93,56 @@ export async function post(
   cache?: RequestCache,
   turnstileToken?: string,
 ) {
-  const response = await fetch(apiPath(path), {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Chinitsu": "1",
-      ...(turnstileToken && { "X-Chinitsu-Turnstile": turnstileToken }),
-    },
-    body: JSON.stringify(body),
-    redirect: "error",
-    signal,
-    cache,
-  });
-  if (!response.ok) throw response;
-  const data: unknown = await response.json();
-  if (!object(data)) throw new Error();
-  return data;
+  signal.throwIfAborted();
+  let transport = transports.get(signal);
+  if (!transport || transport.signal.aborted) {
+    transport = new AbortController();
+    transports.set(signal, transport);
+  }
+  const current = transport;
+  const abort = () => current.abort(signal.reason);
+  let interrupt!: (reason: unknown) => void;
+  const interrupted = new Promise<never>((_, reject) => (interrupt = reject));
+  const onInterrupt = () => interrupt(current.signal.reason);
+  signal.addEventListener("abort", abort, { once: true });
+  current.signal.addEventListener("abort", onInterrupt, { once: true });
+  const timer = setTimeout(() => current.abort(new TypeError("HTTP request timed out")), 8000);
+  try {
+    const response = await Promise.race([
+      fetch(apiPath(path), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Chinitsu": "1",
+          ...(turnstileToken && { "X-Chinitsu-Turnstile": turnstileToken }),
+        },
+        body: JSON.stringify(body),
+        redirect: "error",
+        signal: current.signal,
+        cache,
+      }),
+      interrupted,
+    ]);
+    current.signal.throwIfAborted();
+    if (!response.ok) {
+      if (response.status !== 503) throw response;
+      let data: unknown;
+      try {
+        data = await Promise.race([response.json(), interrupted]);
+        current.signal.throwIfAborted();
+      } catch {
+        if (signal.aborted) throw signal.reason;
+        throw new Response(null, response);
+      }
+      throw new Response(JSON.stringify(data), response);
+    }
+    const data: unknown = await Promise.race([response.json(), interrupted]);
+    current.signal.throwIfAborted();
+    if (!object(data)) throw new Error();
+    return data;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", abort);
+    current.signal.removeEventListener("abort", onInterrupt);
+  }
 }

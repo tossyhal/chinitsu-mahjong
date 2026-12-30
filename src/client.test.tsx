@@ -1,3 +1,4 @@
+import { renderToString } from "solid-js/web";
 import { afterEach, expect, it, vi } from "vitest";
 import { createClient, type State } from "./client";
 import type { RoomView } from "./lobby/protocol";
@@ -1197,6 +1198,331 @@ it.each(["replaced", "4001", "rejected", "unconfirmed"])(
     expect(sockets[1].protocols.at(-1)).toBe("open");
     sockets[1].message({ type: "snapshot", generation: 7, snapshot });
     expect(app.state.board.connection).toBe("connected");
+  },
+);
+
+it.each([null, 4])(
+  "T17 recovery: startup invite uses only a known generation (%s)",
+  async (saved) => {
+    const storage = tabStorage();
+    if (saved)
+      storage.set(
+        "chinitsu:connection",
+        JSON.stringify({ roomId: room.roomId, seat: room.seat, generation: saved }),
+      );
+    const app = setup(`#invite=${token}`);
+    app.reply(session);
+    app.reply({ room: { ...room, status: "starting" } });
+    await app.client.start();
+    expect(sockets[0].protocols.at(-1)).toBe(saved ? `g.${saved}` : "first");
+    app.client.dispose();
+  },
+);
+
+it.each([null, 4])(
+  "T17 recovery: invite during startup seat lookup uses only a known generation (%s)",
+  async (saved) => {
+    const storage = tabStorage();
+    if (saved)
+      storage.set(
+        "chinitsu:connection",
+        JSON.stringify({ roomId: room.roomId, seat: room.seat, generation: saved }),
+      );
+    const app = setup();
+    app.reply(session);
+    const reply = app.defer();
+    const starting = app.client.start();
+    await vi.waitFor(() => expect(app.requests).toHaveLength(2));
+    app.navigate(`#invite=${token}`);
+    reply(Response.json({ room: { ...room, status: "starting" } }));
+    await starting;
+    expect(sockets[0].protocols.at(-1)).toBe(saved ? `g.${saved}` : "first");
+    app.client.dispose();
+  },
+);
+
+it("T17 recovery: standalone rejection can be manually resynchronized", async () => {
+  const app = await resume();
+  const old = sockets[0];
+  old.message({ type: "snapshot", generation: 4, snapshot });
+  expect(app.client.confirm(input)).toBe(true);
+  old.message({ type: "rejected" });
+  expect(app.state.board.connection).toBe("rejected");
+  app.reply({ room: { ...room, status: "starting" } });
+  await app.client.run({ type: "refresh" });
+  expect(sockets).toHaveLength(2);
+  expect(sockets[1].protocols.at(-1)).toBe("open");
+  expect(app.client.confirm({ ...input, operationId: "new" })).toBe(false);
+  old.message({ type: "snapshot", generation: 4, snapshot });
+  old.message({ type: "replaced" });
+  old.close(4001);
+  sockets[1].message({ type: "snapshot", generation: 5, snapshot });
+  expect(app.state.board.connection).toBe("connected");
+  expect(sockets[1].send).not.toHaveBeenCalled();
+  expect(app.client.confirm({ ...input, operationId: "new" })).toBe(true);
+  app.client.dispose();
+});
+
+it.each([0, 1])(
+  "T17 recovery: refreshes a socket without a first frame (readyState %i)",
+  async (readyState) => {
+    const app = await resume();
+    const old = sockets[0];
+    old.readyState = readyState;
+    app.reply({ room });
+    await app.client.run({ type: "refresh" });
+    expect(sockets).toHaveLength(2);
+    expect(sockets[1].protocols.at(-1)).toBe("open");
+    old.close(4001);
+    sockets[1].message({ type: "snapshot", generation: 1, snapshot });
+    expect(app.state.board.connection).toBe("connected");
+    expect(app.client.confirm(input)).toBe(true);
+    app.client.dispose();
+  },
+);
+
+it.each(["discard", "surrender"] as const)(
+  "T17 recovery: silent %s exposes a retryable manual update without replay",
+  async (action) => {
+    const app = await resume();
+    const old = sockets[0];
+    old.message({ type: "snapshot", generation: 4, snapshot });
+    if (action === "discard") expect(app.client.confirm(input)).toBe(true);
+    else expect(app.client.surrender({ matchId: "match", handId: "hand", version: 1 })).toBe(true);
+    await vi.advanceTimersByTimeAsync(3999);
+    expect(app.state.board).not.toHaveProperty("recoverable", true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(app.state.board).toMatchObject({ connection: "connected", recoverable: true });
+    expect(sockets).toHaveLength(1);
+    app.reply({}, 503);
+    await app.client.run({ type: "refresh" });
+    expect(app.state.board).toMatchObject({ recoverable: true });
+    app.reply({ room: { ...room, status: "starting" } });
+    await app.client.run({ type: "refresh" });
+    expect(sockets).toHaveLength(2);
+    const current = sockets[1];
+    expect(current.protocols.at(-1)).toBe("open");
+    expect(app.client.confirm({ ...input, operationId: "new" })).toBe(false);
+    current.message({ type: "snapshot", generation: 4, snapshot });
+    current.message({ type: "snapshot", generation: 5, snapshot: { ...snapshot, version: 0 } });
+    current.message({
+      type: "snapshot",
+      generation: 5,
+      snapshot: { ...snapshot, board: { ...snapshot.board, seat: "A" } },
+    });
+    expect(app.client.confirm({ ...input, operationId: "new" })).toBe(false);
+    current.message({ type: "snapshot", generation: 5, snapshot });
+    expect(current.send).not.toHaveBeenCalled();
+    expect(app.client.confirm({ ...input, operationId: "new" })).toBe(true);
+    expect(current.send).toHaveBeenCalledTimes(1);
+    app.client.dispose();
+  },
+);
+
+it.each(["held", "failed retry"] as const)(
+  "T17 recovery: %s remains manually recoverable after same-receipt reconnect",
+  async (failure) => {
+    const app = await resume();
+    const first = sockets[0];
+    first.message({ type: "snapshot", generation: 4, snapshot });
+    expect(app.client.confirm(input)).toBe(true);
+    if (failure === "held") first.message({ type: "held" });
+    first.close();
+    await vi.advanceTimersByTimeAsync(1000);
+    const second = sockets[1];
+    if (failure === "failed retry")
+      second.send.mockImplementationOnce(() => {
+        throw new Error("send failed");
+      });
+    second.message({ type: "snapshot", generation: 5, snapshot });
+    if (failure === "failed retry") {
+      await vi.advanceTimersByTimeAsync(1000);
+      sockets[2].message({ type: "snapshot", generation: 6, snapshot });
+    }
+    await vi.advanceTimersByTimeAsync(4000);
+    const old = sockets.at(-1)!;
+    expect(app.state.board).toMatchObject({ connection: "connected", recoverable: true });
+    expect(app.client.confirm({ ...input, operationId: "new" })).toBe(false);
+    app.reply({ room: { ...room, status: "starting" } });
+    await app.client.run({ type: "refresh" });
+    const current = sockets.at(-1)!;
+    expect(current).not.toBe(old);
+    expect(current.protocols.at(-1)).toBe("open");
+    expect(app.client.confirm({ ...input, operationId: "new" })).toBe(false);
+    old.close(4001);
+    current.message({ type: "snapshot", generation: failure === "held" ? 6 : 7, snapshot });
+    expect(current.send).not.toHaveBeenCalled();
+    expect(app.client.confirm({ ...input, operationId: "new" })).toBe(true);
+    app.client.dispose();
+  },
+);
+
+it("T17 recovery: the board exposes the existing update button only during recovery", async () => {
+  const app = await resume();
+  const ws = sockets[0];
+  ws.message({ type: "snapshot", generation: 4, snapshot });
+  expect(app.client.confirm(input)).toBe(true);
+  let view = app.state;
+  vi.doMock("./client", () => ({
+    guestBeta: false,
+    createClient: (publish: (state: State) => void) => {
+      publish(view);
+      return {
+        start: vi.fn(),
+        dispose: vi.fn(),
+        run: vi.fn(),
+        confirm: vi.fn(),
+        surrender: vi.fn(),
+      };
+    },
+  }));
+  try {
+    const { default: App } = await import("./App");
+    const html = () => renderToString(() => <App />);
+    expect(html()).not.toContain("接続を更新");
+    await vi.advanceTimersByTimeAsync(4000);
+    view = app.state;
+    expect(html()).toContain("接続を更新");
+    view = { ...view, board: { ...view.board, resyncing: true, connection: "connecting" } };
+    expect(html()).not.toContain('aria-label="対戦の終了"');
+    ws.message({
+      type: "snapshot",
+      generation: 4,
+      snapshot: { ...snapshot, lastOperationId: input.operationId },
+    });
+    view = app.state;
+    expect(html()).not.toContain("接続を更新");
+  } finally {
+    vi.doUnmock("./client");
+    vi.resetModules();
+    app.client.dispose();
+  }
+});
+
+it("T17 recovery: repeated snapshots do not postpone the grace, and acknowledgement cancels it", async () => {
+  const app = await resume();
+  const ws = sockets[0];
+  ws.message({ type: "snapshot", generation: 4, snapshot });
+  expect(app.client.confirm(input)).toBe(true);
+  await vi.advanceTimersByTimeAsync(2500);
+  ws.message({ type: "snapshot", generation: 4, snapshot });
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(app.state.board).toMatchObject({ recoverable: true });
+  ws.message({
+    type: "snapshot",
+    generation: 4,
+    snapshot: { ...snapshot, lastOperationId: input.operationId },
+  });
+  expect(app.state.board).not.toHaveProperty("recoverable");
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(app.state.board).not.toHaveProperty("recoverable");
+  expect(sockets).toHaveLength(1);
+  app.client.dispose();
+});
+
+it("T17 recovery: manual resynchronization does not accept a stale lobby over a board", async () => {
+  const app = await resume();
+  sockets[0].message({ type: "snapshot", generation: 4, snapshot });
+  expect(app.client.confirm(input)).toBe(true);
+  await vi.advanceTimersByTimeAsync(4000);
+  const starting = { ...room, status: "starting" as const };
+  app.reply({ room: starting });
+  await app.client.run({ type: "refresh" });
+  expect(sockets).toHaveLength(2);
+  const current = sockets[1];
+  current.message({ type: "lobby", generation: 5, room: starting, connectionId });
+  expect(app.state.board.connection).toBe("connecting");
+  expect(app.client.confirm({ ...input, operationId: "new" })).toBe(false);
+  current.message({ type: "snapshot", generation: 5, snapshot });
+  expect(app.state.board.connection).toBe("connected");
+  expect(current.send).not.toHaveBeenCalled();
+  app.client.dispose();
+});
+
+it("T17 recovery: a failed manual connection can be rechecked without replay", async () => {
+  const app = await resume();
+  sockets[0].message({ type: "snapshot", generation: 4, snapshot });
+  expect(app.client.confirm(input)).toBe(true);
+  await vi.advanceTimersByTimeAsync(4000);
+  app.reply({ room: { ...room, status: "starting" } });
+  await app.client.run({ type: "refresh" });
+  expect(sockets).toHaveLength(2);
+  sockets[1].close();
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(sockets).toHaveLength(2);
+  app.reply({ room: { ...room, status: "starting" } });
+  await app.client.run({ type: "refresh" });
+  expect(sockets).toHaveLength(3);
+  expect(app.client.confirm({ ...input, operationId: "new" })).toBe(false);
+  sockets[2].message({
+    type: "snapshot",
+    generation: 5,
+    snapshot: { ...snapshot, lastOperationId: input.operationId },
+  });
+  expect(app.state.board.connection).toBe("connected");
+  expect(app.client.confirm({ ...input, operationId: "new" })).toBe(false);
+  expect(sockets[2].send).not.toHaveBeenCalled();
+  app.client.dispose();
+});
+
+it("T17 recovery: a manual snapshot acknowledging the old receipt forbids a second operation", async () => {
+  const app = await resume();
+  sockets[0].message({ type: "snapshot", generation: 4, snapshot });
+  expect(app.client.confirm(input)).toBe(true);
+  await vi.advanceTimersByTimeAsync(4000);
+  app.reply({ room: { ...room, status: "starting" } });
+  await app.client.run({ type: "refresh" });
+  expect(sockets).toHaveLength(2);
+  const current = sockets[1];
+  current.message({
+    type: "snapshot",
+    generation: 5,
+    snapshot: { ...snapshot, lastOperationId: input.operationId },
+  });
+  expect(app.state.board.connection).toBe("connected");
+  expect(app.client.confirm({ ...input, operationId: "new" })).toBe(false);
+  expect(current.send).not.toHaveBeenCalled();
+  app.client.dispose();
+});
+
+it.each([
+  "paired rejection",
+  "late acknowledgement",
+  "new socket",
+  "replacement",
+  "close-4001",
+] as const)(
+  "T17 recovery: %s during HTTP refresh does not force another connection",
+  async (event) => {
+    const app = await resume();
+    const first = sockets[0];
+    first.message({ type: "snapshot", generation: 4, snapshot });
+    expect(app.client.confirm(input)).toBe(true);
+    if (event === "paired rejection") first.message({ type: "rejected" });
+    else await vi.advanceTimersByTimeAsync(4000);
+    const reply = app.defer();
+    const refresh = app.client.run({ type: "refresh" });
+    if (event === "paired rejection") first.message({ type: "snapshot", generation: 4, snapshot });
+    else if (event === "late acknowledgement")
+      first.message({
+        type: "snapshot",
+        generation: 4,
+        snapshot: { ...snapshot, lastOperationId: input.operationId },
+      });
+    else if (event === "replacement") first.message({ type: "replaced" });
+    else if (event === "close-4001") first.close(4001);
+    else {
+      first.close();
+      await vi.advanceTimersByTimeAsync(1000);
+      sockets[1].message({ type: "snapshot", generation: 5, snapshot });
+    }
+    reply(Response.json({ room: { ...room, status: "starting" } }));
+    await refresh;
+    expect(sockets).toHaveLength(event === "new socket" ? 2 : 1);
+    expect(app.state.board.connection).toBe(
+      event === "replacement" || event === "close-4001" ? "replaced" : "connected",
+    );
+    app.client.dispose();
   },
 );
 

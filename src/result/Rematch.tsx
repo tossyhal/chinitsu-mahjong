@@ -14,7 +14,8 @@ export type RematchProps = {
 
 export function Rematch(props: RematchProps) {
   const [now, setNow] = createSignal(Date.now());
-  const active = () => props.view.status !== "closed" && props.view.status !== "expired";
+  const active = () =>
+    !props.view.recheck && props.view.status !== "closed" && props.view.status !== "expired";
   const showsDeadline = () => active() && props.view.deadline !== null;
   const seconds = () => {
     const deadline = props.view.deadline;
@@ -88,7 +89,7 @@ export function Rematch(props: RematchProps) {
         <p role="alert">{props.error}</p>
       </Show>
       <div class="rematch-actions">
-        <Show when={props.view.status === "open" || props.view.status === "offered"}>
+        <Show when={active() && (props.view.status === "open" || props.view.status === "offered")}>
           <button
             class="primary"
             type="button"
@@ -111,7 +112,7 @@ export function Rematch(props: RematchProps) {
             辞退する
           </button>
         </Show>
-        <Show when={active()}>
+        <Show when={active() || props.view.recheck}>
           <button type="button" disabled={props.busy} onClick={() => props.onRefresh()}>
             状況を更新
           </button>

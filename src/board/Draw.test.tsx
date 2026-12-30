@@ -400,6 +400,24 @@ it("相手の次局確定で未達の提案が失効しても次局へ進める"
   expect(channel.confirm(command(invalidated, "nextHand", "next-1"))).toBe(true);
 });
 
+it("shows only an active peer offer while preserving own and submitted notices", () => {
+  const view = interval();
+  if (!view.decision || view.decision.phase !== "interval") throw new Error("fixture");
+  view.decision.canOfferDraw = false;
+  view.decision.drawOfferedBy = "B";
+  view.decision.canAcceptDraw = true;
+  expect(render(view)).toContain("相手が引き分けを提案");
+  view.decision.canAcceptDraw = false;
+  const withdrawn = render(view);
+  expect(withdrawn).not.toContain("相手が引き分けを提案");
+  expect(withdrawn).toContain("次局へ");
+  view.decision.drawOfferedBy = "A";
+  expect(render(view)).toContain("自分が引き分けを提案");
+  view.decision.submitted = true;
+  expect(render(view)).toContain("次局の判断は確定済みです");
+  expect(render(view)).not.toContain("自分が引き分けを提案");
+});
+
 it("相手の次局確定で承認が失効しても次局へ進める", () => {
   const view = interval();
   if (!view.decision || view.decision.phase !== "interval") throw new Error("fixture");

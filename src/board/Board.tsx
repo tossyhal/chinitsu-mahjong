@@ -564,7 +564,9 @@ export function Board(props: {
                       props.snapshot.decision.submitted
                         ? "次局の判断は確定済みです"
                         : props.snapshot.decision?.phase === "interval" &&
-                            props.snapshot.decision.drawOfferedBy
+                            props.snapshot.decision.drawOfferedBy &&
+                            (props.snapshot.decision.drawOfferedBy === props.snapshot.board.seat ||
+                              props.snapshot.decision.canAcceptDraw)
                           ? `${props.snapshot.decision.drawOfferedBy === props.snapshot.board.seat ? "自分" : "相手"}が引き分けを提案`
                           : "局間"}
                     </span>

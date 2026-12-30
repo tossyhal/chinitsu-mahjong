@@ -13,6 +13,7 @@ export type RematchView = {
   mode: GameMode | null;
   deadline: number | null;
   returning?: boolean;
+  recheck?: boolean;
 };
 
 export type RematchChoice = "status" | "accept" | "decline";
@@ -65,6 +66,9 @@ export function createRematch(previousRoom: string, handlers: Handlers, initial?
   let leaving = false;
   let disposed = false;
   let error = "";
+  let possiblyAccepted = initial
+    ? ["waiting", "checking", "unavailable"].includes(initial.status)
+    : undefined;
   // 有効な同意がD1に届く前に期限の照会が追い越すことがある。受付は延ばさず、成立だけを追う。
   const settlementMs = 10_000;
   const retryUntil = Date.now() + 60_000 + settlementMs;
@@ -78,7 +82,7 @@ export function createRematch(previousRoom: string, handlers: Handlers, initial?
   }
 
   function schedule() {
-    if (disposed || view.status === "closed" || view.status === "expired") return;
+    if (disposed || view.recheck || view.status === "closed" || view.status === "expired") return;
     const now = Date.now();
     if (view.status === "unavailable" && now >= retryUntil) return;
     const period =
@@ -94,7 +98,10 @@ export function createRematch(previousRoom: string, handlers: Handlers, initial?
 
   async function respond(action: RematchChoice | "lobby", automatic = false) {
     if (disposed || busy) return;
-    if (view.status === "closed" || view.status === "expired") {
+    if (view.recheck) {
+      if (action === "lobby") handlers.leave();
+      if (action !== "status" || automatic) return;
+    } else if (view.status === "closed" || view.status === "expired") {
       if (action === "lobby") handlers.leave();
       return;
     }
@@ -130,6 +137,20 @@ export function createRematch(previousRoom: string, handlers: Handlers, initial?
       } else {
         const next = readOffer(data, previousRoom);
         if (next.mode && view.mode && next.mode !== view.mode) throw new Error();
+        if (view.recheck) {
+          view = { ...view, status: "expired" };
+          return;
+        }
+        if (
+          next.status === "waiting" ||
+          (next.status === "expired" && (choice === "accept" || possiblyAccepted === undefined))
+        )
+          possiblyAccepted = true;
+        else if (
+          possiblyAccepted === undefined &&
+          (next.status === "open" || next.status === "offered")
+        )
+          possiblyAccepted = false;
         if (next.deadline !== null) checkUntil = next.deadline + settlementMs;
         if (next.status === "expired" && Date.now() < checkUntil) {
           view = { ...view, status: "checking", deadline: null, returning: leaving };
@@ -139,6 +160,10 @@ export function createRematch(previousRoom: string, handlers: Handlers, initial?
           error = "";
           if (leaving) {
             handlers.leave();
+            return;
+          }
+          if (next.status === "expired" && possiblyAccepted) {
+            view = { ...view, status: "expired", deadline: null, recheck: true };
             return;
           }
         }
@@ -155,6 +180,7 @@ export function createRematch(previousRoom: string, handlers: Handlers, initial?
         return;
       }
       // 同意や辞退の応答だけが失われた可能性がある。自動で送るのは照会だけ。
+      if (choice === "accept") possiblyAccepted = true;
       view = { ...view, status: "unavailable", returning: false };
       if (cause instanceof Response && cause.status === 429)
         error = "操作が続いています。少し待ってからお試しください。";
