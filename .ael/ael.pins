@@ -190,7 +190,7 @@
           "content_hash": "72ff7b82edd0555f7c21eb4fe29da361dbf15905ebf03cd21cb5b7afd030c370"
         },
         "worker/table/room.wasm.test.mts": {
-          "content_hash": "4dfa98637a2d788b40802b0ab5514a4caa23b580852fe063c751702654931da6"
+          "content_hash": "ac22a46444baad87d50908661246b037898f97b6b0e70173e082d35604b9ea28"
         },
         "worker/table/round-engine.wasm.test.mts": {
           "content_hash": "b7fbf0b8526474ac2feb909f49615cde5f2071711f0e71c83bec0f882932b77b"
@@ -525,7 +525,7 @@
           "content_hash": "72ff7b82edd0555f7c21eb4fe29da361dbf15905ebf03cd21cb5b7afd030c370"
         },
         "worker/table/room.wasm.test.mts": {
-          "content_hash": "4dfa98637a2d788b40802b0ab5514a4caa23b580852fe063c751702654931da6"
+          "content_hash": "ac22a46444baad87d50908661246b037898f97b6b0e70173e082d35604b9ea28"
         },
         "worker/table/round-engine.wasm.test.mts": {
           "content_hash": "b7fbf0b8526474ac2feb909f49615cde5f2071711f0e71c83bec0f882932b77b"
