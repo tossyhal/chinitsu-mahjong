@@ -295,6 +295,44 @@ it.each(["ok", "limit"])("巡回で判定した %s を保存する", async (stat
   expect(recordUsage).toHaveBeenCalledWith(env.DB, expect.any(Number), status);
 });
 
+it.each(["ok", "limit", "unknown"])("再照会後の %s を巡回で一度だけ保存する", async (status) => {
+  vi.useFakeTimers();
+  try {
+    let attempts = 0;
+    guarded.USAGE_SQL.query.mockImplementation(async ({ query }: AnalyticsSQLQuery) => {
+      if (query.includes("events.workersInvocations")) {
+        attempts++;
+        if (attempts === 1 || status === "unknown")
+          throw Object.assign(Error("private"), { retryable: true });
+      }
+      return {
+        rows: 1,
+        data: [{ requests: status === "limit" ? 50_000 : 0, reads: 0, writes: 0, invocations: 0 }],
+        statistics: { elapsed_ms: 1, rows_read: 1, bytes_read: 1 },
+      };
+    });
+    const pending = trial.scheduled({} as ScheduledController, guarded, ctx);
+    const outcome =
+      status === "unknown"
+        ? expect(pending).rejects.toThrow(/^Trial maintenance incomplete$/)
+        : expect(pending).resolves.toBeUndefined();
+    expect(guarded.USAGE_SQL.query).toHaveBeenCalledTimes(3);
+    expect(recordUsage).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(100);
+    await outcome;
+    expect(guarded.USAGE_SQL.query).toHaveBeenCalledTimes(4);
+    expect(guarded.USAGE_SQL.query.mock.calls[3][0]).toEqual(
+      guarded.USAGE_SQL.query.mock.calls[0][0],
+    );
+    expect(recordUsage).toHaveBeenCalledTimes(1);
+    expect(recordUsage).toHaveBeenCalledWith(env.DB, expect.any(Number), status);
+    expect(gateway.scheduled).toHaveBeenCalledTimes(1);
+    expect(rollTrialBudget).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("監視の照会と保存に失敗しても、予算更新と席の巡回は実行する", async () => {
   guarded.USAGE_SQL.query.mockRejectedValue(Error("private"));
   const run = () => trial.scheduled({} as ScheduledController, guarded, ctx);

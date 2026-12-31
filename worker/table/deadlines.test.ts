@@ -4,6 +4,7 @@ import {
   adjudicate,
   createClock,
   markSettled,
+  mayAdmitResume,
   nextDeadline,
   shouldMarkFailedResume,
   type Clock,
@@ -163,6 +164,96 @@ test("T11/T22 相手の現世代の接続が確認できないときは片側の
     assert.deepEqual(send(missingA, at, { ...missing, generation: 0 }).clock.result, lostA);
     assert.deepEqual(send(missingA, at, { ...missing, seat: "A" }).clock.result, lostA);
   }
+});
+
+test("beta resume admission uses the active disconnect deadline and generation", () => {
+  for (const seat of ["A", "B"] as const) {
+    const peer = seat === "A" ? "B" : "A";
+    const one = send(initial, 100, connection("disconnect", seat)).clock;
+    assert.equal(mayAdmitResume(one, 99, seat, 1), false);
+    assert.equal(mayAdmitResume(one, 60_099, seat, 1), true);
+    assert.equal(mayAdmitResume(one, 60_100, seat, 1), false);
+    assert.equal(mayAdmitResume(one, 60_101, seat, 1), false);
+    assert.equal(mayAdmitResume(one, 1_000, seat, 0), false);
+    const both = send(one, 58_900, connection("disconnect", peer)).clock;
+    assert.equal(mayAdmitResume(both, 60_100, seat, 1), true);
+    assert.equal(mayAdmitResume(both, 68_899, seat, 1), true);
+    assert.equal(mayAdmitResume(both, 68_900, seat, 1), false);
+    assert.equal(mayAdmitResume(markSettled(both, 59_000), 59_001, seat, 1), false);
+  }
+});
+
+test("a resume whose new socket never appears is distinct from a later close", () => {
+  const reconnected = send(missingA, 100, { ...reconnectA, resumePending: true }).clock;
+  assert.deepEqual(reconnected.connections.A, {
+    generation: 2,
+    disconnectedAt: null,
+    resumePending: true,
+  });
+  const missing = send(reconnected, 200, {
+    ...connection("disconnect", "A", 2),
+    type: "missingSocket",
+  }).clock;
+  assert.deepEqual(missing.connections.A, {
+    generation: 2,
+    disconnectedAt: 200,
+    failedResume: true,
+  });
+  assert.deepEqual(send(missing, 60_200).clock.result, {
+    kind: "invalid",
+    reason: "serviceFailure",
+    at: 60_200,
+  });
+  const failedClose = send(reconnected, 200, connection("disconnect", "A", 2)).clock;
+  assert.deepEqual(failedClose.connections.A, missing.connections.A);
+  assert.deepEqual(send(failedClose, 60_200).clock.result, {
+    kind: "invalid",
+    reason: "serviceFailure",
+    at: 60_200,
+  });
+  const confirmed = {
+    ...reconnected,
+    connections: { ...reconnected.connections, A: { generation: 2, disconnectedAt: null } },
+  };
+  const closed = send(confirmed, 200, connection("disconnect", "A", 2)).clock;
+  assert.deepEqual(closed.connections.A, { generation: 2, disconnectedAt: 200 });
+  assert.deepEqual(send(closed, 60_200).clock.result, {
+    kind: "disconnect",
+    loser: "A",
+    at: 60_200,
+  });
+});
+
+test("an unconfirmed both-missing resume retains the original absence in its new generation", () => {
+  for (const seat of ["A", "B"] as const) {
+    const peer = seat === "A" ? "B" : "A";
+    const one = send(initial, 100, connection("disconnect", seat)).clock;
+    const both = send(one, 200, connection("disconnect", peer)).clock;
+    const resumed = send(both, 10_199, {
+      ...connection("reconnect", seat),
+      resumePending: true,
+    }).clock;
+    assert.deepEqual(resumed.connections[seat], {
+      generation: 2,
+      disconnectedAt: null,
+      resumePending: { disconnectedAt: 100 },
+    });
+    assert.equal(resumed.connections[peer].disconnectedAt, 200);
+  }
+});
+
+test("an unconfirmed peer close at a due deadline cannot establish a disconnect loss", () => {
+  const absent = send(initial, 100, connection("disconnect", "A")).clock;
+  const both = send(absent, 55_100, connection("disconnect", "B")).clock;
+  const resumed = send(both, 59_000, {
+    ...connection("reconnect", "B"),
+    resumePending: true,
+  }).clock;
+  assert.deepEqual(send(resumed, 60_100, connection("disconnect", "B", 2)).clock.result, {
+    kind: "invalid",
+    reason: "serviceFailure",
+    at: 60_100,
+  });
 });
 
 test("failed resume before presentation remains a service failure after recovery", () => {

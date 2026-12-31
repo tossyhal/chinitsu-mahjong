@@ -16,8 +16,14 @@ impl.Bind(ref.component("table")) {
 }
 
 impl.Bind(ref.component("table").operation("commit")) {
-    code = [impl.symbol("createHandFlow", "worker/table/hand.ts")]
-    verified_by = [impl.file("worker/table/hand.wasm.test.mts", "再送・保存失敗・時間切れ・精算後の山破棄をJSON保存のテストで確認する。")]
+    code = [
+        impl.symbol("createHandFlow", "worker/table/hand.ts")
+        impl.file("worker/table/hand.ts", "Resolve disconnect fences before saving losses or decisive service failures, and replay held presence through the same flow. Fence critical both-missing expiry, including during presentation.")
+    ]
+    verified_by = [
+        impl.file("worker/table/hand.wasm.test.mts", "再送・保存失敗・時間切れ・精算後の山破棄をJSON保存のテストで確認する。")
+        impl.file("worker/table/room.wasm.test.mts", "A failed fence holds provisional losses and decisive service failures until the original event can be retried, including loss during action presentation; an unproven unpresented loss remains a service failure. Hold an unconfirmed both-missing resume instead of defeating its peer during presentation.")
+    ]
     unverified = [impl.Gap { reason = "本番環境での保存と通知、障害保留の照合・無効化は未試験。" }]
 }
 

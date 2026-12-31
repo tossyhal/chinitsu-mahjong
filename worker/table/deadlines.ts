@@ -7,7 +7,12 @@ export const INTERVAL_MS = 20_000;
 export const MAX_RESERVE_MS = 40_000;
 const FULL_RESERVE = { A: MAX_RESERVE_MS, B: MAX_RESERVE_MS } as const;
 
-type Connection = { generation: number; disconnectedAt: number | null; failedResume?: true };
+type Connection = {
+  generation: number;
+  disconnectedAt: number | null;
+  failedResume?: true;
+  resumePending?: true | { disconnectedAt: number };
+};
 type Receipt = { handId: string; receiptId: number; version: number };
 type Turn = "response" | "discard" | "afterCall" | "robKan" | "lastDiscard";
 type Offer = Receipt &
@@ -51,7 +56,10 @@ export type ClockEvent =
   | { type: "alarm" }
   | ({ type: "offer"; matchId: string } & Offer)
   | ({ type: "confirm" } & Sender & Receipt)
-  | ({ type: "disconnect" | "missingSocket" | "reconnect" | "surrender" } & Sender);
+  | ({
+      type: "disconnect" | "missingSocket" | "reconnect" | "surrender";
+      resumePending?: true;
+    } & Sender);
 
 export function createClock(matchId: string, generations: Pair<number>): Clock {
   return {
@@ -80,6 +88,17 @@ function disconnectDeadline({ A, B }: Pair<Connection>): DisconnectResult | null
   return connection.failedResume
     ? { kind: "invalid", reason: "serviceFailure", at }
     : { kind: "disconnect", loser: seat, at };
+}
+
+export function mayAdmitResume(clock: Clock, at: number, seat: Seat, generation: number) {
+  const connection = clock.connections[seat];
+  const deadline = disconnectDeadline(clock.connections);
+  return (
+    !clock.result &&
+    connection.generation === generation &&
+    (connection.disconnectedAt === null || at >= connection.disconnectedAt) &&
+    (!deadline || at < deadline.at)
+  );
 }
 
 export function shouldMarkFailedResume(
@@ -180,7 +199,8 @@ export function adjudicate(clock: Clock, at: number, event: ClockEvent): Step {
     // 通常の切断通知と違い、保存だけ残った世代では期限まで相手が接続していたと証明できない。
     if (
       due.kind === "disconnect" &&
-      event.type === "missingSocket" &&
+      (event.type === "missingSocket" ||
+        (event.type === "disconnect" && !!clock.connections[event.seat].resumePending)) &&
       event.matchId === clock.matchId &&
       event.seat !== due.loser &&
       event.generation === clock.connections[event.seat].generation
@@ -200,7 +220,19 @@ export function adjudicate(clock: Clock, at: number, event: ClockEvent): Step {
   if (event.type === "reconnect") {
     const connections = {
       ...clock.connections,
-      [seat]: { generation: generation + 1, disconnectedAt: null },
+      [seat]: {
+        generation: generation + 1,
+        disconnectedAt: null,
+        ...(event.resumePending
+          ? {
+              resumePending:
+                current.disconnectedAt !== null &&
+                clock.connections[seat === "A" ? "B" : "A"].disconnectedAt !== null
+                  ? { disconnectedAt: current.disconnectedAt }
+                  : (true as const),
+            }
+          : {}),
+      },
     };
     const resumed = { ...clock, connections };
     const loss = disconnectDeadline(connections);
@@ -209,7 +241,14 @@ export function adjudicate(clock: Clock, at: number, event: ClockEvent): Step {
   }
   if (current.disconnectedAt !== null) return ignored;
   if (event.type === "disconnect" || event.type === "missingSocket") {
-    const connections = { ...clock.connections, [seat]: { generation, disconnectedAt: at } };
+    const connections = {
+      ...clock.connections,
+      [seat]: {
+        generation,
+        disconnectedAt: at,
+        ...(current.resumePending ? { failedResume: true as const } : {}),
+      },
+    };
     return { kind: "accepted", clock: { ...clock, connections } };
   }
   if (event.type === "surrender") return end(clock, { kind: "surrender", loser: seat, at });

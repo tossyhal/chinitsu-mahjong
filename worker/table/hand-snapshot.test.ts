@@ -71,6 +71,144 @@ test("failed resume flag is compatible with legacy snapshots and requires a disc
   }
 });
 
+test("pending resume is compatible with old snapshots and only valid for an online new generation", () => {
+  const current = hand();
+  for (const seat of ["A", "B"] as const) {
+    const pending = { ...current.clock.connections[seat], resumePending: true };
+    const snapshot = {
+      ...current,
+      clock: { ...current.clock, connections: { ...current.clock.connections, [seat]: pending } },
+    };
+    assert.deepEqual(readHandSnapshot(row(2, snapshot)), snapshot);
+    const { match, ...legacy } = snapshot;
+    assert.deepEqual(readHandSnapshot(row(1, legacy)), { ...legacy, match });
+    for (const bad of [
+      { ...pending, disconnectedAt: 20 },
+      { ...pending, generation: 0 },
+      { ...pending, resumePending: false },
+      { ...pending, resumePending: 1 },
+      { ...pending, resumePending: null },
+    ]) {
+      const corrupted = {
+        ...snapshot,
+        clock: { ...snapshot.clock, connections: { ...snapshot.clock.connections, [seat]: bad } },
+      };
+      assert.throws(() => readHandSnapshot(row(2, corrupted)), /Invalid hand snapshot/);
+      const { match: _, ...corruptLegacy } = corrupted;
+      assert.throws(() => readHandSnapshot(row(1, corruptLegacy)), /Invalid hand snapshot/);
+    }
+  }
+});
+
+test("a pending both-missing resume stores only a valid original disconnect", () => {
+  for (const seat of ["A", "B"] as const) {
+    const peer = seat === "A" ? "B" : "A";
+    const current = hand();
+    const connection = {
+      ...current.clock.connections[seat],
+      resumePending: { disconnectedAt: 20 },
+    };
+    const peerConnection = { ...current.clock.connections[peer], disconnectedAt: 30 };
+    const snapshot = {
+      ...current,
+      clock: {
+        ...current.clock,
+        connections: { ...current.clock.connections, [seat]: connection, [peer]: peerConnection },
+      },
+    };
+    assert.deepEqual(readHandSnapshot(row(2, snapshot)), snapshot);
+    for (const pending of [
+      {},
+      { disconnectedAt: -1 },
+      { disconnectedAt: 0.5 },
+      { disconnectedAt: null },
+      { disconnectedAt: "20" },
+      { disconnectedAt: 20, extra: true },
+    ]) {
+      const corrupted = {
+        ...snapshot,
+        clock: {
+          ...snapshot.clock,
+          connections: {
+            ...snapshot.clock.connections,
+            [seat]: { ...connection, resumePending: pending },
+          },
+        },
+      };
+      assert.throws(() => readHandSnapshot(row(2, corrupted)), /Invalid hand snapshot/);
+    }
+    const peerOnline = {
+      ...snapshot,
+      clock: {
+        ...snapshot.clock,
+        connections: {
+          ...snapshot.clock.connections,
+          [peer]: { ...peerConnection, disconnectedAt: null },
+        },
+      },
+    };
+    assert.throws(() => readHandSnapshot(row(2, peerOnline)), /Invalid hand snapshot/);
+  }
+});
+
+test("pending presence requires a valid single absence and contains no extra fields", () => {
+  for (const seat of ["A", "B"] as const) {
+    const peer = seat === "A" ? "B" : "A";
+    const current = hand();
+    const clock = {
+      ...current.clock,
+      connections: {
+        ...current.clock.connections,
+        [peer]: { ...current.clock.connections[peer], disconnectedAt: 100 },
+      },
+    };
+    const alarm = { ...current, clock, pendingPresence: { kind: "alarm", at: 60_100 } };
+    const close = {
+      ...current,
+      clock,
+      pendingPresence: {
+        kind: "close",
+        seat,
+        generation: clock.connections[seat].generation,
+        at: 60_100,
+      },
+    };
+    for (const snapshot of [alarm, close])
+      assert.deepEqual(readHandSnapshot(row(2, snapshot)), snapshot);
+    for (const pendingPresence of [
+      null,
+      { kind: "alarm", at: 60_099 },
+      { kind: "alarm", at: 60_100, extra: "not allowed" },
+      { kind: "close", seat, generation: -1, at: 60_100 },
+      { kind: "close", seat, generation: clock.connections[seat].generation, at: 60_099 },
+      {
+        kind: "close",
+        seat,
+        generation: clock.connections[seat].generation,
+        at: 60_100,
+        extra: "not allowed",
+      },
+      { kind: "unknown", at: 60_100 },
+    ])
+      assert.throws(
+        () => readHandSnapshot(row(2, { ...current, clock, pendingPresence })),
+        /Invalid hand snapshot/,
+      );
+    const invalidClock = {
+      ...clock,
+      connections: {
+        ...clock.connections,
+        [seat]: { ...clock.connections[seat], resumePending: true },
+      },
+    };
+    for (const pendingPresence of [alarm.pendingPresence, close.pendingPresence])
+      assert.throws(
+        () => readHandSnapshot(row(2, { ...current, clock: invalidClock, pendingPresence })),
+        /Invalid hand snapshot/,
+      );
+  }
+});
+
 test("automatic replay actions need not have an accepted receipt", () => {
   const current = hand();
   const snapshot = {

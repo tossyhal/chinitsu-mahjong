@@ -68,7 +68,7 @@ function consistent(hand: Hand) {
   )
     return false;
   for (const seat of ["A", "B"] as const) {
-    const { generation, disconnectedAt, failedResume } = connections[seat];
+    const { generation, disconnectedAt, failedResume, resumePending } = connections[seat];
     if (
       !Number.isSafeInteger(hand.match.wins[seat]) ||
       hand.match.wins[seat] < 0 ||
@@ -78,11 +78,56 @@ function consistent(hand: Hand) {
       generation < 0 ||
       (disconnectedAt !== null && !Number.isSafeInteger(disconnectedAt)) ||
       (failedResume !== undefined && (failedResume !== true || disconnectedAt === null)) ||
+      (resumePending !== undefined &&
+        (disconnectedAt !== null ||
+          generation === 0 ||
+          (resumePending !== true &&
+            (!resumePending ||
+              typeof resumePending !== "object" ||
+              Object.keys(resumePending).join(",") !== "disconnectedAt" ||
+              !Number.isSafeInteger(resumePending.disconnectedAt) ||
+              resumePending.disconnectedAt < 0 ||
+              connections[seat === "A" ? "B" : "A"].disconnectedAt === null)))) ||
       !Number.isSafeInteger(clock.reserveMs[seat]) ||
       clock.reserveMs[seat] < 0 ||
       clock.reserveMs[seat] > MAX_RESERVE_MS
     )
       return false;
+  }
+  if (hand.pendingPresence !== undefined) {
+    const pending = hand.pendingPresence;
+    if (
+      !pending ||
+      !Number.isSafeInteger(pending.at) ||
+      pending.at < 0 ||
+      (hand.startedAt !== undefined && pending.at < hand.startedAt) ||
+      clock.result
+    )
+      return false;
+    if (pending.kind === "close") {
+      if (
+        Object.keys(pending).sort().join(",") !== "at,generation,kind,seat" ||
+        (pending.seat !== "A" && pending.seat !== "B") ||
+        !Number.isSafeInteger(pending.generation) ||
+        connections[pending.seat].generation !== pending.generation ||
+        connections[pending.seat].disconnectedAt !== null ||
+        connections[pending.seat].resumePending ||
+        connections[pending.seat === "A" ? "B" : "A"].disconnectedAt === null ||
+        pending.at - connections[pending.seat === "A" ? "B" : "A"].disconnectedAt! < 60_000
+      )
+        return false;
+    } else if (pending.kind === "alarm") {
+      const disconnected = [connections.A, connections.B].filter((c) => c.disconnectedAt !== null);
+      const connected = [connections.A, connections.B].filter((c) => c.disconnectedAt === null);
+      if (
+        Object.keys(pending).sort().join(",") !== "at,kind" ||
+        disconnected.length !== 1 ||
+        connected.length !== 1 ||
+        connected[0].resumePending ||
+        pending.at !== disconnected[0].disconnectedAt! + 60_000
+      )
+        return false;
+    } else return false;
   }
   if (clock.result) {
     const end = clock.result;

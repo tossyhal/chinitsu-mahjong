@@ -1,4 +1,4 @@
-import { BASIC_MS, DECLARATION_MS, INTERVAL_MS, nextDeadline } from "./deadlines.ts";
+import { BASIC_MS, DECLARATION_MS, INTERVAL_MS, nextDeadline, type Seat } from "./deadlines.ts";
 import { unpresented, type Hand, type HandStore } from "./hand-model.ts";
 import { FORMAT, RULES, readHandSnapshot } from "./hand-snapshot.ts";
 
@@ -103,6 +103,28 @@ export function createHandStorage(
     await storage.sync();
   }
 
+  function confirmResume(hand: Hand, seat: Seat, generation: number, send: () => void) {
+    const connection = hand.clock.connections[seat];
+    if (
+      hand.clock.result ||
+      unpresented(hand) ||
+      connection.generation !== generation ||
+      connection.disconnectedAt !== null ||
+      !connection.resumePending
+    )
+      throw new Error("Invalid resume confirmation");
+    const confirmed = { ...connection };
+    delete confirmed.resumePending;
+    const next = {
+      ...hand,
+      clock: { ...hand.clock, connections: { ...hand.clock.connections, [seat]: confirmed } },
+    };
+    storage.transactionSync(() => {
+      write(next);
+      send();
+    });
+  }
+
   const prepareOpen: HandStore["prepareOpen"] = async () => {
     const notify = await prepareNotify?.();
     return (opened) => {
@@ -113,5 +135,13 @@ export function createHandStorage(
     };
   };
 
-  return { load, save, prepareOpen, schedule, sync: () => storage.sync(), deleteTableData };
+  return {
+    load,
+    save,
+    confirmResume,
+    prepareOpen,
+    schedule,
+    sync: () => storage.sync(),
+    deleteTableData,
+  };
 }
