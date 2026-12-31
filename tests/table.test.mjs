@@ -1,278 +1,24 @@
 import assert from "node:assert/strict";
-import { spawn, execFileSync } from "node:child_process";
-import { randomInt } from "node:crypto";
-import {
-  appendFileSync,
-  cpSync,
-  globSync,
-  mkdtempSync,
-  rmSync,
-  renameSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
-import { device } from "./passkey.mjs";
+import { device as virtualDevice } from "./passkey.mjs";
+import { createTableRig } from "./table-rig.mjs";
 
-const origin = "http://127.0.0.1:8787";
-const directory = mkdtempSync(join(tmpdir(), "chinitsu-table-"));
-let server;
+const rig = createTableRig();
+const { waitingCode, trackTable, localAccounts } = rig;
 const sockets = new Set();
-const waitingCode = String(randomInt(1_000_000)).padStart(6, "0");
+let origin;
+let local;
+const device = (userHandle) => virtualDevice(userHandle, local);
 
 before(async () => {
-  const wasm = "engine-wasm/target/wasm32-unknown-unknown/release/chinitsu_engine_wasm.wasm";
-  for (const path of [
-    ".mise/tasks/db-local",
-    "worker",
-    "src",
-    "index.html",
-    "cloudflare.config.ts",
-    "vite.config.ts",
-    "engine-wasm/src",
-    wasm,
-    "package.json",
-  ]) {
-    cpSync(path, join(directory, path), { recursive: true });
-  }
-  symlinkSync(resolve("node_modules"), join(directory, "node_modules"), "dir");
-  // 別プロセスが同じポートを使っているときは、そちらにテスト用の登録要求を送らない。
-  const marker = crypto.randomUUID();
-  writeFileSync(join(directory, "index.html"), `<title>${marker}</title>`);
-  // 一時コピーの卓だけで、接続世代の保存が済んでから同期の応答を失わせる。
-  const entry = join(directory, "worker/entry.ts");
-  renameSync(entry, join(directory, "worker/original.ts"));
-  writeFileSync(
-    entry,
-    `export { default } from "./original.ts";
-    import { GameTable as Table } from "./original.ts";
-    export class GameTable extends Table {
-      async fetch(request) {
-        if (new URL(request.url).pathname === "/lobby" && !this.ctx.storage.kv.get("room")) {
-          const { seat, nickname } = await request.clone().json();
-          if (seat.confirmed && nickname === "再戦未到着") return new Response(null, { status: 503 });
-          if (seat.confirmed && nickname === "再戦保存後") {
-            const storage = this.ctx.storage;
-            const sync = storage.sync;
-            storage.sync = async () => {
-              await sync.call(storage);
-              throw Error("room save reply lost");
-            };
-            try { return await super.fetch(request); }
-            finally { storage.sync = sync; }
-          }
-        }
-        if (request.headers.get("Upgrade") !== "websocket" || !this.ctx.getWebSockets("B").length)
-          return super.fetch(request);
-        const storage = this.ctx.storage;
-        const lobby = storage.kv.get("room")?.lobby;
-        const name = lobby?.members.B?.nickname;
-        if (lobby?.status !== "starting" || !["復帰保存障害", "復帰巡回待ち", "復帰期限"].includes(name))
-          return super.fetch(request);
-        const [seat] = storage.sql.exec("SELECT json_extract(snapshot, '$.clock.connections.B.generation') AS generation FROM current_hand").toArray();
-        if (seat?.generation !== 1) return super.fetch(request);
-        const sync = storage.sync;
-        storage.sync = async () => {
-          await sync.call(storage);
-          if (name === "復帰保存障害") storage.sync = sync;
-          throw Error("sync reply lost");
-        };
-        try { return await super.fetch(request); }
-        finally {
-          storage.sync = sync;
-          if (name === "復帰期限") {
-            const deadline = Date.now() + 1000;
-            storage.sql.exec("UPDATE current_hand SET snapshot = json_set(snapshot, '$.clock.connections.A.disconnectedAt', ?) WHERE json_extract(snapshot, '$.clock.connections.A.disconnectedAt') IS NOT NULL", deadline - 60000);
-            await storage.setAlarm(deadline);
-          }
-        }
-      }
-    }`,
-  );
-  // 一時DBでだけ、戦績登録の直後に席解放を失敗させる。再送で加算が重なると解放できない。
-  appendFileSync(
-    join(directory, "worker/accounts/finished.sql"),
-    `
-    CREATE TRIGGER interrupt_release BEFORE DELETE ON seat_reservations
-    WHEN OLD.player_id IN (SELECT player_id FROM players WHERE nickname = '保留')
-    BEGIN
-      SELECT RAISE(ABORT, 'not ready') WHERE NOT EXISTS (SELECT 1 FROM players WHERE nickname = '復旧');
-      SELECT RAISE(ABORT, 'wrong result') WHERE NOT EXISTS (
-        SELECT 1 FROM player_stats WHERE player_id = OLD.player_id AND wins = 1 AND losses = 0 AND draws = 0
-      );
-    END;
-    CREATE TRIGGER interrupt_record BEFORE UPDATE ON player_stats
-    WHEN NEW.player_id IN (SELECT player_id FROM players WHERE nickname = '未集計')
-      AND NOT EXISTS (SELECT 1 FROM players WHERE nickname = '巡回再開')
-    BEGIN SELECT RAISE(ABORT, 'not recorded'); END;
-    CREATE TRIGGER hold_before_record BEFORE UPDATE ON player_stats
-    WHEN NEW.player_id IN (SELECT player_id FROM players WHERE nickname = '申請前')
-      AND NOT EXISTS (SELECT 1 FROM players WHERE nickname = '集計許可')
-    BEGIN SELECT RAISE(ABORT, 'not recorded'); END;
-    CREATE TRIGGER hold_after_record BEFORE INSERT ON finished_notices
-    WHEN NEW.player_id IN (SELECT player_id FROM players WHERE nickname = '申請後')
-      AND NOT EXISTS (SELECT 1 FROM players WHERE nickname = '解放許可')
-    BEGIN SELECT RAISE(ABORT, 'not released'); END;
-    CREATE TRIGGER hold_both BEFORE INSERT ON finished_notices
-    WHEN NEW.player_id IN (SELECT player_id FROM players WHERE nickname = '双方の申請')
-      AND NOT EXISTS (SELECT 1 FROM players WHERE nickname = '双方の解放')
-    BEGIN SELECT RAISE(ABORT, 'both pending'); END;
-    CREATE TRIGGER check_both BEFORE INSERT ON players WHEN NEW.nickname = '双方の確認'
-    BEGIN
-      SELECT RAISE(ABORT, 'deletion incomplete') WHERE EXISTS (
-        SELECT 1 FROM players WHERE nickname = '双方の申請'
-      ) OR EXISTS (SELECT 1 FROM pending_deletions);
-    END;
-    CREATE TRIGGER check_deletion BEFORE INSERT ON players WHEN NEW.nickname = '削除確認'
-    BEGIN
-      SELECT RAISE(ABORT, 'not deleted') WHERE EXISTS (
-        SELECT 1 FROM players WHERE nickname IN ('申請前', '申請後')
-      );
-    END;
-    CREATE TRIGGER expire_notices AFTER INSERT ON players WHEN NEW.nickname = '通知期限経過'
-    BEGIN
-      UPDATE finished_notices SET ended_at = 0 WHERE player_id IN
-        (SELECT player_id FROM players WHERE nickname = '通知回収');
-      SELECT RAISE(ABORT, 'missing notice') WHERE changes() <> 1;
-      INSERT INTO invalid_notices (player_id, room_id, ended_at) VALUES (NEW.player_id, 'old', 0);
-    END;
-    CREATE TRIGGER check_notices BEFORE INSERT ON players WHEN NEW.nickname = '通知回収確認'
-    BEGIN
-      SELECT RAISE(ABORT, 'expired notice retained') WHERE EXISTS (
-        SELECT 1 FROM finished_notices WHERE ended_at = 0
-        UNION ALL SELECT 1 FROM invalid_notices WHERE ended_at = 0
-      );
-    END;
-    CREATE TRIGGER orphan_reservation AFTER INSERT ON players WHEN NEW.nickname = '未到着'
-    BEGIN
-      INSERT INTO seat_reservations (player_id, reservation_id, room_id, seat, expires_at, token_hash, code)
-      VALUES (NEW.player_id, 'orphan', 'missing', 'A', 0, randomblob(32), 'orphan');
-    END;
-    CREATE TRIGGER interrupt_confirmation BEFORE UPDATE OF confirmed ON seat_reservations
-    WHEN OLD.player_id IN (SELECT player_id FROM players WHERE nickname = '確定待ち')
-      AND NOT EXISTS (SELECT 1 FROM players WHERE nickname = '確定再開')
-    BEGIN SELECT RAISE(ABORT, 'confirmation unavailable'); END;
-    CREATE TRIGGER check_confirmation BEFORE INSERT ON players WHEN NEW.nickname = '照合確認'
-    BEGIN
-      SELECT RAISE(ABORT, 'not confirmed') WHERE NOT EXISTS (
-        SELECT 1 FROM seat_reservations JOIN players USING(player_id)
-        WHERE nickname = '確定待ち' AND confirmed = 1
-      );
-    END;
-    CREATE TRIGGER interrupt_invalid BEFORE INSERT ON invalid_notices
-    WHEN NEW.player_id IN (SELECT player_id FROM players WHERE nickname = '無効保留')
-      AND NOT EXISTS (SELECT 1 FROM players WHERE nickname = '無効再開')
-    BEGIN SELECT RAISE(ABORT, 'invalid release unavailable'); END;
-    CREATE TRIGGER interrupt_finish BEFORE INSERT ON finished_notices
-    WHEN NEW.player_id IN (SELECT player_id FROM players WHERE nickname = '巡回待ち')
-      AND NOT EXISTS (SELECT 1 FROM players WHERE nickname = '巡回再開')
-    BEGIN SELECT RAISE(ABORT, 'release unavailable'); END;
-    CREATE TRIGGER interrupt_join BEFORE UPDATE OF confirmed ON seat_reservations
-    WHEN OLD.player_id IN (SELECT player_id FROM players WHERE nickname = '退出保留')
-      AND NOT EXISTS (SELECT 1 FROM players WHERE nickname = '参加再開')
-    BEGIN SELECT RAISE(ABORT, 'join unavailable'); END;
-    CREATE TRIGGER interrupt_leave BEFORE DELETE ON seat_reservations
-    WHEN OLD.player_id IN (SELECT player_id FROM players WHERE nickname = '退出保留')
-      AND NOT EXISTS (SELECT 1 FROM players WHERE nickname = '退出再開')
-    BEGIN SELECT RAISE(ABORT, 'leave unavailable'); END;
-    CREATE TRIGGER delay_departure BEFORE DELETE ON seat_reservations
-    WHEN OLD.player_id IN (SELECT player_id FROM players WHERE nickname = '解放前に削除')
-      AND NOT EXISTS (SELECT 1 FROM players WHERE nickname = '退出許可')
-    BEGIN SELECT RAISE(ABORT, 'departure unavailable'); END;
-    CREATE TRIGGER interrupt_login AFTER INSERT ON sessions
-    WHEN NEW.player_id IN (SELECT player_id FROM players WHERE nickname = '交代待ち')
-      AND EXISTS (SELECT 1 FROM seat_reservations WHERE player_id = NEW.player_id)
-      AND NOT EXISTS (SELECT 1 FROM players WHERE nickname = '交代再開')
-    BEGIN SELECT RAISE(ABORT, 'login unavailable'); END;
-    -- 卓に未到着の予約から復帰させ、30分の待機期限のうち最後の5秒だけを試す。
-    CREATE TRIGGER near_expiry AFTER INSERT ON players WHEN NEW.nickname = '待機期限直前'
-    BEGIN
-      INSERT INTO seat_reservations (room_id, reservation_id, player_id, seat, expires_at, token_hash, code)
-      VALUES ('${crypto.randomUUID()}', '${crypto.randomUUID()}', NEW.player_id, 'A',
-        CAST(unixepoch('subsec') * 1000 AS INTEGER) + 5000, randomblob(32), '${waitingCode}');
-    END;
-    CREATE TRIGGER short_session AFTER INSERT ON sessions
-    WHEN NEW.player_id IN (SELECT player_id FROM players WHERE nickname = '認証期限直前')
-    BEGIN
-      UPDATE sessions SET expires_at = CAST(unixepoch('subsec') * 1000 AS INTEGER) + 5000
-      WHERE session_id = NEW.session_id;
-    END;
-    CREATE TRIGGER stale_waiting_time AFTER INSERT ON players WHEN NEW.nickname = '期限経過'
-    BEGIN
-      UPDATE seat_reservations SET expires_at = 0
-      WHERE player_id IN (SELECT player_id FROM players WHERE nickname = '進行中');
-    END;
-  `,
-  );
-  appendFileSync(
-    join(directory, "worker/accounts/seat-login.sql"),
-    `
-    CREATE TRIGGER interrupt_login_recovery BEFORE DELETE ON seat_logins
-    WHEN OLD.player_id IN (SELECT player_id FROM players WHERE nickname = '交代停止')
-      AND NOT EXISTS (SELECT 1 FROM players WHERE nickname = '照合再開')
-    BEGIN SELECT RAISE(ABORT, 'reconciliation unavailable'); END;
-  `,
-  );
-  // 予算の切り替えは隔離したDB内だけで行い、製品に設定用APIを作らない。
-  appendFileSync(
-    join(directory, "worker/accounts/next-hand.sql"),
-    `
-    CREATE TRIGGER change_budget AFTER INSERT ON players
-    WHEN NEW.nickname IN ('一卓分', '予備不足', '一戦分', '次局予備', '制限解除')
-    BEGIN
-      UPDATE admission_capacity SET budget = CASE WHEN NEW.nickname = '制限解除' THEN NULL
-        ELSE json_object('day', unixepoch() / 86400, 'matches', starts + 1,
-          'tables', CASE WHEN NEW.nickname = '一卓分' THEN 1 ELSE 10 END,
-          'resources', json_array(json_object(
-            'remaining', (starts + 1) * 100 + 10 + CASE WHEN NEW.nickname = '次局予備'
-              AND next_hand_day = unixepoch() / 86400 THEN next_hands ELSE 0 END,
-            'perMatch', 100, 'perResume', 2,
-            'perNextHand', CASE WHEN NEW.nickname = '次局予備' THEN 1 ELSE 0 END,
-            'reserved', CASE WHEN NEW.nickname = '予備不足' THEN 11 ELSE 10 END))) END
-      WHERE id = 1;
-      SELECT RAISE(ABORT, 'missing budget') WHERE changes() <> 1;
-    END;
-    CREATE TRIGGER interrupt_reserve BEFORE UPDATE ON admission_capacity
-    WHEN NEW.budget IS OLD.budget AND OLD.budget IS NOT NULL
-      AND json_extract(OLD.budget, '$.resources[0].perNextHand') = 1
-      AND EXISTS (SELECT 1 FROM players WHERE nickname = '次局集計停止')
-    BEGIN SELECT RAISE(ABORT, 'accounting unavailable'); END;
-  `,
-  );
-  execFileSync("./.mise/tasks/db-local", { cwd: directory, stdio: "ignore" });
-  server = spawn(
-    "./node_modules/.bin/cf",
-    ["dev", "--host", "127.0.0.1", "--port", "8787", "--strictPort"],
-    {
-      cwd: directory,
-      detached: true,
-      stdio: "ignore",
-      env: { ...process.env, CI: "1", DO_NOT_TRACK: "1", CLOUDFLARE_CF_FETCH_ENABLED: "false" },
-    },
-  );
-  for (let retry = 0; retry < 100 && server.exitCode === null; retry++) {
-    const response = await fetch(origin, {
-      signal: AbortSignal.timeout(1000),
-      redirect: "error",
-    }).catch(() => null);
-    if (response) {
-      assert.ok((await response.text()).includes(marker), "port 8787 is busy");
-      return;
-    }
-    await delay(150);
-  }
-  throw Error("local cf dev failed to start");
+  ({ origin, local } = await rig.start());
 });
 
-after(() => {
+after(async () => {
   for (const ws of sockets) ws.close();
-  if (server?.pid && server.exitCode === null) process.kill(-server.pid, "SIGTERM");
-  rmSync(directory, { recursive: true, force: true });
+  await rig.stop();
 });
 
 function request(path, body, cookie, base) {
@@ -295,7 +41,6 @@ async function post(path, body, cookie = "", status = 200, base = origin) {
   return response;
 }
 
-const local = "http://localhost:8787";
 const session = (body, cookie = "", status = 200) => post("session", body, cookie, status, local);
 const pass = (body, cookie = "", status = 200) => post("passkey", body, cookie, status, local);
 const pair = (response) => response.headers.get("Set-Cookie").split(";", 1)[0];
@@ -951,49 +696,12 @@ async function frames(a, b) {
   return { A: left.snapshot, B: right.snapshot };
 }
 
-// cf dev の一時領域だけを読み、公開APIに卓の内部状態を返す経路を設けない。
-async function trackTable(create) {
-  const files = () => globSync(".cloudflare/state/v3/do/*GameTable/*.sqlite", { cwd: directory });
-  const previous = new Set(files());
-  const result = await create();
-  const added = files().filter((file) => !previous.has(file));
-  assert.equal(added.length, 1);
-  function stored() {
-    using db = new DatabaseSync(join(directory, added[0]), { readOnly: true });
-    function count(table) {
-      if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = ?").get(table)) return 0;
-      return db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n;
-    }
-    return { room: count("_cf_KV"), hand: count("current_hand") };
-  }
-  function absentA() {
-    using db = new DatabaseSync(join(directory, added[0]), { readOnly: true });
-    return (
-      db
-        .prepare(
-          "SELECT json_extract(snapshot, '$.clock.connections.A.disconnectedAt') IS NOT NULL AS absent FROM current_hand",
-        )
-        .get()?.absent === 1
-    );
-  }
-  return { ...result, stored, absentA };
-}
-
 async function scheduled(expected = "ok") {
   const response = await fetch(`${origin}/cdn-cgi/local/scheduled?format=json`, {
     redirect: "error",
   });
   assert.equal(response.status, expected === "ok" ? 200 : 500);
   assert.equal((await response.json()).outcome, expected);
-}
-
-function localAccounts() {
-  const files = globSync(".cloudflare/state/v3/d1/*/*.sqlite", { cwd: directory });
-  const file = files.find((path) => {
-    using db = new DatabaseSync(join(directory, path), { readOnly: true });
-    return db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'admission_capacity'").get();
-  });
-  return new DatabaseSync(join(directory, file), { readOnly: true });
 }
 
 async function finishedPair(mode, name = "西", player) {
@@ -1998,5 +1706,162 @@ test("T23 両者の接続を閉じて10秒経過後に卓の無効を確認す�
     assert.deepEqual(notice, { type: "ended", result: invalid });
     assert.equal((await client.statistics()).overall.scoredGames, 0);
     assert.equal((await client.call("create")).room.seat, "A");
+  }
+});
+
+async function cleanRegressionTable(host) {
+  const { room } = await host.call("refresh");
+  if (!room) return;
+  const { roomId } = room;
+  const socket = host.connect(roomId);
+  if (room.status === "waiting") {
+    const current = await socket.next("lobby");
+    await host.call("leave", {
+      roomId,
+      revision: current.room.revision,
+      connectionId: current.connectionId,
+    });
+  } else {
+    assert.equal(room.status, "starting");
+    const { snapshot } = await socket.next("snapshot");
+    const { matchId, handId, version } = snapshot;
+    socket.send({ type: "surrender", matchId, handId, version });
+    await socket.next("ended");
+  }
+}
+
+// The rejected reply orders prior deliveries on the same socket without changing the lobby.
+async function lobbyFence(sockets) {
+  await Promise.all(
+    sockets.map(async (socket) => {
+      socket.send({ type: "fence" });
+      await socket.next("rejected");
+    }),
+  );
+}
+
+async function sweepReservations() {
+  const count = (() => {
+    using db = localAccounts();
+    return db.prepare("SELECT count(*) AS n FROM seat_reservations").get().n;
+  })();
+  for (let i = 0; i < 2 * (Math.ceil(count / 8) + 1); i++) await scheduled();
+}
+
+test("T10/T20 ReadyLoss recovery notifies each existing lobby socket once", async () => {
+  const host = await guest("ReadyLoss");
+  const visitor = await guest("Peer");
+  try {
+    const { room, invitation, stored } = await trackTable(() => host.call("create"));
+    const { roomId } = room;
+    const joined = await visitor.call("join", { roomId, invite: { code: invitation.code } });
+    const { revision } = joined.room;
+    const a = host.connect(roomId);
+    const b = visitor.connect(roomId);
+    const sockets = [a, b];
+    const initial = await Promise.all(sockets.map((socket) => socket.next("lobby")));
+    await lobbyFence(sockets);
+    await sweepReservations();
+    await lobbyFence(sockets);
+
+    await host.call("ready", { roomId, revision, connectionId: initial[0].connectionId }, 503);
+    await lobbyFence(sockets);
+    for (const client of [host, visitor]) {
+      const { room: saved } = await client.call("refresh");
+      assert.equal(saved.status, "waiting");
+      assert.equal(saved.revision, revision);
+      assert.deepEqual(saved.ready, { A: true, B: false });
+    }
+    await lobbyFence(sockets);
+
+    await sweepReservations();
+    const recovered = await Promise.all(sockets.map((socket) => socket.next("lobby")));
+    for (let i = 0; i < sockets.length; i++) {
+      const notice = recovered[i];
+      assert.equal(notice.connectionId, initial[i].connectionId);
+      assert.equal(notice.generation, initial[i].generation);
+      assert.equal(notice.room.seat, i === 0 ? "A" : "B");
+      assert.equal(notice.room.revision, revision);
+      assert.deepEqual(notice.room.ready, { A: true, B: false });
+    }
+    await sweepReservations();
+    await lobbyFence(sockets);
+    await visitor.call("ready", { roomId, revision, connectionId: initial[1].connectionId });
+    const { A, B } = await frames(a, b);
+    assert.equal(A.matchId, B.matchId);
+    const { matchId, handId, version } = A;
+    a.send({ type: "surrender", matchId, handId, version });
+    await Promise.all(sockets.map((socket) => socket.next("ended")));
+    assert.deepEqual(stored(), { room: 0, hand: 0 });
+  } finally {
+    await cleanRegressionTable(host);
+  }
+});
+
+test("T11/T17/T22 TxRollback near deadline does not score a disconnect", async () => {
+  const host = await guest("東");
+  try {
+    const { roomId, visitor, a, b, initial, opponent, stored, reconnectState } = await trackTable(
+      () => start("TxRollback", undefined, undefined, { actor: host, nickname: "東" }),
+    );
+    const left = initial.snapshot.board.seat === "A" ? initial : opponent;
+    const right = initial.snapshot.board.seat === "B" ? initial : opponent;
+    const saved = reconnectState();
+    assert.equal(saved.kind, "playing");
+    assert.ok(saved.decision);
+    assert.equal(saved.faults, 0);
+    assert.deepEqual(saved.connections, {
+      A: { generation: left.generation, disconnectedAt: null },
+      B: { generation: right.generation, disconnectedAt: null },
+    });
+
+    b.close();
+    let before;
+    for (let i = 0; i < 200; i++) {
+      before = reconnectState();
+      const disconnectedAt = before?.connections.B.disconnectedAt;
+      if (typeof disconnectedAt === "number" && disconnectedAt + 60_000 <= Date.now() + 4_000)
+        break;
+      await delay(25);
+    }
+    assert.equal(typeof before?.connections.B.disconnectedAt, "number");
+    const deadline = before.connections.B.disconnectedAt + 60_000;
+    const remaining = deadline - Date.now();
+    assert.ok(remaining > 2_000 && remaining <= 4_000);
+    assert.deepEqual(before.decision, saved.decision);
+    assert.deepEqual(before.connections.A, saved.connections.A);
+    assert.equal(before.connections.B.generation, right.generation);
+    assert.ok(before.decision.deadline > deadline);
+
+    await visitor.connect(roomId, right.generation).refused();
+    const rolledBack = reconnectState();
+    assert.equal(rolledBack.faults, 1);
+    assert.equal(rolledBack.kind, "playing");
+    assert.deepEqual(rolledBack.connections, before.connections);
+    assert.deepEqual(rolledBack.decision, before.decision);
+    assert.ok(Date.now() < deadline);
+
+    const ended = await a.next("ended", Math.max(4_000, deadline - Date.now() + 4_000));
+    assert.ok(Date.now() >= deadline);
+    const results = await Promise.all(
+      [host, visitor].map(async (client) => ({
+        ...(await client.call("refresh")),
+        overall: (await client.statistics()).overall,
+      })),
+    );
+    assert.equal(ended.result.kind, "invalid");
+    assert.equal(ended.result.reason, "serviceFailure");
+    assert.equal(ended.result.at, deadline);
+    for (const { room: current, invalid, overall } of results) {
+      assert.equal(current, null);
+      assert.deepEqual(invalid, ended.result);
+      assert.deepEqual(
+        [overall.wins, overall.losses, overall.draws, overall.scoredGames],
+        [0, 0, 0, 0],
+      );
+    }
+    assert.deepEqual(stored(), { room: 0, hand: 0 });
+  } finally {
+    await cleanRegressionTable(host);
   }
 });

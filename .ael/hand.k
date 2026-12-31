@@ -2,14 +2,28 @@ import ael.impl
 import ael.ref
 
 impl.Bind(ref.component("table")) {
-    owns = [impl.glob("worker/table/hand.ts")]
-    code = [impl.symbol("createHandFlow", "worker/table/hand.ts")]
-    verified_by = [impl.file("worker/table/hand.wasm.test.mts", "配牌・確定操作・期限と実Wasmの局再生を接続し、保存した状態を席別に表示する。")]
+    owns = [impl.glob("worker/table/hand.ts"), impl.glob("worker/table/hand-model.ts"), impl.glob("worker/table/round-engine.ts")]
+    code = [
+        impl.symbol("createHandFlow", "worker/table/hand.ts")
+        impl.symbol("createTableEngine", "worker/table/round-engine.ts")
+        impl.symbol("countRound", "worker/table/hand-model.ts")
+        impl.symbol("unpresented", "worker/table/hand-model.ts")
+    ]
+    verified_by = [
+        impl.file("worker/table/hand.wasm.test.mts", "配牌・確定操作・期限と実Wasmの局再生を接続し、保存した状態を席別に表示する。")
+        impl.file("worker/table/round-engine.wasm.test.mts", "Exercise table-owned Wasm recovery through existing hand flows.")
+    ]
 }
 
 impl.Bind(ref.component("table").operation("commit")) {
-    code = [impl.symbol("createHandFlow", "worker/table/hand.ts")]
-    verified_by = [impl.file("worker/table/hand.wasm.test.mts", "再送・保存失敗・時間切れ・精算後の山破棄をJSON保存のテストで確認する。")]
+    code = [
+        impl.symbol("createHandFlow", "worker/table/hand.ts")
+        impl.file("worker/table/hand.ts", "Resolve disconnect fences before saving losses or decisive service failures, and replay held presence through the same flow. Fence critical both-missing expiry, including during presentation.")
+    ]
+    verified_by = [
+        impl.file("worker/table/hand.wasm.test.mts", "再送・保存失敗・時間切れ・精算後の山破棄をJSON保存のテストで確認する。")
+        impl.file("worker/table/room.wasm.test.mts", "A failed fence holds provisional losses and decisive service failures until the original event can be retried, including loss during action presentation; an unproven unpresented loss remains a service failure. Hold an unconfirmed both-missing resume instead of defeating its peer during presentation.")
+    ]
     unverified = [impl.Gap { reason = "本番環境での保存と通知、障害保留の照合・無効化は未試験。" }]
 }
 
@@ -52,7 +66,10 @@ impl.Bind(ref.requirement("t15")) {
     ]
 }
 impl.Bind(ref.requirement("t11")) {
-    verified_by = [impl.file("worker/table/hand.wasm.test.mts", "片側切断の59秒・60秒境界と重複通知で山・受付・期限が変わらないことを確認する。")]
+    verified_by = [
+        impl.file("worker/table/hand.wasm.test.mts", "片側切断の59秒・60秒境界と重複通知で山・受付・期限が変わらないことを確認する。")
+        impl.file("worker/table/round-engine.wasm.test.mts", "Recover a saved hand after a Wasm host failure without changing the saved state.")
+    ]
 }
 impl.Bind(ref.requirement("t12")) {
     verified_by = [impl.file("worker/table/hand.wasm.test.mts", "他席や旧世代の操作、復帰時の不整合・余分な属性と未提示状態を検証する。")]
@@ -64,8 +81,14 @@ impl.Bind(ref.requirement("t16")) {
 impl.Bind(ref.requirement("t17")) {
     verified_by = [impl.file("worker/table/hand.wasm.test.mts", "同じ受付で引き継ぎ後の旧世代の誤ロン・切断・自動復帰を退け、新世代の操作を一度だけ受理する。")]
 }
+impl.Bind(ref.requirement("t20")) {
+    verified_by = [impl.file("worker/table/round-engine.wasm.test.mts", "A failed action is not committed; saved surrender balances recover without duplicate settlement.")]
+}
 impl.Bind(ref.requirement("t22")) {
-    verified_by = [impl.file("worker/table/hand.wasm.test.mts", "復帰の保存前後の停止と再読込、未提示時の切断・復帰の保留を確認する。")]
+    verified_by = [
+        impl.file("worker/table/hand.wasm.test.mts", "復帰の保存前後の停止と再読込、未提示時の切断・復帰の保留を確認する。")
+        impl.file("worker/table/round-engine.wasm.test.mts", "Recreate a failed Wasm instance for later replay or finalization without retrying the failing call.")
+    ]
 }
 impl.Bind(ref.requirement("t23")) {
     verified_by = [impl.file("worker/table/hand.wasm.test.mts", "双方不在10秒の境界、復帰・再切断、片側満了との競合、終了後の通知を検証する。")]

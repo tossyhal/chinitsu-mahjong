@@ -1,5 +1,4 @@
 import type { createRoundEngine, Mode, Replay, RoundState } from "../../engine-wasm/src/bridge.ts";
-import type { FinishedResult } from "../accounts/finished.ts";
 import {
   adjudicate,
   markSettled,
@@ -8,16 +7,27 @@ import {
   type ClockEvent,
   type Seat,
 } from "./deadlines.ts";
+import {
+  countRound,
+  unpresented,
+  type EndResult,
+  type Hand,
+  type HandStore,
+  type Match,
+  type Result,
+} from "./hand-model.ts";
 import { chooseRandom, createHandRandomness, type HandRandomness } from "./random.ts";
 import {
   acceptAction,
-  type AcceptedReceipt,
   type AllowedAction,
   type ReceiptContext,
   type ReceiptStep,
 } from "./receipts.ts";
 import { roundDecision, timeoutAction, toReplayAction } from "./round-actions.ts";
 import { seatView } from "./seat-view.ts";
+
+export { countRound, unpresented } from "./hand-model.ts";
+export type { EndResult, Hand, HandStore } from "./hand-model.ts";
 
 const seats = ["A", "B"] as const;
 type Opening = Pick<Replay, "points" | "honba" | "deposits"> & {
@@ -26,49 +36,11 @@ type Opening = Pick<Replay, "points" | "honba" | "deposits"> & {
   mode?: Mode;
   handNumber?: number;
 };
-type Match = Pick<FinishedResult, "wins" | "chombos"> & { mode: Mode; handNumber: number };
-type Result = Extract<RoundState, { status: "win_settled" | "chombo" | "draw_settled" }>;
-export type Hand = {
-  handId: string;
-  startedAt: number;
-  match: Match;
-  version: number;
-  clock: Clock;
-  accepted: readonly AcceptedReceipt[];
-} & (
-  | { kind: "playing" | "draw_pending"; replay: Replay; tileIds: readonly string[] }
-  | { kind: "settled"; settlementId: string; result: Result; dealer: Seat; honba: number }
-  | { kind: "cancelled"; points: Replay["points"]; deposits: number }
-);
-
 type Unsettled = Extract<Hand, { replay: Replay }>;
 type Settled = Extract<Hand, { kind: "settled" }>;
 type Change = Extract<ReceiptStep, { kind: "accepted" | "timeout" }>;
 type Offer = Extract<ClockEvent, { type: "offer" }>;
-export type EndResult = FinishedResult | Extract<Clock["result"], { kind: "invalid" }>;
-
 type Engine = Pick<ReturnType<typeof createRoundEngine>, "run" | "finalize">;
-
-// 局面の保存と通知準備は非同期。最後の受付開始は通知と同じ同期トランザクションで
-// 記録する。失敗時は未提示のまま残し、未確定の通知を外に出さない。
-export type HandStore = {
-  save: (hand: Hand) => Promise<void>;
-  prepareOpen: () => Promise<(opened: Hand) => undefined>;
-};
-
-export function countRound(match: Match, result: Result): Match {
-  const wins = { ...match.wins };
-  const chombos = { ...match.chombos };
-  const outcome = result.phase.outcome;
-  if (outcome.kind === "win") wins[seats[outcome.winner]]++;
-  else if (outcome.kind === "chombo") chombos[seats[outcome.offender]]++;
-  else for (const offender of outcome.offenders) chombos[seats[offender]]++;
-  return { ...match, wins, chombos };
-}
-
-export function unpresented(hand: Hand) {
-  return !hand.clock.decision && !hand.clock.result && hand.kind !== "cancelled";
-}
 
 function interval(hand: Settled, seat: Seat) {
   const drawOfferedBy = hand.accepted.find((r) => r.action.type === "offerDraw")?.seat ?? null;
@@ -103,6 +75,8 @@ export function createHandFlow(
   now: () => number,
   reserveNext?: (intervalId: number, at: number) => void,
 ) {
+  let publishing: { hand: Unsettled; state: RoundState } | null = null;
+
   function replay(hand: Unsettled, declarations?: [boolean, boolean]): RoundState {
     if (hand.replay.actions.length !== hand.version) throw new Error("Hand version mismatch");
     const { mode, handNumber } = hand.match;
@@ -156,20 +130,55 @@ export function createHandFlow(
     return present(hand, replay(hand), clock, "initial");
   }
 
-  function stop(hand: Hand, clock: Clock) {
-    if (hand.kind === "settled") return store.save({ ...hand, clock });
+  function clockEnd(clock: Clock) {
+    return clock.result?.kind === "disconnect" || clock.result?.kind === "invalid";
+  }
+
+  async function stop(hand: Hand, clock: Clock, before?: Hand) {
+    const end = clock.result;
+    const original = (before ?? hand).clock.connections;
+    if (
+      store.resolveDisconnect &&
+      end?.kind === "invalid" &&
+      end.reason === "serviceFailure" &&
+      original.A.disconnectedAt !== null &&
+      original.B.disconnectedAt !== null
+    ) {
+      for (const seat of seats) {
+        const current = clock.connections[seat];
+        const peer: Seat = seat === "A" ? "B" : "A";
+        const other = original[peer];
+        if (
+          current.generation === original[seat].generation + 1 &&
+          current.disconnectedAt === null &&
+          clock.connections[peer].disconnectedAt === other.disconnectedAt &&
+          other.disconnectedAt !== null &&
+          end.at - other.disconnectedAt >= 60_000 &&
+          end.at < Math.max(original.A.disconnectedAt, original.B.disconnectedAt) + 10_000
+        )
+          await store.resolveDisconnect({
+            ...hand,
+            clock: { ...clock, result: { kind: "disconnect", loser: peer, at: end.at } },
+          });
+      }
+    }
+    before ??= clockEnd(clock) && !hand.clock.result ? hand : undefined;
+    if (hand.kind === "settled") return saveHand({ ...hand, clock }, before);
     const { points, deposits } = hand.kind === "cancelled" ? hand : hand.replay;
-    return store.save({
-      kind: "cancelled",
-      handId: hand.handId,
-      startedAt: hand.startedAt,
-      match: hand.match,
-      version: hand.version,
-      clock,
-      points,
-      deposits,
-      accepted: [],
-    });
+    return saveHand(
+      {
+        kind: "cancelled",
+        handId: hand.handId,
+        startedAt: hand.startedAt,
+        match: hand.match,
+        version: hand.version,
+        clock,
+        points,
+        deposits,
+        accepted: [],
+      },
+      before,
+    );
   }
 
   function outcome(hand: Hand): EndResult {
@@ -231,28 +240,49 @@ export function createHandFlow(
 
   type Presentation = "action" | "reconnect" | "initial" | "recovery";
 
-  async function open(hand: Hand, event: Offer, source: Presentation) {
+  async function open(
+    hand: Hand,
+    state: RoundState,
+    event: Offer,
+    source: Presentation,
+    before: Hand,
+  ) {
     const publish = await store.prepareOpen();
     const next = adjudicate(hand.clock, now(), event);
     if (next.kind === "ended") {
+      if (seats.some((seat) => typeof hand.clock.connections[seat].resumePending === "object"))
+        return "held" as const;
       // 受理済みの手を正常に保存した場合は、準備中に来た切断期限を障害扱いしない。
       // 未提示からの復帰は、入口で成立した双方不在の解除を取り消さない。
-      if (source === "action") await stop(hand, next.clock);
-      else if (source === "reconnect") await cancelInterrupted(hand, next.clock);
+      if (source === "action") await stop(hand, next.clock, before);
+      else if (source === "reconnect") await cancelInterrupted(hand, next.clock, before);
       else return "held" as const;
       return "ended" as const;
     }
     if (next.kind !== "accepted") throw new Error("Cannot open decision");
-    publish({ ...hand, clock: next.clock });
+    const opened = { ...hand, clock: next.clock };
+    if ("replay" in opened) publishing = { hand: opened, state };
+    try {
+      publish(opened);
+    } finally {
+      publishing = null;
+    }
     return "opened" as const;
   }
 
-  async function present(hand: Hand, state: RoundState, pendingClock: Clock, source: Presentation) {
-    if (hand.clock.result) return stop(hand, hand.clock);
+  async function present(
+    hand: Hand,
+    state: RoundState,
+    pendingClock: Clock,
+    source: Presentation,
+    before?: Hand,
+  ) {
+    if (hand.clock.result) return stop(hand, hand.clock, before);
     const event = offer(hand, state);
     // 再接続を伴う時間切れでも新世代は受付の提示と同時に有効にする。
-    await store.save({ ...hand, clock: pendingClock });
-    return open(hand, event, source);
+    const pending = { ...hand, clock: pendingClock };
+    await saveHand(pending, before);
+    return open(hand, state, event, source, pending);
   }
 
   function settle(hand: Unsettled, result: Result, clock: Clock): Settled {
@@ -292,11 +322,15 @@ export function createHandFlow(
         source,
       );
     }
-    return open(hand, offer(hand, state), source);
+    const before = beforeReconnect ? { ...hand, clock: beforeReconnect } : hand;
+    return open(hand, state, offer(hand, state), source, before);
   }
 
   function restore(hand: Unsettled) {
-    const state = replay(hand);
+    const state =
+      publishing?.hand === hand && hand.replay.actions.length === hand.version
+        ? publishing.state
+        : replay(hand);
     const decision = roundDecision(state, hand.tileIds);
     const open = hand.clock.decision;
     if (
@@ -405,6 +439,17 @@ export function createHandFlow(
     return true;
   }
 
+  /** 切断の経過を立証できない対戦を、敗北を記録せずに終える。 */
+  async function interrupt(saved: Hand, at: number) {
+    const hand = { ...saved };
+    delete hand.pendingPresence;
+    await stop(hand, {
+      ...hand.clock,
+      decision: null,
+      result: { kind: "invalid", reason: "serviceFailure", at },
+    });
+  }
+
   async function resolveHeld(hand: Hand, at: number) {
     if (!unpresented(hand)) return "ignored" as const;
     const step = adjudicate(hand.clock, at, { type: "alarm" });
@@ -413,14 +458,41 @@ export function createHandFlow(
     return "ended" as const;
   }
 
-  function cancelInterrupted(hand: Hand, clock: Clock) {
+  function cancelInterrupted(hand: Hand, clock: Clock, before?: Hand) {
     const end = clock.result;
-    if (end?.kind === "invalid") return stop(hand, clock);
+    if (end?.kind === "invalid") return stop(hand, clock, before);
     if (end?.kind !== "disconnect") throw new Error("Missing disconnect deadline");
-    return stop(hand, {
-      ...clock,
-      result: { kind: "invalid", reason: "serviceFailure", at: end.at },
-    });
+    return stop(
+      hand,
+      { ...clock, result: { kind: "invalid", reason: "serviceFailure", at: end.at } },
+      before,
+    );
+  }
+
+  async function saveHand(next: Hand, before?: Hand) {
+    if (
+      store.resolveDisconnect &&
+      (next.clock.result?.kind === "disconnect" ||
+        (next.clock.result?.kind === "invalid" && next.clock.result.reason === "bothMissing"))
+    )
+      next = await store.resolveDisconnect(next);
+    if (!before) return store.save(next);
+    try {
+      await store.save(next);
+    } catch (error) {
+      try {
+        if (
+          !before.clock.result &&
+          before.kind !== "cancelled" &&
+          store.load &&
+          JSON.stringify(store.load()) === JSON.stringify(before)
+        )
+          await store.save(next);
+      } catch {
+        // Preserve the original save failure when reconciliation also fails.
+      }
+      throw error;
+    }
   }
 
   async function presence(
@@ -428,9 +500,15 @@ export function createHandFlow(
     at: number,
     connection: ReceiptContext["connection"],
     type: "disconnect" | "missingSocket" | "reconnect",
+    resumePending = false,
   ): Promise<"accepted" | "ignored" | "held" | "ended"> {
     if (hand.clock.result || hand.kind === "cancelled") return "ended";
-    const event = { ...connection, type, matchId: hand.clock.matchId };
+    const event = {
+      ...connection,
+      type,
+      matchId: hand.clock.matchId,
+      ...(resumePending ? { resumePending: true as const } : {}),
+    };
     const step = adjudicate(hand.clock, at, event);
     if (unpresented(hand)) {
       // 双方不在からの復帰で初めて相手の期限が成立した場合、復帰を捨てると
@@ -451,7 +529,7 @@ export function createHandFlow(
         if (result === "ended") return "ended";
         return result === "opened" ? "accepted" : "held";
       }
-      await store.save({ ...hand, clock: step.clock });
+      await saveHand({ ...hand, clock: step.clock }, type === "disconnect" ? hand : undefined);
       return "held";
     }
     if (step.kind === "timeout") {
@@ -459,13 +537,16 @@ export function createHandFlow(
       return result === "timeout" ? "ignored" : result;
     }
     if (step.kind === "ended") await stop(hand, step.clock);
-    if (step.kind === "accepted") await store.save({ ...hand, clock: step.clock });
+    if (step.kind === "accepted")
+      await saveHand({ ...hand, clock: step.clock }, type === "disconnect" ? hand : undefined);
     return step.kind;
   }
 
-  async function alarm(hand: Hand, at: number) {
+  async function alarm(hand: Hand, at: number, pendingPresence = false) {
     const step = adjudicate(hand.clock, at, { type: "alarm" });
-    if (unpresented(hand) && step.clock.result?.kind !== "invalid") return "held";
+    const pendingLoss =
+      pendingPresence && step.clock.result?.kind === "disconnect" && step.clock.result.at === at;
+    if (unpresented(hand) && step.clock.result?.kind !== "invalid" && !pendingLoss) return "held";
     if (step.kind === "ended") await stop(hand, step.clock);
     if (step.kind !== "timeout") return step.kind;
     return apply(hand, step, at, { type: "alarm" });
@@ -479,6 +560,14 @@ export function createHandFlow(
     current?: RoundState,
   ) {
     if (hand.kind === "cancelled") throw new Error("Cancelled hand");
+    const before =
+      step.kind === "timeout" &&
+      event.type === "disconnect" &&
+      event.matchId === hand.clock.matchId &&
+      event.generation === hand.clock.connections[event.seat].generation &&
+      hand.clock.connections[event.seat].disconnectedAt === null
+        ? hand
+        : undefined;
     const accepted = step.kind === "accepted" ? [...hand.accepted, step.receipt] : hand.accepted;
     if (step.kind === "accepted" && step.receipt.action.type === "acceptDraw") {
       await store.save({ ...hand, accepted, clock: markSettled(step.clock, at) });
@@ -497,7 +586,7 @@ export function createHandFlow(
       const { points, deposits, progress } = hand.result;
       if (progress?.kind !== "next") throw new Error("Missing next hand");
       if (clock.result) {
-        await stop(hand, clock);
+        await stop(hand, clock, before);
         return "ended" as const;
       }
       // 再局では局番号が変わらず、保存前の再試行では新しい局IDが変わる。
@@ -515,8 +604,8 @@ export function createHandFlow(
         { ...hand.match, handNumber: progress.handNumber },
         hand.startedAt,
       );
-      const result = await present(dealt, replay(dealt), pendingClock, "action");
-      return result === "ended" ? result : applied;
+      const result = await present(dealt, replay(dealt), pendingClock, "action", before);
+      return result === "ended" || result === "held" ? result : applied;
     }
     const active = current ?? restore(hand).state;
     const updated: Unsettled = { ...hand, clock, accepted };
@@ -548,9 +637,26 @@ export function createHandFlow(
         end ? markSettled(step.clock, step.kind === "timeout" ? step.expired.deadline : at) : clock,
       );
     }
-    const result = await present(saved, state, pendingClock, "action");
+    const result = await present(
+      saved,
+      state,
+      pendingClock,
+      "action",
+      before ?? (step.kind === "timeout" && clockEnd(saved.clock) ? hand : undefined),
+    );
     if (saved.clock.result && step.kind === "timeout") return "ended" as const;
-    return result === "ended" ? result : applied;
+    return result === "ended" || result === "held" ? result : applied;
   }
-  return { start, receive, presence, alarm, recover, resolveHeld, resolveLoginHold, view, outcome };
+  return {
+    start,
+    receive,
+    presence,
+    alarm,
+    recover,
+    interrupt,
+    resolveHeld,
+    resolveLoginHold,
+    view,
+    outcome,
+  };
 }

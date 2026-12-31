@@ -170,6 +170,245 @@ async function exhaust(t: ReturnType<typeof table>, reach: readonly Seat[] = [])
   await t.send("A", "pass");
 }
 
+test("synchronous opened views reuse only the matching replay", async () => {
+  let runs = 0;
+  let saved: Hand | undefined;
+  let notify: (opened: Hand) => void = () => {};
+  const store: HandStore = {
+    save: async (hand) => {
+      saved = structuredClone(hand);
+    },
+    prepareOpen: async () => (hand) => {
+      saved = hand;
+      notify(hand);
+      return undefined;
+    },
+  };
+  const flow = createHandFlow(
+    {
+      ...engine,
+      run: (request) => {
+        runs++;
+        return engine.run(request);
+      },
+    },
+    store,
+    () => 100,
+  );
+  await flow.start(
+    createClock("match", { A: 1, B: 1 }),
+    { handId: "hand", dealer: "A", points: [100000, 100000], deposits: 0, honba: 0 },
+    deal(A, D, "2456777889"),
+  );
+  const initial = structuredClone(saved!);
+  const first = flow.view(initial, "A");
+  assert.equal(first.board.status, "ongoing");
+  assert.ok(first.board.hand.drawn);
+  assert.ok(first.decision);
+  const request = {
+    matchId: first.matchId,
+    handId: first.handId,
+    version: first.version,
+    receiptId: first.decision.receiptId,
+    operationId: "discard",
+    action: { type: "discard" },
+    tileIds: [first.board.hand.drawn.id],
+  };
+
+  let opened: Hand | undefined;
+  let aSnapshot: ReturnType<typeof flow.view> | undefined;
+  let bSnapshot: ReturnType<typeof flow.view> | undefined;
+  let runsAfterBoth = 0;
+  let cloneRuns = 0;
+  notify = (hand) => {
+    opened = hand;
+    const a = flow.view(hand, "A");
+    const b = flow.view(hand, "B");
+    runsAfterBoth = runs;
+    assert.equal(a.board.status, "ongoing");
+    assert.equal(b.board.status, "ongoing");
+    assert.equal(a.board.seat, "A");
+    assert.equal(b.board.seat, "B");
+    assert.notStrictEqual(a.board, b.board);
+    assert.notStrictEqual(a.board.players, b.board.players);
+    assert.notStrictEqual(a.decision, b.decision);
+    const bIds = new Set([
+      ...b.board.hand.concealed.map((tile) => tile.id),
+      ...(b.board.hand.drawn ? [b.board.hand.drawn.id] : []),
+    ]);
+    for (const tile of a.board.hand.concealed) assert.equal(bIds.has(tile.id), false);
+    if (a.board.hand.drawn) assert.equal(bIds.has(a.board.hand.drawn.id), false);
+    aSnapshot = structuredClone(a);
+    bSnapshot = structuredClone(b);
+
+    const beforeClone = runs;
+    assert.deepEqual(flow.view(structuredClone(hand), "A"), aSnapshot);
+    cloneRuns = runs - beforeClone;
+
+    const decision = hand.clock.decision;
+    assert.ok(decision);
+    decision.version++;
+    assert.throws(() => flow.view(hand, "A"), /Hand decision mismatch/);
+    decision.version--;
+    hand.version++;
+    decision.version++;
+    assert.throws(() => flow.view(hand, "A"), /Hand version mismatch/);
+    hand.version--;
+    decision.version--;
+    assert.ok("replay" in hand);
+    const ids = hand.tileIds;
+    hand.tileIds = [];
+    assert.throws(() => flow.view(hand, "A"), /Invalid tile ID mapping/);
+    hand.tileIds = ids;
+
+    a.board.players.A.points = 1;
+    a.board.hand.concealed.pop();
+    assert.ok(a.decision);
+    a.decision.deadline = 0;
+    assert.deepEqual(b, bSnapshot);
+    assert.deepEqual(flow.view(hand, "B"), bSnapshot);
+  };
+  const before = runs;
+  assert.equal(await flow.receive(initial, 100, { seat: "A", generation: 1 }, request), "accepted");
+  assert.equal(runsAfterBoth - before, 2);
+  assert.equal(cloneRuns, 1);
+  assert.ok(opened);
+  const afterNotification = runs;
+  assert.deepEqual(flow.view(opened, "A"), aSnapshot);
+  assert.equal(runs - afterNotification, 1);
+  const later = flow.view(opened, "B");
+  assert.deepEqual(later, bSnapshot);
+  assert.equal(runs - afterNotification, 2);
+  assert.ok(later.decision);
+  notify = () => {};
+  const beforeNextEvent = runs;
+  assert.equal(
+    await flow.receive(
+      opened,
+      100,
+      { seat: "B", generation: 1 },
+      {
+        matchId: later.matchId,
+        handId: later.handId,
+        version: later.version,
+        receiptId: later.decision.receiptId,
+        operationId: "draw",
+        action: { type: "draw" },
+        tileIds: [],
+      },
+    ),
+    "accepted",
+  );
+  assert.equal(runs - beforeNextEvent, 2);
+});
+
+test("unpresented recovery replays once for both opened views", async () => {
+  let runs = 0;
+  let pending: Hand | undefined;
+  let notify = false;
+  let viewRuns = -1;
+  const flow = createHandFlow(
+    {
+      ...engine,
+      run: (request) => {
+        runs++;
+        return engine.run(request);
+      },
+    },
+    {
+      save: async (hand) => {
+        pending = structuredClone(hand);
+      },
+      prepareOpen: async () => (hand) => {
+        if (notify) {
+          const beforeViews = runs;
+          const a = flow.view(hand, "A");
+          const b = flow.view(hand, "B");
+          viewRuns = runs - beforeViews;
+          assert.equal(a.board.seat, "A");
+          assert.equal(b.board.seat, "B");
+          assert.equal(a.board.status, "ongoing");
+          assert.equal(b.board.status, "ongoing");
+        }
+        return undefined;
+      },
+    },
+    () => 100,
+  );
+  await flow.start(
+    createClock("match", { A: 1, B: 1 }),
+    { handId: "hand", dealer: "A", points: [100000, 100000], deposits: 0, honba: 0 },
+    deal(A, D, "2456777889"),
+  );
+  assert.ok(pending);
+  notify = true;
+  const beforeRecovery = runs;
+  assert.equal(await flow.recover(pending), "opened");
+  assert.equal(runs - beforeRecovery, 1);
+  assert.equal(viewRuns, 0);
+});
+
+test("opened replay is discarded after a notification throws", async () => {
+  let runs = 0;
+  let opened: Hand | undefined;
+  const failure = new Error("notification failed");
+  let fail = false;
+  const flow = createHandFlow(
+    {
+      ...engine,
+      run: (request) => {
+        runs++;
+        return engine.run(request);
+      },
+    },
+    {
+      save: async () => {},
+      prepareOpen: async () => (hand) => {
+        opened = hand;
+        if (fail) {
+          flow.view(hand, "A");
+          throw failure;
+        }
+        return undefined;
+      },
+    },
+    () => 100,
+  );
+  await flow.start(
+    createClock("match", { A: 1, B: 1 }),
+    { handId: "hand", dealer: "A", points: [100000, 100000], deposits: 0, honba: 0 },
+    deal(A, D, "2456777889"),
+  );
+  assert.ok(opened);
+  const initial = structuredClone(opened);
+  const first = flow.view(initial, "A");
+  assert.equal(first.board.status, "ongoing");
+  assert.ok(first.board.hand.drawn);
+  assert.ok(first.decision);
+  fail = true;
+  await assert.rejects(
+    flow.receive(
+      initial,
+      100,
+      { seat: "A", generation: 1 },
+      {
+        matchId: first.matchId,
+        handId: first.handId,
+        version: first.version,
+        receiptId: first.decision.receiptId,
+        operationId: "discard",
+        action: { type: "discard" },
+        tileIds: [first.board.hand.drawn.id],
+      },
+    ),
+    (error) => error === failure,
+  );
+  assert.ok(opened);
+  const afterFailure = runs;
+  flow.view(opened, "A");
+  assert.equal(runs - afterFailure, 1);
+});
+
 test("T08 対局形式と局番号の既定値を両席へ表示", async () => {
   const t = table();
   await t.start(A, D, "2456777889");
@@ -1066,6 +1305,816 @@ test("T11 切断で山も受付も変えず、重複通知があっても60秒�
     }
   }
 });
+
+test("T11/T16/T22 disconnect rollback preserves the original detection time", async () => {
+  for (const pending of [false, true]) {
+    const t = table();
+    await t.start(A, C, "5");
+    if (pending) {
+      const hand = t.current();
+      hand.clock.decision = null;
+      t.writes.push(hand);
+    }
+    const before = t.current();
+    const store = memoryStore(t.writes);
+    const failure = new Error("first save failed");
+    const attempts: Hand[] = [];
+    const storage = {
+      ...store,
+      load: t.current,
+      save: async (next: Hand) => {
+        attempts.push(structuredClone(next));
+        if (attempts.length === 1) throw failure;
+        await store.save(next);
+      },
+    };
+    const flow = createHandFlow(engine, storage, () => 100);
+    const connection = { seat: "A", generation: 1 } as const;
+    await assert.rejects(flow.presence(before, 100, connection, "disconnect"), (error) => {
+      assert.equal(error, failure);
+      return true;
+    });
+    assert.equal(t.current().clock.connections.A.disconnectedAt, 100);
+    assert.equal(attempts.length, 2);
+    assert.deepEqual(attempts[1], attempts[0]);
+    const expected = structuredClone(before);
+    expected.clock.connections.A.disconnectedAt = 100;
+    assert.deepEqual(t.current(), expected);
+
+    const restored = createHandFlow(engine, store, () => 100);
+    const count = t.writes.length;
+    assert.equal(
+      await restored.presence(t.current(), 101, connection, "disconnect"),
+      pending ? "held" : "ignored",
+    );
+    assert.equal(t.writes.length, count);
+    if (pending) {
+      assert.equal(await restored.alarm(t.current(), 60100), "held");
+      assert.equal(t.writes.length, count);
+      assert.equal(await restored.resolveHeld(t.current(), 60100), "ended");
+      assert.deepEqual(restored.outcome(t.current()), {
+        kind: "invalid",
+        reason: "serviceFailure",
+        at: 60100,
+      });
+    } else {
+      assert.equal(await restored.alarm(t.current(), 60099), "ignored");
+      assert.equal(t.writes.length, count);
+      const lateWrites = [t.current()];
+      const late = createHandFlow(engine, memoryStore(lateWrites), () => 60101);
+      assert.equal(await late.alarm(lateWrites.at(-1)!, 60101), "ended");
+      assert.deepEqual(lateWrites.at(-1)!.clock.result, {
+        kind: "disconnect",
+        loser: "A",
+        at: 60100,
+      });
+      assert.equal(await restored.alarm(t.current(), 60100), "ended");
+      assert.deepEqual(t.current().clock.result, { kind: "disconnect", loser: "A", at: 60100 });
+      assert.equal(await restored.alarm(t.current(), 60101), "ignored");
+      assert.equal(t.writes.length, count + 1);
+    }
+  }
+});
+
+test("T11/T17/T22 disconnect rollback never overwrites uncertain or changed storage", async () => {
+  for (const scenario of [
+    "sync-loss",
+    "changed-generation",
+    "changed-hand",
+    "missing",
+    "load-error",
+    "no-load",
+    "persistent",
+  ]) {
+    const t = table();
+    await t.start(A, C, "5");
+    const before = t.current();
+    const changed = structuredClone(before);
+    if (scenario === "changed-generation") changed.clock.connections.A.generation++;
+    else changed.startedAt++;
+    const store = memoryStore(t.writes);
+    const failure = new Error("first save failed");
+    const attempts: Hand[] = [];
+    const storage = {
+      ...store,
+      ...(scenario === "no-load"
+        ? {}
+        : {
+            load: () => {
+              if (scenario === "load-error") throw new Error("load failed");
+              return scenario === "missing" ? null : t.current();
+            },
+          }),
+      save: async (next: Hand) => {
+        attempts.push(structuredClone(next));
+        if (attempts.length === 1) {
+          if (scenario === "sync-loss") await store.save(next);
+          if (scenario === "changed-generation" || scenario === "changed-hand")
+            await store.save(changed);
+          throw failure;
+        }
+        throw new Error("second save failed");
+      },
+    };
+    const flow = createHandFlow(engine, storage, () => 100);
+    await assert.rejects(
+      flow.presence(before, 100, { seat: "A", generation: 1 }, "disconnect"),
+      (error) => {
+        assert.equal(error, failure);
+        return true;
+      },
+    );
+    assert.equal(attempts.length, scenario === "persistent" ? 2 : 1, scenario);
+    if (scenario === "sync-loss") {
+      assert.deepEqual(t.current(), attempts[0]);
+      const count = t.writes.length;
+      assert.equal(await t.presence(101, "A", "disconnect"), "ignored");
+      assert.equal(t.writes.length, count);
+    } else if (scenario === "changed-generation" || scenario === "changed-hand")
+      assert.deepEqual(t.current(), changed);
+    else assert.deepEqual(t.current(), before);
+  }
+});
+
+test("T11/T16/T22 deadline disconnect rollback retains the timeout and original clock", async () => {
+  const t = table();
+  await t.start(A, C, "5");
+  const before = t.current();
+  const store = memoryStore(t.writes);
+  const failure = new Error("first save failed");
+  const attempts: Hand[] = [];
+  const runCounts: number[] = [];
+  let runs = 0;
+  let loads = 0;
+  let prepared = 0;
+  const flow = createHandFlow(
+    {
+      ...engine,
+      run: (...args: Parameters<typeof engine.run>) => {
+        runs++;
+        return engine.run(...args);
+      },
+    },
+    {
+      ...store,
+      load: () => {
+        loads++;
+        return t.current();
+      },
+      save: async (next) => {
+        attempts.push(structuredClone(next));
+        runCounts.push(runs);
+        if (attempts.length === 1) throw failure;
+        await store.save(next);
+      },
+      prepareOpen: async () => {
+        prepared++;
+        return store.prepareOpen();
+      },
+    },
+    () => 60101,
+  );
+  const connection = { seat: "A", generation: 1 } as const;
+  await assert.rejects(flow.presence(before, 60101, connection, "disconnect"), (error) => {
+    assert.equal(error, failure);
+    return true;
+  });
+  assert.equal(attempts.length, 2);
+  assert.equal(loads, 1);
+  assert.deepEqual(attempts[1], attempts[0]);
+  assert.ok(runCounts[0] > 0);
+  assert.equal(runCounts[1], runCounts[0]);
+  assert.equal(runs, runCounts[0]);
+  assert.equal(prepared, 0);
+  const pending = t.current();
+  assert.deepEqual(pending, attempts[0]);
+  assert.equal(pending.version, before.version + 1);
+  assert.equal(pending.clock.decision, null);
+  assert.equal(pending.clock.connections.A.disconnectedAt, 60101);
+  assert.throws(() => flow.view(pending, "A"), /Hand not available/);
+
+  const count = t.writes.length;
+  assert.equal(await flow.presence(pending, 65101, connection, "disconnect"), "held");
+  assert.equal(t.writes.length, count);
+  assert.equal(attempts.length, 2);
+  const restored = createHandFlow(engine, store, () => 65101);
+  assert.equal(await restored.recover(t.current()), "opened");
+  assert.equal(t.current().clock.connections.A.disconnectedAt, 60101);
+  assert.equal(await restored.presence(t.current(), 120102, connection, "reconnect"), "ended");
+  assert.deepEqual(t.current().clock.result, { kind: "disconnect", loser: "A", at: 120101 });
+});
+
+test("T11/T16/T22 late recovery cannot restart the disconnect clock after rollback", async () => {
+  const t = table();
+  await t.start(A, C, "5");
+  const store = memoryStore(t.writes);
+  let fail = true;
+  let time = 60101;
+  const flow = createHandFlow(
+    engine,
+    {
+      ...store,
+      load: t.current,
+      save: async (next) => {
+        if (fail) {
+          fail = false;
+          throw new Error("first save failed");
+        }
+        await store.save(next);
+      },
+    },
+    () => time,
+  );
+  const connection = { seat: "A", generation: 1 } as const;
+  await assert.rejects(
+    flow.presence(t.current(), time, connection, "disconnect"),
+    /first save failed/,
+  );
+  time = 65101;
+  await flow.presence(t.current(), time, connection, "disconnect");
+  if (!t.current().clock.decision) await flow.recover(t.current());
+  time = 120102;
+  assert.equal(await flow.presence(t.current(), time, connection, "reconnect"), "ended");
+  assert.deepEqual(t.current().clock.result, { kind: "disconnect", loser: "A", at: 120101 });
+});
+
+test("T11/T16/T22 deadline disconnect compensation does not overwrite uncertain storage", async () => {
+  for (const scenario of [
+    "sync-loss",
+    "changed-generation",
+    "changed-hand",
+    "missing",
+    "load-error",
+    "no-load",
+    "persistent",
+  ]) {
+    const t = table();
+    await t.start(A, C, "5");
+    const before = t.current();
+    const changed = structuredClone(before);
+    if (scenario === "changed-generation") changed.clock.connections.A.generation++;
+    else changed.startedAt++;
+    const store = memoryStore(t.writes);
+    const failure = new Error("first save failed");
+    const attempts: Hand[] = [];
+    let loads = 0;
+    let prepared = 0;
+    const flow = createHandFlow(
+      engine,
+      {
+        ...store,
+        ...(scenario === "no-load"
+          ? {}
+          : {
+              load: () => {
+                loads++;
+                if (scenario === "load-error") throw new Error("load failed");
+                return scenario === "missing" ? null : t.current();
+              },
+            }),
+        save: async (next) => {
+          attempts.push(structuredClone(next));
+          if (attempts.length === 1) {
+            if (scenario === "sync-loss") await store.save(next);
+            if (scenario === "changed-generation" || scenario === "changed-hand")
+              await store.save(changed);
+            throw failure;
+          }
+          throw new Error("second save failed");
+        },
+        prepareOpen: async () => {
+          prepared++;
+          return store.prepareOpen();
+        },
+      },
+      () => 60101,
+    );
+    await assert.rejects(
+      flow.presence(before, 60101, { seat: "A", generation: 1 }, "disconnect"),
+      (error) => {
+        assert.equal(error, failure);
+        return true;
+      },
+    );
+    assert.equal(attempts.length, scenario === "persistent" ? 2 : 1, scenario);
+    assert.equal(loads, scenario === "no-load" ? 0 : 1, scenario);
+    assert.equal(prepared, 0, scenario);
+    if (scenario === "persistent") assert.deepEqual(attempts[1], attempts[0]);
+    if (scenario === "sync-loss") assert.deepEqual(t.current(), attempts[0]);
+    else if (scenario === "changed-generation" || scenario === "changed-hand")
+      assert.deepEqual(t.current(), changed);
+    else assert.deepEqual(t.current(), before);
+  }
+});
+
+test("T16/T22 deadline disconnect reconciles only a failed initial save", async () => {
+  for (const scenario of ["success", "prepare-failure", "open-failure"]) {
+    const t = table();
+    await t.start(A, C, "5");
+    const store = memoryStore(t.writes);
+    let attempts = 0;
+    let loads = 0;
+    let prepared = 0;
+    let published = 0;
+    const flow = createHandFlow(
+      engine,
+      {
+        ...store,
+        load: () => {
+          loads++;
+          return t.current();
+        },
+        save: async (next) => {
+          attempts++;
+          await store.save(next);
+        },
+        prepareOpen: async () => {
+          prepared++;
+          if (scenario === "prepare-failure") throw new Error("prepare failed");
+          const publish = await store.prepareOpen();
+          return (opened) => {
+            if (scenario === "open-failure") throw new Error("open failed");
+            published++;
+            return publish(opened);
+          };
+        },
+      },
+      () => 60101,
+    );
+    const operation = flow.presence(t.current(), 60101, { seat: "A", generation: 1 }, "disconnect");
+    if (scenario === "success") assert.equal(await operation, "accepted");
+    else await assert.rejects(operation, /failed/);
+    assert.equal(attempts, 1, scenario);
+    assert.equal(loads, 0, scenario);
+    assert.equal(prepared, 1, scenario);
+    assert.equal(published, scenario === "success" ? 1 : 0, scenario);
+    assert.equal(t.current().clock.connections.A.disconnectedAt, 60101);
+    assert.equal(t.current().clock.decision === null, scenario !== "success", scenario);
+  }
+});
+
+test("T16/T17/T22 deadline compensation excludes stale, duplicate and non-disconnect events", async () => {
+  for (const scenario of ["old", "disconnected", "reconnect", "missingSocket", "alarm", "action"]) {
+    const t = table();
+    await t.start(A, C, "5");
+    if (scenario === "disconnected") await t.presence(200, "A", "disconnect");
+    const before = t.current();
+    const failure = new Error("save failed");
+    let attempts = 0;
+    let loads = 0;
+    let prepared = 0;
+    const flow = createHandFlow(
+      engine,
+      memoryStore(t.writes, {
+        load: () => {
+          loads++;
+          return t.current();
+        },
+        save: async () => {
+          attempts++;
+          throw failure;
+        },
+        prepareOpen: async () => {
+          prepared++;
+          throw new Error("unexpected open");
+        },
+      }),
+      () => 60101,
+    );
+    const connection = { seat: "A", generation: scenario === "old" ? 0 : 1 } as const;
+    const operation =
+      scenario === "alarm"
+        ? flow.alarm(before, 60101)
+        : scenario === "action"
+          ? flow.receive(before, 60101, connection, t.input("A", "discard"))
+          : flow.presence(
+              before,
+              60101,
+              connection,
+              scenario === "reconnect" || scenario === "missingSocket" ? scenario : "disconnect",
+            );
+    await assert.rejects(operation, (error) => {
+      assert.equal(error, failure);
+      return true;
+    });
+    assert.equal(attempts, 1, scenario);
+    assert.equal(loads, 0, scenario);
+    assert.equal(prepared, 0, scenario);
+    assert.deepEqual(t.current(), before);
+  }
+});
+
+test("T16/T23 deadline disconnect compensation preserves the first end and both-missing clock", async () => {
+  for (const terminal of [false, true]) {
+    const t = table();
+    await t.start(A, C, "5");
+    await t.presence(terminal ? 101 : 60090, "B", "disconnect");
+    const before = t.current();
+    const store = memoryStore(t.writes);
+    const attempts: Hand[] = [];
+    let prepared = 0;
+    const flow = createHandFlow(
+      engine,
+      {
+        ...store,
+        load: t.current,
+        save: async (next) => {
+          attempts.push(structuredClone(next));
+          if (attempts.length === 1) throw new Error("first save failed");
+          await store.save(next);
+        },
+        prepareOpen: async () => {
+          prepared++;
+          return store.prepareOpen();
+        },
+      },
+      () => 60102,
+    );
+    await assert.rejects(
+      flow.presence(before, 60102, { seat: "A", generation: 1 }, "disconnect"),
+      /first save failed/,
+    );
+    assert.equal(attempts.length, 2);
+    assert.deepEqual(attempts[1], attempts[0]);
+    assert.deepEqual(t.current(), attempts[0]);
+    assert.equal(prepared, 0);
+    if (terminal) {
+      assert.equal(t.current().clock.connections.A.disconnectedAt, null);
+      assert.deepEqual(t.current().clock.result, { kind: "disconnect", loser: "B", at: 60101 });
+    } else {
+      assert.equal(t.current().clock.connections.A.disconnectedAt, 60102);
+      assert.equal(await flow.resolveHeld(t.current(), 70101), "held");
+      assert.equal(await flow.resolveHeld(t.current(), 70102), "ended");
+      assert.deepEqual(flow.outcome(t.current()), {
+        kind: "invalid",
+        reason: "bothMissing",
+        at: 70102,
+      });
+    }
+  }
+});
+
+test("T16/T22 deadline disconnect compensation does not redeal or reserve twice", async () => {
+  const t = table();
+  await t.start(B, C, "5");
+  await t.send("A", "tsumo");
+  const before = t.current();
+  assert.equal(before.kind, "settled");
+  const at = before.clock.decision!.deadline + 1;
+  const store = memoryStore(t.writes);
+  const attempts: Hand[] = [];
+  const runCounts: number[] = [];
+  let runs = 0;
+  let prepared = 0;
+  let reserves = 0;
+  const flow = createHandFlow(
+    {
+      ...engine,
+      run: (...args: Parameters<typeof engine.run>) => {
+        runs++;
+        return engine.run(...args);
+      },
+    },
+    {
+      ...store,
+      load: t.current,
+      save: async (next) => {
+        attempts.push(structuredClone(next));
+        runCounts.push(runs);
+        if (attempts.length === 1) throw new Error("first save failed");
+        await store.save(next);
+      },
+      prepareOpen: async () => {
+        prepared++;
+        return store.prepareOpen();
+      },
+    },
+    () => at,
+    () => reserves++,
+  );
+  await assert.rejects(
+    flow.presence(before, at, { seat: "A", generation: 1 }, "disconnect"),
+    /first save failed/,
+  );
+  assert.equal(attempts.length, 2);
+  assert.deepEqual(attempts[1], attempts[0]);
+  assert.deepEqual(t.current(), attempts[0]);
+  assert.notEqual(t.current().handId, before.handId);
+  assert.equal(t.current().clock.decision, null);
+  assert.equal(t.current().clock.connections.A.disconnectedAt, at);
+  assert.equal(reserves, 1);
+  assert.deepEqual(runCounts, [1, 1]);
+  assert.equal(prepared, 0);
+});
+
+test("T16/T17/T22 rollback compensation excludes other presence and deadline paths", async () => {
+  for (const scenario of [
+    "before-deadline",
+    "deadline",
+    "after-deadline",
+    "old",
+    "reconnect",
+    "missingSocket",
+  ]) {
+    const t = table();
+    await t.start(A, C, "5");
+    const before = t.current();
+    const store = memoryStore(t.writes);
+    const failure = new Error("save failed");
+    const attempts: Hand[] = [];
+    const storage = {
+      ...store,
+      load: t.current,
+      save: async (next: Hand) => {
+        attempts.push(structuredClone(next));
+        if (attempts.length === 1) throw failure;
+        await store.save(next);
+      },
+    };
+    const flow = createHandFlow(engine, storage, () => 60101);
+    const at =
+      scenario === "before-deadline"
+        ? 60099
+        : scenario === "deadline"
+          ? 60100
+          : scenario === "after-deadline"
+            ? 60101
+            : 100;
+    const generation = scenario === "old" ? 0 : 1;
+    const type = scenario === "reconnect" || scenario === "missingSocket" ? scenario : "disconnect";
+    const result = flow.presence(before, at, { seat: "A", generation }, type);
+    if (scenario === "old") assert.equal(await result, "ignored");
+    else
+      await assert.rejects(result, (error) => {
+        assert.equal(error, failure);
+        return true;
+      });
+    assert.equal(
+      attempts.length,
+      scenario === "old"
+        ? 0
+        : scenario === "before-deadline" || scenario === "deadline" || scenario === "after-deadline"
+          ? 2
+          : 1,
+      scenario,
+    );
+    if (scenario === "before-deadline") {
+      const expected = structuredClone(before);
+      expected.clock.connections.A.disconnectedAt = at;
+      assert.deepEqual(t.current(), expected);
+    } else if (scenario === "deadline" || scenario === "after-deadline") {
+      assert.deepEqual(attempts[1], attempts[0]);
+      assert.deepEqual(t.current(), attempts[0]);
+      assert.equal(t.current().version, before.version + 1);
+      assert.equal(t.current().clock.decision, null);
+      assert.equal(t.current().clock.connections.A.disconnectedAt, at);
+    } else assert.deepEqual(t.current(), before);
+  }
+});
+
+test("T11/T22 disconnect reconciliation does no normal reads and handles a lost retry response", async () => {
+  for (const interrupted of [false, true]) {
+    const t = table();
+    await t.start(A, C, "5");
+    const before = t.current();
+    const store = memoryStore(t.writes);
+    const failure = new Error("first save failed");
+    let loads = 0;
+    let attempts = 0;
+    const storage = {
+      ...store,
+      load: () => {
+        loads++;
+        return t.current();
+      },
+      save: async (next: Hand) => {
+        attempts++;
+        if (interrupted && attempts === 1) throw failure;
+        await store.save(next);
+        if (interrupted) throw new Error("retry sync response lost");
+      },
+    };
+    const flow = createHandFlow(engine, storage, () => 100);
+    const result = flow.presence(before, 100, { seat: "A", generation: 1 }, "disconnect");
+    if (interrupted)
+      await assert.rejects(result, (error) => {
+        assert.equal(error, failure);
+        return true;
+      });
+    else assert.equal(await result, "accepted");
+    assert.equal(attempts, interrupted ? 2 : 1);
+    assert.equal(loads, interrupted ? 1 : 0);
+    const expected = structuredClone(before);
+    expected.clock.connections.A.disconnectedAt = 100;
+    assert.deepEqual(t.current(), expected);
+    const count = t.writes.length;
+    assert.equal(await t.presence(101, "A", "disconnect"), "ignored");
+    assert.equal(t.writes.length, count);
+  }
+});
+
+test("T23 disconnect rollback preserves both-missing deadline after restart", async () => {
+  const t = table();
+  await t.start(A, C, "5");
+  await t.presence(100, "B", "disconnect");
+  const before = t.current();
+  const store = memoryStore(t.writes);
+  const failure = new Error("first save failed");
+  let attempts = 0;
+  const storage = {
+    ...store,
+    load: t.current,
+    save: async (next: Hand) => {
+      attempts++;
+      if (attempts === 1) throw failure;
+      await store.save(next);
+    },
+  };
+  const flow = createHandFlow(engine, storage, () => 200);
+  await assert.rejects(
+    flow.presence(before, 200, { seat: "A", generation: 1 }, "disconnect"),
+    (error) => {
+      assert.equal(error, failure);
+      return true;
+    },
+  );
+  assert.equal(attempts, 2);
+  const expected = structuredClone(before);
+  expected.clock.connections.A.disconnectedAt = 200;
+  assert.deepEqual(t.current(), expected);
+  const restored = createHandFlow(engine, store, () => 10200);
+  const count = t.writes.length;
+  assert.equal(
+    await restored.presence(t.current(), 201, { seat: "A", generation: 1 }, "disconnect"),
+    "ignored",
+  );
+  assert.equal(await restored.alarm(t.current(), 10199), "ignored");
+  assert.equal(t.writes.length, count);
+  const lateWrites = [t.current()];
+  const late = createHandFlow(engine, memoryStore(lateWrites), () => 10201);
+  assert.equal(await late.alarm(lateWrites.at(-1)!, 10201), "ended");
+  assert.deepEqual(late.outcome(lateWrites.at(-1)!), {
+    kind: "invalid",
+    reason: "bothMissing",
+    at: 10200,
+  });
+  assert.equal(await restored.alarm(t.current(), 10200), "ended");
+  assert.deepEqual(restored.outcome(t.current()), {
+    kind: "invalid",
+    reason: "bothMissing",
+    at: 10200,
+  });
+  assert.equal(await restored.alarm(t.current(), 10201), "ignored");
+  assert.equal(t.writes.length, count + 1);
+});
+
+for (const scenario of [
+  "disconnect",
+  "reconnect",
+  "directReconnect",
+  "missingSocket",
+  "bothMissing",
+  "alarm",
+  "action",
+  "held",
+  "delayedOpen",
+  "recoverOpen",
+  "ordinary",
+  "surrender",
+  "sync-loss",
+  "changed",
+  "persistent",
+] as const) {
+  test(`T23 rollback preserves clock end: ${scenario}`, async () => {
+    const t = table();
+    await t.start(A, C, "5");
+    if (scenario === "delayedOpen" || scenario === "ordinary") await t.send("A", "discard");
+    await t.presence(
+      scenario === "delayedOpen" || scenario === "ordinary" ? 101 : 100,
+      "A",
+      "disconnect",
+    );
+    if (scenario === "reconnect" || scenario === "bothMissing" || scenario === "recoverOpen")
+      await t.presence(55100, "B", "disconnect");
+    const store = memoryStore(t.writes);
+    const before = t.current();
+    if (scenario === "held" || scenario === "recoverOpen") {
+      before.clock.decision = null;
+      await store.save(before);
+    }
+    const changed = structuredClone(before);
+    changed.clock.connections.B.generation++;
+    const failure = new Error("first save failed");
+    const attempts: Hand[] = [];
+    const runCounts: number[] = [];
+    let runs = 0;
+    let prepared = 0;
+    let published = 0;
+    const times: Record<string, number> = {
+      reconnect: 62100,
+      bothMissing: 65100,
+      recoverOpen: 59000,
+      delayedOpen: 102,
+      ordinary: 102,
+      surrender: 102,
+    };
+    const at = times[scenario] ?? 60100;
+    let time = at;
+    const flow = createHandFlow(
+      {
+        ...engine,
+        run: (...args: Parameters<typeof engine.run>) => {
+          runs++;
+          return engine.run(...args);
+        },
+      },
+      {
+        ...store,
+        load: t.current,
+        save: async (next) => {
+          attempts.push(structuredClone(next));
+          runCounts.push(runs);
+          if (attempts.length === (scenario === "delayedOpen" ? 2 : 1)) {
+            if (scenario === "sync-loss") await store.save(next);
+            if (scenario === "changed") await store.save(changed);
+            throw failure;
+          }
+          if (scenario === "persistent") throw new Error("second save failed");
+          await store.save(next);
+        },
+        prepareOpen: async () => {
+          prepared++;
+          time = scenario === "delayedOpen" ? 60101 : scenario === "recoverOpen" ? 60100 : time;
+          const publish = await store.prepareOpen();
+          return (opened) => {
+            published++;
+            return publish(opened);
+          };
+        },
+      },
+      () => time,
+    );
+    const connection = { seat: "B", generation: 1 } as const;
+    let operation: Promise<unknown>;
+    if (scenario === "held") operation = flow.resolveHeld(before, at);
+    else if (scenario === "alarm") operation = flow.alarm(before, at);
+    else if (["action", "delayedOpen", "ordinary"].includes(scenario))
+      operation = flow.receive(before, at, connection, t.input("B", "draw"));
+    else if (scenario === "surrender")
+      operation = flow.receive(before, at, connection, {
+        type: "surrender",
+        matchId: before.clock.matchId,
+        handId: before.handId,
+        version: before.version,
+      });
+    else {
+      const type = ["reconnect", "directReconnect", "bothMissing", "recoverOpen"].includes(scenario)
+        ? "reconnect"
+        : scenario === "missingSocket"
+          ? "missingSocket"
+          : "disconnect";
+      operation = flow.presence(before, at, connection, type);
+    }
+    await assert.rejects(operation, (error) => {
+      assert.equal(error, failure);
+      return true;
+    });
+    if (scenario === "disconnect")
+      await t.flow.presence(t.current(), 60101, connection, "missingSocket");
+    if (scenario === "reconnect") {
+      const later = [
+        await t.presence(63100, "A", "reconnect"),
+        await t.presence(64100, "B", "reconnect"),
+      ];
+      assert.deepEqual(later, ["ended", "ended"]);
+    }
+    if (scenario === "changed") assert.deepEqual(t.current(), changed);
+    else if (["persistent", "ordinary", "surrender"].includes(scenario))
+      assert.deepEqual(t.current(), before);
+    else {
+      const endAt = scenario === "delayedOpen" ? 60101 : scenario === "recoverOpen" ? 60100 : at;
+      assert.deepEqual(
+        t.current().clock.result,
+        scenario === "missingSocket" || scenario === "held" || scenario === "recoverOpen"
+          ? { kind: "invalid", reason: "serviceFailure", at: endAt }
+          : scenario === "bothMissing"
+            ? { kind: "invalid", reason: "bothMissing", at: endAt }
+            : { kind: "disconnect", loser: "A", at: endAt },
+      );
+      assert.deepEqual(t.current(), attempts[scenario === "delayedOpen" ? 1 : 0]);
+      if (scenario === "reconnect" || scenario === "recoverOpen")
+        assert.deepEqual(t.current().clock.connections.B, { generation: 2, disconnectedAt: null });
+    }
+    const once = ["sync-loss", "changed", "ordinary", "surrender"].includes(scenario);
+    assert.equal(attempts.length, once ? 1 : scenario === "delayedOpen" ? 3 : 2);
+    if (!once) {
+      assert.deepEqual(attempts.at(-1), attempts.at(-2));
+      assert.equal(runCounts.at(-1), runCounts.at(-2));
+    }
+    assert.equal(prepared, scenario === "delayedOpen" || scenario === "recoverOpen" ? 1 : 0);
+    assert.equal(published, 0);
+  });
+}
 
 test("T16 保存後だけ次の判断を開き、遅延した時間切れは次の打牌まで進めない", async () => {
   const t = table();

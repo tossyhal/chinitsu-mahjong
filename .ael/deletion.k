@@ -20,7 +20,7 @@ impl.Bind(ref.invariant("result_once")) {
 }
 
 impl.Bind(ref.component("client")) {
-    code = [impl.symbol("AccountDeletionForm", "src/lobby/Lobby.tsx")]
+    code = [impl.symbol("AccountDeletionForm", "src/lobby/AccountDeletionForm.tsx")]
     verified_by = [impl.file("src/lobby/AccountDeletion.test.tsx", "本人の再確認と取消、パスキー非対応時の制限を確認する。")]
 }
 

@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import type { RoundState } from "../../engine-wasm/src/bridge.ts";
 import { adjudicate, createClock } from "./deadlines.ts";
+import { resumeHand } from "./hand-recovery.ts";
 import { createHandStorage } from "./hand-storage.ts";
 import { createHandFlow, type Hand } from "./hand.ts";
 
@@ -181,7 +182,7 @@ test("T16 未提示と受付開始をそれぞれ1行に保存し、早い予約
 
 test("T11/T17 復帰時の世代・受付・版・確定済み操作を再読込し、旧世代と再送を区別する", async (t) => {
   const { clock, flow, store, current, restart, state, rowsWritten } = table(t);
-  assert.equal(await store.resume(flow), "empty");
+  assert.equal(await resumeHand(store, flow), "empty");
   await flow.start(clock, opening);
   const input = discard(current());
   assert.equal(await flow.receive(current(), state.at, sender, input), "accepted");
@@ -193,7 +194,7 @@ test("T11/T17 復帰時の世代・受付・版・確定済み操作を再読込
   });
   await store.save({ ...hand, clock: step.clock });
   const resumed = restart();
-  assert.equal(await resumed.store.resume(resumed.flow), "ignored");
+  assert.equal(await resumeHand(resumed.store, resumed.flow), "ignored");
   const saved = resumed.current();
   assert.equal(saved.clock.connections.A.generation, 2);
   assert.equal(saved.version, 1);
@@ -218,7 +219,7 @@ test("T16 保存と通知準備を待って起算し、早く発火した Alarm 
   state.at = state.alarm!;
   state.alarm = null;
   assert.equal(await flow.alarm(current(), state.at), "ignored");
-  assert.equal(await store.resume(flow), "ignored");
+  assert.equal(await resumeHand(store, flow), "ignored");
   assert.equal(state.alarm, decision.deadline);
   assert.equal(state.scheduled, 2);
   assert.equal(rowsWritten(), 2);
@@ -234,18 +235,18 @@ for (const failure of ["sync", "prepare", "open"]) {
     const resumed = restart();
     assert.equal(resumed.current().clock.decision, null);
     if (failure === "sync") {
-      await assert.rejects(resumed.store.resume(resumed.flow), /sync/);
+      await assert.rejects(resumeHand(resumed.store, resumed.flow), /sync/);
       assert.equal(state.published, 0);
     }
     state.failure = "";
     state.at = state.alarm;
     state.alarm = null;
-    assert.equal(await resumed.store.resume(resumed.flow), "opened");
+    assert.equal(await resumeHand(resumed.store, resumed.flow), "opened");
     const decision = resumed.current().clock.decision!;
     assert.equal(decision.openedAt, state.at);
     assert.ok(state.alarm && state.alarm <= decision.deadline);
     state.at++;
-    assert.equal(await resumed.store.resume(resumed.flow), "ignored");
+    assert.equal(await resumeHand(resumed.store, resumed.flow), "ignored");
     assert.deepEqual(resumed.current().clock.decision, decision);
     assert.equal(state.published, 1);
   });
@@ -257,7 +258,7 @@ test("T22 受付開始後の送信失敗は開いた判断を巻き戻さない"
   await assert.rejects(flow.start(clock, opening), /notify/);
   const resumed = restart();
   state.at += 5_000;
-  assert.equal(await resumed.store.resume(resumed.flow), "ignored");
+  assert.equal(await resumeHand(resumed.store, resumed.flow), "ignored");
   assert.equal(resumed.current().clock.decision!.openedAt, 100);
 });
 
@@ -303,7 +304,7 @@ test("T11/T22 切断期限を優先し、未提示のまま期限を越えたら
   assert.equal(state.alarm, 60_100);
   state.alarm = null;
   const resumed = restart();
-  assert.equal(await resumed.store.resume(resumed.flow), "held");
+  assert.equal(await resumeHand(resumed.store, resumed.flow), "held");
   assert.equal(resumed.current().clock.result, null);
   assert.equal(resumed.current().clock.decision, null);
   assert.equal(state.published, 0);
@@ -320,7 +321,7 @@ for (const offset of [-1, 0, 1]) {
     state.alarm = null;
     state.at = 60_100 + offset;
     const resumed = restart();
-    const status = await resumed.store.resume(resumed.flow, state.at);
+    const status = await resumeHand(resumed.store, resumed.flow, state.at);
     const saved = restart().current();
     if (offset < 0) {
       assert.equal(status, "opened");
@@ -337,7 +338,7 @@ for (const offset of [-1, 0, 1]) {
         at: 60_100,
       });
       assert.equal(state.published, 0);
-      assert.equal(await resumed.store.resume(resumed.flow, state.at + 1), "ignored");
+      assert.equal(await resumeHand(resumed.store, resumed.flow, state.at + 1), "ignored");
       assert.deepEqual(resumed.current(), saved);
     }
   });
@@ -351,13 +352,13 @@ test("T16/T22 同期失敗や照合中の期限越えだけでは無効にせず
   state.failure = "";
   state.at = 60_099;
   state.prepareDelay = 2;
-  assert.equal(await store.resume(flow, state.at), "held");
+  assert.equal(await resumeHand(store, flow, state.at), "held");
   assert.equal(current().clock.result, null);
   state.failure = "sync";
-  await assert.rejects(store.resume(flow, state.at), /sync/);
+  await assert.rejects(resumeHand(store, flow, state.at), /sync/);
   assert.equal(current().clock.result, null);
   state.failure = "";
-  assert.equal(await store.resume(flow, state.at), "ended");
+  assert.equal(await resumeHand(store, flow, state.at), "ended");
   assert.deepEqual(current().clock.result, {
     kind: "invalid",
     reason: "serviceFailure",
@@ -383,14 +384,14 @@ test("T22 期限後でも再生や無効の保存に失敗したときは結果�
     store,
     () => state.at,
   );
-  await assert.rejects(store.resume(broken, state.at), /replay/);
+  await assert.rejects(resumeHand(store, broken, state.at), /replay/);
   assert.deepEqual(current(), pending);
   db.exec(`CREATE TRIGGER write_failure BEFORE UPDATE ON current_hand
     BEGIN SELECT RAISE(ABORT, 'unavailable'); END`);
-  await assert.rejects(store.resume(flow, state.at), /unavailable/);
+  await assert.rejects(resumeHand(store, flow, state.at), /unavailable/);
   assert.deepEqual(restart().current(), pending);
   db.exec("DROP TRIGGER write_failure");
-  assert.equal(await store.resume(flow, state.at), "ended");
+  assert.equal(await resumeHand(store, flow, state.at), "ended");
   assert.equal(flow.outcome(current()).kind, "invalid");
   assert.equal(state.published, 0);
 });
@@ -402,7 +403,7 @@ test("T22 提示後に消失したAlarmを元の期限で再設定し、受付�
   state.alarm = null;
   state.at = 61_000;
   const resumed = restart();
-  assert.equal(await resumed.store.resume(resumed.flow, state.at), "ignored");
+  assert.equal(await resumeHand(resumed.store, resumed.flow, state.at), "ignored");
   assert.deepEqual(resumed.current(), before);
   assert.equal(state.alarm, before.clock.decision!.deadline);
   assert.equal(state.published, 1);
@@ -416,7 +417,7 @@ test("T11/T16 正常な打牌の通知準備中に相手の切断期限が来て
   state.prepareDelay = 2;
   await flow.receive(current(), state.at, sender, discard(current()));
   const resumed = restart();
-  await resumed.store.resume(resumed.flow, state.at);
+  await resumeHand(resumed.store, resumed.flow, state.at);
   assert.deepEqual(resumed.current().clock.result, { kind: "disconnect", loser: "B", at: 60_100 });
   assert.equal(resumed.current().version, 1);
 });
@@ -434,7 +435,7 @@ test("T22/T23 双方不在を解除した復帰の通知準備中に相手の期
   await flow.presence(current(), state.at, { seat: "B", generation: 2 }, "reconnect");
   state.at = 65_100;
   const resumed = restart();
-  await resumed.store.resume(resumed.flow, state.at);
+  await resumeHand(resumed.store, resumed.flow, state.at);
   assert.equal(resumed.current().clock.connections.B.disconnectedAt, null);
   assert.deepEqual(resumed.current().clock.result, {
     kind: "invalid",
@@ -459,7 +460,7 @@ for (const returning of ["A", "B", null] as const) {
     }
     state.at = 65_100;
     const resumed = restart();
-    await resumed.store.resume(resumed.flow, state.at);
+    await resumeHand(resumed.store, resumed.flow, state.at);
     if (returning === "A") {
       assert.equal(resumed.current().clock.result, null);
       assert.equal(resumed.current().clock.connections.B.disconnectedAt, 55_100);
@@ -565,8 +566,68 @@ test("T23 双方不在なら早い期限に更新し、無効確定後は山を�
   assert.equal(ended.kind, "cancelled");
   assert.equal(ended.clock.result?.kind, "invalid");
   assert.ok(!("replay" in ended));
-  assert.equal(await resumed.store.resume(resumed.flow), "ignored");
+  assert.equal(await resumeHand(resumed.store, resumed.flow), "ignored");
   assert.equal(state.alarm, null);
+});
+
+for (const at of [60_099, 60_100]) {
+  test(`a saved failed resume marker survives restart at ${at}`, async (t) => {
+    const { clock, flow, current, state, store, restart } = table(t);
+    await flow.start(clock, opening);
+    await flow.presence(current(), 100, sender, "disconnect");
+    const disconnected = current();
+    await store.save({
+      ...disconnected,
+      clock: {
+        ...disconnected.clock,
+        connections: {
+          ...disconnected.clock.connections,
+          A: { ...disconnected.clock.connections.A, failedResume: true },
+        },
+      },
+    });
+    const resumed = restart();
+    assert.equal(resumed.current().clock.connections.A.failedResume, true);
+    state.at = at;
+    if (at < 60_100) {
+      assert.equal(
+        await resumed.flow.presence(resumed.current(), at, sender, "reconnect"),
+        "accepted",
+      );
+      const saved = restart().current();
+      assert.deepEqual(saved.clock.connections.A, { generation: 2, disconnectedAt: null });
+      assert.deepEqual(saved.clock.decision, disconnected.clock.decision);
+      assert.equal(await resumed.flow.presence(saved, at, sender, "reconnect"), "ignored");
+    } else {
+      assert.equal(await resumed.flow.alarm(resumed.current(), at), "ended");
+      assert.deepEqual(restart().current().clock.result, {
+        kind: "invalid",
+        reason: "serviceFailure",
+        at: 60_100,
+      });
+    }
+  });
+}
+
+test("a surrender before the match start is not saved and a later action still succeeds", async (t) => {
+  const { clock, flow, current, state, restart } = table(t);
+  await flow.start(clock, opening);
+  const before = current();
+  const alarm = state.alarm;
+  const input = { type: "surrender", matchId: clock.matchId, handId: opening.handId, version: 0 };
+  await assert.rejects(
+    flow.receive(before, before.startedAt - 1, sender, input),
+    /Invalid hand result time/,
+  );
+  assert.deepEqual(restart().current(), before);
+  assert.equal(state.alarm, alarm);
+  assert.equal(state.published, 1);
+  assert.equal(await flow.receive(restart().current(), before.startedAt, sender, input), "ended");
+  assert.deepEqual(restart().current().clock.result, {
+    kind: "surrender",
+    loser: "A",
+    at: before.startedAt,
+  });
 });
 
 test("T11/T20 降参保存と戦績反映の再試行を同時に予約し、停止しても再裁定しない", async (t) => {
@@ -610,7 +671,7 @@ test("T16 考慮時間を消費済みなら短い期限をそのまま復元す�
   state.at += 55_000;
   await flow.receive(original, state.at, sender, discard(original));
   const resumed = restart();
-  assert.equal(await resumed.store.resume(resumed.flow), "ignored");
+  assert.equal(await resumeHand(resumed.store, resumed.flow), "ignored");
   assert.equal(resumed.current().clock.decision!.deadline, state.at + 25_000);
 });
 

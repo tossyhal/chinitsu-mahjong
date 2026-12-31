@@ -1,5 +1,17 @@
 import type { Seat } from "./deadlines.ts";
-import type { EndResult } from "./hand.ts";
+import type { EndResult, createHandFlow } from "./hand.ts";
+import type { LobbyView } from "./lobby.ts";
+
+export type Notice = { type: "pending" | "ended"; result: EndResult; releaseUnconfirmed?: true };
+export type ServerMessage =
+  | Notice
+  | { type: "lobby"; generation: number; connectionId: string; room: LobbyView | null }
+  | {
+      type: "snapshot";
+      generation: number;
+      snapshot: ReturnType<ReturnType<typeof createHandFlow>["view"]>;
+    }
+  | { type: "held" | "rejected" | "replaced" };
 
 type Identity = { playerId: string; reservationId: string; sessionGeneration?: number };
 export type Attachment = Identity & {

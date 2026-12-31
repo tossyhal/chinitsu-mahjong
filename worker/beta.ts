@@ -15,7 +15,9 @@ type Env = ProtectedEnv & {
 async function betaDatabase(db: D1Database) {
   try {
     const row = await db
-      .prepare("SELECT id FROM beta_release WHERE id = 1")
+      .prepare(
+        "SELECT b.id FROM beta_release b JOIN beta_receipt_release r ON r.id = b.id WHERE b.id = 1",
+      )
       .first<{ id: number }>();
     return row?.id === 1;
   } catch {

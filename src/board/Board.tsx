@@ -1,28 +1,24 @@
-import {
-  createComputed,
-  createMemo,
-  createSignal,
-  For,
-  Show,
-  Switch,
-  Match,
-  onCleanup,
-  onMount,
-} from "solid-js";
+import { createComputed, createMemo, createSignal, For, Show, onCleanup, onMount } from "solid-js";
 import { loadInputSettings } from "../input-settings";
+import { modeLabels } from "../modes";
+import { Melds, meldNames, ReadonlyTile } from "./BoardTiles";
 import { createGesture } from "./gesture";
-import type { BoardSnapshot, ConfirmedInput, Rank, Seat } from "./protocol";
+import type { BoardSnapshot, ConfirmedInput, Seat } from "./protocol";
+import { Settlement } from "./Settlement";
 import {
   decisionKey,
   discardAllowed,
   initialInteraction,
   permissions,
   selectionCount,
+  sendConfirmation,
   transition,
   type Event,
 } from "./interaction";
 import { TileFace, tileName, tileReading } from "./tiles";
 import "./board.css";
+
+export { Settlement } from "./Settlement";
 
 const actions = [
   ["reach", "リーチ"],
@@ -40,89 +36,6 @@ const additionalActions = [
   ["offerDraw", "引き分けを提案"],
   ["acceptDraw", "引き分けを承認"],
 ] as const;
-
-const modeNames = { deathmatch: "デスマッチ", east: "東風戦", half: "半荘戦" } as const;
-
-const yakuNames: Record<string, string> = {
-  riichi: "リーチ",
-  ippatsu: "一発",
-  menzen_tsumo: "門前清自摸和",
-  pinfu: "平和",
-  iipeikou: "一盃口",
-  tanyao: "断么九",
-  rinshan: "嶺上開花",
-  haitei: "海底摸月",
-  houtei: "河底撈魚",
-  double_riichi: "ダブルリーチ",
-  chiitoitsu: "七対子",
-  toitoi: "対々和",
-  sanankou: "三暗刻",
-  sankantsu: "三槓子",
-  ittsu: "一気通貫",
-  ryanpeikou: "二盃口",
-  junchan: "純全帯么九",
-  chinitsu: "清一色",
-  heavenly_hand: "天和",
-  earthly_hand: "地和",
-  four_concealed_triplets: "四暗刻",
-  suukantsu: "四槓子",
-  all_green: "緑一色",
-  nine_gates: "九蓮宝燈",
-  four_concealed_triplets_single_wait: "四暗刻単騎",
-  pure_nine_gates: "純正九蓮宝燈",
-};
-const chomboNames = {
-  invalid_tsumo: "誤ツモ",
-  invalid_ron: "誤ロン",
-  noten_riichi: "ノーテンリーチ",
-  invalid_call: "誤鳴き",
-  invalid_kan: "誤槓",
-} as const;
-
-const meldNames = {
-  chi: "チー",
-  pon: "ポン",
-  openKan: "大明槓",
-  closedKan: "暗槓",
-  addedKan: "加槓",
-} as const;
-
-function ReadonlyTile(props: {
-  rank: Rank;
-  claimed?: boolean;
-  latest?: boolean;
-  kanDeclaration?: boolean;
-}) {
-  return (
-    <span
-      class="board-tile board-tile-small"
-      classList={{ "board-tile-claimed": props.claimed, "board-tile-latest": props.latest }}
-      role="img"
-      aria-label={`${tileReading(props.rank)}${props.claimed ? "、鳴かれた牌" : ""}${props.latest ? "、直前の捨て牌" : ""}${props.kanDeclaration ? "、加槓宣言牌" : ""}`}
-    >
-      <TileFace rank={props.rank} />
-    </span>
-  );
-}
-
-function Melds(props: { melds: BoardSnapshot["board"]["players"][Seat]["melds"] }) {
-  return (
-    <Show when={props.melds.length > 0}>
-      <div class="board-melds">
-        <For each={props.melds}>
-          {(meld) => (
-            <div>
-              <span class="board-caption">{meldNames[meld.kind]}</span>
-              <div class="board-meld" role="group" aria-label={meldNames[meld.kind]}>
-                <For each={meld.tiles}>{(rank) => <ReadonlyTile rank={rank} />}</For>
-              </div>
-            </div>
-          )}
-        </For>
-      </div>
-    </Show>
-  );
-}
 
 function DecisionClock(props: { snapshot: BoardSnapshot; connected: boolean }) {
   const [now, setNow] = createSignal(Date.now());
@@ -227,108 +140,6 @@ function PublicPlayer(props: { snapshot: BoardSnapshot; seat: Seat; label: strin
   );
 }
 
-export function Settlement(props: { snapshot: BoardSnapshot }) {
-  const board = () => props.snapshot.board;
-  const seatName = (seat: Seat) => (seat === board().seat ? "自分" : "相手");
-  const settled = () => {
-    const current = board();
-    return current.status === "win_settled" ||
-      current.status === "chombo" ||
-      current.status === "draw_settled"
-      ? current
-      : undefined;
-  };
-  return (
-    <Switch>
-      <Match when={board().status === "draw_pending"}>
-        <section class="board-result" aria-live="polite">
-          <h2>流局・精算保留</h2>
-          <p>両者の申告後に精算します。</p>
-        </section>
-      </Match>
-      <Match when={settled()} keyed>
-        {(result) => {
-          const outcome = result.outcome;
-          return (
-            <section class="board-result" aria-label="局の精算" aria-live="polite">
-              <h2>
-                {outcome.kind === "win"
-                  ? `${seatName(outcome.winner)}の${outcome.method === "tsumo" ? "ツモ" : "ロン"}`
-                  : outcome.kind === "chombo"
-                    ? `${seatName(outcome.offender)}のチョンボ`
-                    : outcome.offenders.length > 0
-                      ? "流局・虚偽申告によるチョンボ"
-                      : "流局"}
-              </h2>
-              <Show
-                when={outcome.kind === "win"}
-                fallback={
-                  outcome.kind === "chombo" ? (
-                    <p>
-                      {chomboNames[outcome.reason]}・支払い{" "}
-                      {outcome.payment.toLocaleString("ja-JP")}点
-                    </p>
-                  ) : null
-                }
-              >
-                {outcome.kind === "win" && (
-                  <>
-                    <p>
-                      和了牌{" "}
-                      <span class="board-result-tile">
-                        <ReadonlyTile rank={outcome.rank} />
-                      </span>
-                    </p>
-                    <p>
-                      {outcome.scoring.kind === "normal"
-                        ? `${outcome.scoring.yaku.map((name) => yakuNames[name] ?? name).join("・")} / ${outcome.scoring.han}翻`
-                        : `${outcome.scoring.yakuman.map((name) => yakuNames[name] ?? name).join("・")} / 役満${outcome.scoring.multiplier}倍`}
-                    </p>
-                    <p>
-                      支払い {outcome.scoring.payment.toLocaleString("ja-JP")}点・供託受取{" "}
-                      {outcome.scoring.depositPoints.toLocaleString("ja-JP")}点
-                    </p>
-                  </>
-                )}
-              </Show>
-              <Show when={outcome.kind === "draw"}>
-                {outcome.kind === "draw" && (
-                  <>
-                    <p>
-                      申告：自分 {outcome.declared[result.seat] ? "聴牌" : "ノーテン"} / 相手{" "}
-                      {outcome.declared[result.seat === "A" ? "B" : "A"] ? "聴牌" : "ノーテン"}
-                    </p>
-                    <Show when={outcome.offenders.length > 0}>
-                      <p>虚偽申告：{outcome.offenders.map(seatName).join("・")}</p>
-                    </Show>
-                  </>
-                )}
-              </Show>
-              <p>
-                局開始からの増減：自分 {outcome.delta[result.seat] > 0 ? "+" : ""}
-                {outcome.delta[result.seat].toLocaleString("ja-JP")}点 / 相手{" "}
-                {outcome.delta[result.seat === "A" ? "B" : "A"] > 0 ? "+" : ""}
-                {outcome.delta[result.seat === "A" ? "B" : "A"].toLocaleString("ja-JP")}点
-              </p>
-              <For each={[result.seat === "A" ? "B" : "A", result.seat] as Seat[]}>
-                {(seat) => (
-                  <div class="board-revealed">
-                    <span class="board-caption">{seatName(seat)}の手牌</span>
-                    <div class="board-tile-row">
-                      <For each={result.hands[seat]}>{(rank) => <ReadonlyTile rank={rank} />}</For>
-                    </div>
-                    <Melds melds={result.players[seat].melds} />
-                  </div>
-                )}
-              </For>
-            </section>
-          );
-        }}
-      </Match>
-    </Switch>
-  );
-}
-
 export function Board(props: {
   snapshot: BoardSnapshot;
   connected: boolean;
@@ -348,6 +159,8 @@ export function Board(props: {
   const gesture = createGesture(settings, setNotice);
   const connected = createMemo(() => props.connected);
   const renderId = createMemo(() => ({ key: key(), connected: connected() }));
+  let focusOrigin: { epoch: ReturnType<typeof renderId>; button: HTMLButtonElement } | undefined;
+  let cancelButton: HTMLButtonElement | undefined;
   createComputed(() => {
     renderId();
     gesture.restart();
@@ -356,9 +169,11 @@ export function Board(props: {
   createComputed(() => {
     const snapshot = props.snapshot;
     const connected = props.connected;
-    setState(
-      (previous) => transition(previous, { type: "sync" }, snapshot, connected, settings).state,
-    );
+    setState((previous) => {
+      const next = transition(previous, { type: "sync" }, snapshot, connected, settings).state;
+      if (previous.key !== next.key || !connected || !previous.connected) focusOrigin = undefined;
+      return next;
+    });
     setError("");
   });
 
@@ -367,6 +182,7 @@ export function Board(props: {
     let landscape = window.innerWidth > window.innerHeight;
     const interrupt = () => {
       gesture.restart();
+      focusOrigin = undefined;
       dispatch({ type: "cancel", key: key() });
     };
     const resize = () => {
@@ -391,7 +207,8 @@ export function Board(props: {
   function dispatch(event: Event) {
     gesture.cancel();
     const result = transition(state(), event, props.snapshot, props.connected, settings);
-    if (!result.effect) {
+    const effect = result.effect;
+    if (!effect) {
       setState(result.state);
       return;
     }
@@ -407,34 +224,68 @@ export function Board(props: {
     if (!decision) return;
     setState({ ...result.state, operationId });
     setError("");
-    try {
-      props.onConfirm({
-        matchId: props.snapshot.matchId,
-        handId: props.snapshot.handId,
-        version: props.snapshot.version,
-        receiptId: decision.receiptId,
-        operationId,
-        action: result.effect.action,
-        tileIds: result.effect.tileIds,
-      });
-    } catch {
-      setError("操作を送信できませんでした。接続と受付状況を確認してください。");
-    }
+    sendConfirmation({
+      operationId,
+      setState,
+      setError,
+      confirm: () =>
+        props.onConfirm({
+          matchId: props.snapshot.matchId,
+          handId: props.snapshot.handId,
+          version: props.snapshot.version,
+          receiptId: decision.receiptId,
+          operationId,
+          action: effect.action,
+          tileIds: effect.tileIds,
+        }),
+    });
   }
 
   function dispatchFrom(
     epoch: ReturnType<typeof renderId>,
     event: Exclude<Event, { type: "sync" }>,
+    opener?: HTMLButtonElement,
   ) {
     if (epoch !== renderId() || (event.type !== "cancel" && gesture.blocked())) return;
+    const previous = state().draft;
+    const origin = focusOrigin;
+    const focused = document.activeElement;
     dispatch(event);
+    const draft = state().draft;
+    if (event.type === "cancel") {
+      focusOrigin = undefined;
+      if (previous && !draft && origin?.epoch === renderId()) {
+        if (origin.button.isConnected && !origin.button.disabled) origin.button.focus();
+      }
+    } else if (
+      draft &&
+      draft !== previous &&
+      draft.action !== "draw" &&
+      draft.action !== "discard" &&
+      (event.type === "action" || event.type === "addedKan")
+    ) {
+      if (opener) focusOrigin = { epoch, button: opener };
+      queueMicrotask(() => {
+        if (
+          epoch === renderId() &&
+          props.connected &&
+          state().draft === draft &&
+          cancelButton?.isConnected &&
+          !cancelButton.disabled &&
+          (document.activeElement === focused || document.activeElement === document.body)
+        )
+          cancelButton.focus();
+      });
+    } else if (!draft || draft.action === "draw" || draft.action === "discard") {
+      focusOrigin = undefined;
+    }
   }
 
   function DeclarationButton(button: {
     label: string;
     disabled: boolean;
     applyMethod: boolean;
-    activate: () => void;
+    activate: (target: HTMLButtonElement) => void;
   }) {
     const hold = () => button.applyMethod && settings.declaration === "hold";
     function clearSelection() {
@@ -444,17 +295,18 @@ export function Board(props: {
     function start(target: HTMLButtonElement, source: number | "Enter" | " ") {
       if (gesture.blocked()) return;
       clearSelection();
-      gesture.start(target, source, button.activate);
+      gesture.start(target, source, () => button.activate(target));
     }
     return (
       <button
         type="button"
         disabled={button.disabled}
         onClick={(event) => {
-          if (!button.applyMethod) return button.activate();
+          const target = event.currentTarget;
+          if (!button.applyMethod) return button.activate(target);
           if (gesture.blocked()) return;
           if (settings.declaration === "double") clearSelection();
-          gesture.click(event.currentTarget, button.activate);
+          gesture.click(target, () => button.activate(target));
         }}
         onPointerDown={(event) => {
           if (!hold() || !event.isPrimary || event.button !== 0) return;
@@ -544,11 +396,11 @@ export function Board(props: {
       aria-label="対局盤"
       onKeyDown={(event) => {
         if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
-        if (event.key === "Escape") dispatch({ type: "cancel", key: key() });
+        if (event.key === "Escape") dispatchFrom(renderId(), { type: "cancel", key: key() });
       }}
     >
       <header class="board-header">
-        <Show when={props.snapshot.mode}>{(mode) => <span>{modeNames[mode()]}</span>}</Show>
+        <Show when={props.snapshot.mode}>{(mode) => <span>{modeLabels[mode()]}</span>}</Show>
         <h1>{handLabel() || "対局盤"}</h1>
         <span>{props.snapshot.board.honba}本場</span>
         <span>供託 {props.snapshot.board.deposits}本</span>
@@ -566,7 +418,6 @@ export function Board(props: {
         <PublicPlayer snapshot={props.snapshot} seat={otherSeat()} label="相手" />
         <PublicPlayer snapshot={props.snapshot} seat={props.snapshot.board.seat} label="自分" />
       </Show>
-      <DecisionClock snapshot={props.snapshot} connected={props.connected} />
       <Show when={renderId()} keyed>
         <Show when={handBoard()} keyed>
           {(board) => {
@@ -618,52 +469,55 @@ export function Board(props: {
           const renderKey = epoch.key;
           return (
             <section class="board-controls" aria-label="対局操作">
-              <div class="board-actions">
-                <For each={actions}>
-                  {([action, label]) => (
-                    <DeclarationButton
-                      label={label}
-                      applyMethod={action === "tsumo" || action === "ron"}
-                      disabled={state().sent || !allowed()[action]}
-                      activate={() =>
-                        dispatchFrom(epoch, { type: "action", key: renderKey, action })
-                      }
-                    />
-                  )}
-                </For>
-              </div>
-              <div class="board-control-line board-wall">
-                <button
-                  type="button"
-                  disabled={state().sent || (!allowed().draw && !allowed().pass)}
-                  onClick={() =>
-                    dispatchFrom(epoch, {
-                      type: "action",
-                      key: renderKey,
-                      action: allowed().pass ? "pass" : "draw",
-                    })
-                  }
-                >
-                  <svg
-                    width="30"
-                    height="24"
-                    viewBox="0 0 30 24"
-                    aria-hidden="true"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.6"
+              <div class="board-side">
+                <DecisionClock snapshot={props.snapshot} connected={props.connected} />
+                <div class="board-actions">
+                  <For each={actions}>
+                    {([action, label]) => (
+                      <DeclarationButton
+                        label={label}
+                        applyMethod={action === "tsumo" || action === "ron"}
+                        disabled={state().sent || !allowed()[action]}
+                        activate={(opener) =>
+                          dispatchFrom(epoch, { type: "action", key: renderKey, action }, opener)
+                        }
+                      />
+                    )}
+                  </For>
+                </div>
+                <div class="board-control-line board-wall">
+                  <button
+                    type="button"
+                    disabled={state().sent || (!allowed().draw && !allowed().pass)}
+                    onClick={() =>
+                      dispatchFrom(epoch, {
+                        type: "action",
+                        key: renderKey,
+                        action: allowed().pass ? "pass" : "draw",
+                      })
+                    }
                   >
-                    <rect x="2" y="3" width="8" height="18" rx="1.5" />
-                    <rect x="11" y="3" width="8" height="18" rx="1.5" />
-                    <rect x="20" y="3" width="8" height="18" rx="1.5" />
-                  </svg>
-                  <span>
-                    山 {props.snapshot.board.wallRemaining}枚
-                    <Show when={allowed().pass || allowed().draw}>
-                      <small>{allowed().pass ? "見送り" : "見送り・摸牌"}</small>
-                    </Show>
-                  </span>
-                </button>
+                    <svg
+                      width="30"
+                      height="24"
+                      viewBox="0 0 30 24"
+                      aria-hidden="true"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.6"
+                    >
+                      <rect x="2" y="3" width="8" height="18" rx="1.5" />
+                      <rect x="11" y="3" width="8" height="18" rx="1.5" />
+                      <rect x="20" y="3" width="8" height="18" rx="1.5" />
+                    </svg>
+                    <span>
+                      山 {props.snapshot.board.wallRemaining}枚
+                      <Show when={allowed().pass || allowed().draw}>
+                        <small>{allowed().pass ? "見送り" : "見送り・摸牌"}</small>
+                      </Show>
+                    </span>
+                  </button>
+                </div>
               </div>
               <div class="board-strip">
                 <div class="board-feedback">
@@ -739,8 +593,8 @@ export function Board(props: {
                           label={label}
                           applyMethod={true}
                           disabled={state().sent || !allowed()[action]}
-                          activate={() =>
-                            dispatchFrom(epoch, { type: "action", key: renderKey, action })
+                          activate={(opener) =>
+                            dispatchFrom(epoch, { type: "action", key: renderKey, action }, opener)
                           }
                         />
                       )}
@@ -754,7 +608,9 @@ export function Board(props: {
                       props.snapshot.decision.submitted
                         ? "次局の判断は確定済みです"
                         : props.snapshot.decision?.phase === "interval" &&
-                            props.snapshot.decision.drawOfferedBy
+                            props.snapshot.decision.drawOfferedBy &&
+                            (props.snapshot.decision.drawOfferedBy === props.snapshot.board.seat ||
+                              props.snapshot.decision.canAcceptDraw)
                           ? `${props.snapshot.decision.drawOfferedBy === props.snapshot.board.seat ? "自分" : "相手"}が引き分けを提案`
                           : "局間"}
                     </span>
@@ -764,8 +620,12 @@ export function Board(props: {
                           <button
                             type="button"
                             disabled={state().sent || !allowed()[action]}
-                            onClick={() =>
-                              dispatchFrom(epoch, { type: "action", key: renderKey, action })
+                            onClick={(event) =>
+                              dispatchFrom(
+                                epoch,
+                                { type: "action", key: renderKey, action },
+                                event.currentTarget,
+                              )
                             }
                           >
                             {label}
@@ -828,6 +688,9 @@ export function Board(props: {
                           </For>
                         </Show>
                         <button
+                          ref={(button) => {
+                            cancelButton = button;
+                          }}
                           type="button"
                           onClick={() => dispatchFrom(epoch, { type: "cancel", key: renderKey })}
                         >
@@ -856,6 +719,9 @@ export function Board(props: {
                       </div>
                       <div class="board-confirm-actions">
                         <button
+                          ref={(button) => {
+                            cancelButton = button;
+                          }}
                           type="button"
                           onClick={() => dispatchFrom(epoch, { type: "cancel", key: renderKey })}
                         >

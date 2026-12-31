@@ -5,42 +5,18 @@ import { join } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { test } from "node:test";
 import { URL } from "node:url";
+import { migrate } from "../../tests/account-fixtures.ts";
 import { admitStart, CapacityUnavailable, createCapacity, reserveNextHand } from "./admission.ts";
 import { createGuest } from "./guests.ts";
 import { confirmSeat, createRoom, releaseSeat, reserveSeat } from "./seats.ts";
 import { recordUsage, rollTrialBudget } from "./trial-budget.ts";
 
 const dayMs = 86_400_000;
-const migrations = [
-  "results",
-  "guests",
-  "seats",
-  "admission",
-  "invalid",
-  "finished",
-  "room-mode",
-  "statistics",
-  "recovery",
-  "invalid-reason",
-  "nickname-version",
-  "passkeys",
-  "challenges",
-  "seat-login",
-  "key-management",
-  "deletion",
-  "pending-deletion",
-  "retention",
-  "capacity",
-  "next-hand",
-  "rematch",
-];
 const trialSql = readFileSync(new URL("./trial-budget.sql", import.meta.url), "utf8");
 
 function setup(path = ":memory:") {
   const db = new DatabaseSync(path);
-  for (const name of migrations) {
-    db.exec(readFileSync(new URL(`./${name}.sql`, import.meta.url), "utf8"));
-  }
+  migrate(db);
   return db;
 }
 

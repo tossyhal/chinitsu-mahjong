@@ -1,4 +1,6 @@
+import { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { sqlite } from "../tests/account-fixtures.ts";
 import { admit, CapacityUnavailable } from "./accounts/admission.ts";
 import { authenticateGuest } from "./accounts/guests.ts";
 import { finishedNotice } from "./accounts/finished.ts";
@@ -24,9 +26,9 @@ vi.mock("./accounts/seats.ts", () => ({
   previewRoom: vi.fn(),
   reserveSeat: vi.fn(),
 }));
-vi.mock("./accounts/admission.ts", () => ({
+vi.mock("./accounts/admission.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./accounts/admission.ts")>()),
   admit: vi.fn(async () => true),
-  CapacityUnavailable: class extends Error {},
 }));
 
 const guest = {
@@ -53,7 +55,7 @@ const send = vi.fn(async (_request: Request) => new Response(null, { status: 204
 const getByName = vi.fn(() => ({ fetch: send }));
 const ctx = { exports: { GameTable: { getByName } } } as unknown as ExecutionContext;
 const protocols = `chinitsu-v1, s.${guest.sessionId}, r.${roomId}, g.3`;
-function open(protocol = protocols, from = origin) {
+function open(protocol = protocols, from = origin, db = env.DB) {
   return gateway.fetch(
     new Request(`${origin}/api/socket`, {
       headers: {
@@ -64,9 +66,37 @@ function open(protocol = protocols, from = origin) {
         "X-Seat": "A",
       },
     }),
-    env,
+    { ...env, DB: db },
     ctx,
   );
+}
+function fakeUpgrade() {
+  const client = {};
+  const server = { accept: vi.fn(), send: vi.fn(), close: vi.fn() };
+  vi.stubGlobal(
+    "WebSocketPair",
+    class {
+      0 = client;
+      1 = server;
+    },
+  );
+  const NativeResponse = Response;
+  vi.stubGlobal(
+    "Response",
+    class extends NativeResponse {
+      #upgraded: boolean;
+      webSocket: WebSocket | null;
+      constructor(body: BodyInit | null = null, init: ResponseInit = {}) {
+        super(body, init.status === 101 ? { ...init, status: 200 } : init);
+        this.#upgraded = init.status === 101;
+        this.webSocket = init.webSocket ?? null;
+      }
+      override get status() {
+        return this.#upgraded ? 101 : super.status;
+      }
+    },
+  );
+  return { client, server };
 }
 function post(input: object, recoveryOnly?: Response) {
   return gateway.fetch(
@@ -80,7 +110,7 @@ function post(input: object, recoveryOnly?: Response) {
   );
 }
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   vi.mocked(authenticateGuest).mockResolvedValue(guest);
   vi.mocked(finishedNotice).mockReset().mockResolvedValue(null);
   vi.mocked(invalidNotice).mockReset().mockResolvedValue(null);
@@ -535,7 +565,305 @@ describe("卓への接続", () => {
     expect((await open(protocols.replace(guest.sessionId, crypto.randomUUID()))).status).toBe(401);
     expect((await open(protocols.replace(roomId, crypto.randomUUID()))).status).toBe(403);
     expect(getByName).not.toHaveBeenCalled();
+    expect(finishedNotice).not.toHaveBeenCalled();
+    expect(invalidNotice).not.toHaveBeenCalled();
   });
+  const settled = {
+    kind: "disconnect",
+    loser: "A",
+    at: 100_000,
+    points: { A: 100_000, B: 100_000 },
+    wins: { A: 1, B: 0 },
+    chombos: { A: 0, B: 0 },
+    durationMs: 1_000,
+  } as const;
+  const invalid = { kind: "invalid", reason: "bothMissing", at: 100_000 } as const;
+
+  it.each([
+    ["finished", settled],
+    ["both disconnected", invalid],
+    ["service failure", { ...invalid, reason: "serviceFailure" as const }],
+  ])("T11/T22/T23 sends the %s result when cleanup races with a socket", async (_, result) => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(100_000);
+      const { client, server } = fakeUpgrade();
+      vi.mocked(currentSeat).mockResolvedValueOnce(seat).mockResolvedValueOnce(null);
+      if (result.kind === "invalid") vi.mocked(invalidNotice).mockResolvedValueOnce(result);
+      else vi.mocked(finishedNotice).mockResolvedValueOnce({ roomId, seat: "B", result });
+      send.mockImplementationOnce(async () => {
+        vi.setSystemTime(100_020);
+        return new Response(null, { status: 409 });
+      });
+
+      const response = await open();
+      expect(response.status).toBe(101);
+      expect(response.headers.get("Sec-WebSocket-Protocol")).toBe("chinitsu-v1");
+      expect((response as Response & { webSocket?: unknown }).webSocket).toBe(client);
+      expect(server.accept).toHaveBeenCalledOnce();
+      expect(server.send).toHaveBeenCalledExactlyOnceWith(
+        JSON.stringify({ type: "ended", result }),
+      );
+      expect(server.close).toHaveBeenCalledExactlyOnceWith(1000, "ended");
+      expect(admit).toHaveBeenCalledExactlyOnceWith(env.DB, guest.playerId, "connect", 100_000);
+      expect(currentSeat).toHaveBeenCalledTimes(2);
+      expect(authenticateGuest).toHaveBeenCalledTimes(2);
+      expect(authenticateGuest).toHaveBeenLastCalledWith(env.DB, "private", 100_020);
+      expect(finishedNotice).toHaveBeenCalledExactlyOnceWith(
+        env.DB,
+        guest.playerId,
+        roomId,
+        100_020,
+      );
+      if (result.kind === "invalid")
+        expect(invalidNotice).toHaveBeenCalledExactlyOnceWith(
+          env.DB,
+          guest.playerId,
+          roomId,
+          100_020,
+        );
+      else expect(invalidNotice).not.toHaveBeenCalled();
+      expect(send).toHaveBeenCalledOnce();
+      expect(getByName).toHaveBeenCalledExactlyOnceWith(roomId);
+      expect(vi.mocked(currentSeat).mock.invocationCallOrder[1]).toBeGreaterThan(
+        send.mock.invocationCallOrder[0],
+      );
+      expect(vi.mocked(authenticateGuest).mock.invocationCallOrder[1]).toBeGreaterThan(
+        vi.mocked(currentSeat).mock.invocationCallOrder[1],
+      );
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["expired cookie", null],
+    ["different player", { ...guest, playerId: "other" }],
+    ["different session", { ...guest, sessionId: crypto.randomUUID() }],
+    ["rotated session generation", { ...guest, generation: guest.generation + 1 }],
+  ])("T12/T17 rejects a %s after the table has released the seat", async (_, current) => {
+    vi.mocked(currentSeat).mockResolvedValueOnce(seat).mockResolvedValueOnce(null);
+    vi.mocked(authenticateGuest).mockResolvedValueOnce(guest).mockResolvedValueOnce(current);
+    send.mockResolvedValueOnce(new Response(null, { status: 409 }));
+    expect((await open()).status).toBe(401);
+    expect(authenticateGuest).toHaveBeenCalledTimes(2);
+    expect(finishedNotice).not.toHaveBeenCalled();
+    expect(invalidNotice).not.toHaveBeenCalled();
+    expect(admit).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["original seat", seat],
+    ["new reservation in the same room", { ...seat, reservationId: "next" }],
+    ["seat in another room", { ...seat, roomId: crypto.randomUUID() }],
+    ["unconfirmed seat", { ...seat, confirmed: false }],
+  ])("T12/T17 does not return a result with a %s", async (_, current) => {
+    vi.mocked(currentSeat).mockResolvedValueOnce(seat).mockResolvedValueOnce(current);
+    const conflict = new Response("table conflict", { status: 409 });
+    send.mockResolvedValueOnce(conflict);
+    expect(await open()).toBe(conflict);
+    expect(currentSeat).toHaveBeenCalledTimes(2);
+    expect(authenticateGuest).toHaveBeenCalledOnce();
+    expect(finishedNotice).not.toHaveBeenCalled();
+    expect(invalidNotice).not.toHaveBeenCalled();
+    expect(admit).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it.each([204, 401, 403, 500, 503])(
+    "T12 does not query again for an unchanged table response %i",
+    async (status) => {
+      const tableResponse = new Response(null, { status });
+      send.mockResolvedValueOnce(tableResponse);
+      expect(await open()).toBe(tableResponse);
+      expect(currentSeat).toHaveBeenCalledOnce();
+      expect(authenticateGuest).toHaveBeenCalledOnce();
+      expect(finishedNotice).not.toHaveBeenCalled();
+      expect(invalidNotice).not.toHaveBeenCalled();
+      expect(admit).toHaveBeenCalledOnce();
+      expect(send).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    ["finished", settled],
+    ["invalid", invalid],
+  ])("T12 keeps the existing no-seat %s notification path", async (_, result) => {
+    try {
+      const { client, server } = fakeUpgrade();
+      vi.mocked(currentSeat).mockResolvedValueOnce(null);
+      if (result.kind === "invalid") vi.mocked(invalidNotice).mockResolvedValueOnce(result);
+      else vi.mocked(finishedNotice).mockResolvedValueOnce({ roomId, seat: "B", result });
+      const response = await open();
+      expect(response.status).toBe(101);
+      expect((response as Response & { webSocket?: unknown }).webSocket).toBe(client);
+      expect(server.send).toHaveBeenCalledExactlyOnceWith(
+        JSON.stringify({ type: "ended", result }),
+      );
+      expect(currentSeat).toHaveBeenCalledOnce();
+      expect(authenticateGuest).toHaveBeenCalledOnce();
+      expect(admit).toHaveBeenCalledOnce();
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("T12 preserves the original conflict when there is no notice", async () => {
+    vi.mocked(currentSeat).mockResolvedValueOnce(seat).mockResolvedValueOnce(null);
+    const conflict = new Response("table conflict", { status: 409 });
+    send.mockResolvedValueOnce(conflict);
+    expect(await open()).toBe(conflict);
+    expect(finishedNotice).toHaveBeenCalledExactlyOnceWith(
+      env.DB,
+      guest.playerId,
+      roomId,
+      expect.any(Number),
+    );
+    expect(invalidNotice).toHaveBeenCalledExactlyOnceWith(
+      env.DB,
+      guest.playerId,
+      roomId,
+      expect.any(Number),
+    );
+    expect(admit).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it.each(["seat", "authentication", "finished", "invalid"])(
+    "T12 fails closed on %s lookup errors without replaying the socket",
+    async (failure) => {
+      vi.mocked(currentSeat).mockResolvedValueOnce(seat);
+      if (failure === "seat") vi.mocked(currentSeat).mockRejectedValueOnce(new Error("private"));
+      else vi.mocked(currentSeat).mockResolvedValueOnce(null);
+      if (failure === "authentication")
+        vi.mocked(authenticateGuest)
+          .mockResolvedValueOnce(guest)
+          .mockRejectedValueOnce(new Error("private"));
+      if (failure === "finished")
+        vi.mocked(finishedNotice).mockRejectedValueOnce(new Error("private"));
+      if (failure === "invalid")
+        vi.mocked(invalidNotice).mockRejectedValueOnce(new Error("private"));
+      send.mockResolvedValueOnce(new Response(null, { status: 409 }));
+      const response = await open();
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: "request_failed" });
+      expect(admit).toHaveBeenCalledOnce();
+      expect(send).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    ["finished", "other player"],
+    ["finished", "other room"],
+    ["finished", "expired"],
+    ["finished", "future"],
+    ["invalid", "other player"],
+    ["invalid", "other room"],
+    ["invalid", "expired"],
+    ["invalid", "future"],
+  ])("T12 ignores a %s notice for %s using the real notice queries", async (kind, boundary) => {
+    vi.useFakeTimers();
+    using db = new DatabaseSync(":memory:");
+    try {
+      vi.setSystemTime(2_000_000);
+      db.exec(`CREATE TABLE finished_notices (player_id TEXT, room_id TEXT, seat TEXT, ended_at INTEGER, result TEXT);
+        CREATE TABLE invalid_notices (player_id TEXT, room_id TEXT, ended_at INTEGER, reason TEXT)`);
+      const player = boundary === "other player" ? "other" : guest.playerId;
+      const target = boundary === "other room" ? crypto.randomUUID() : roomId;
+      const endedAt =
+        boundary === "expired" ? 200_000 : boundary === "future" ? 2_000_001 : 2_000_000;
+      if (kind === "finished")
+        db.prepare("INSERT INTO finished_notices VALUES (?, ?, 'B', ?, ?)").run(
+          player,
+          target,
+          endedAt,
+          JSON.stringify(settled),
+        );
+      else
+        db.prepare("INSERT INTO invalid_notices VALUES (?, ?, ?, 'bothMissing')").run(
+          player,
+          target,
+          endedAt,
+        );
+      const store = sqlite(db) as unknown as D1Database;
+      const actualFinished =
+        await vi.importActual<typeof import("./accounts/finished.ts")>("./accounts/finished.ts");
+      const actualInvalid =
+        await vi.importActual<typeof import("./accounts/invalid.ts")>("./accounts/invalid.ts");
+      vi.mocked(finishedNotice).mockImplementation(actualFinished.finishedNotice);
+      vi.mocked(invalidNotice).mockImplementation(actualInvalid.invalidNotice);
+      vi.mocked(currentSeat).mockResolvedValueOnce(seat).mockResolvedValueOnce(null);
+      const conflict = new Response("table conflict", { status: 409 });
+      send.mockResolvedValueOnce(conflict);
+      expect(await open(protocols, origin, store)).toBe(conflict);
+      expect(finishedNotice).toHaveBeenCalledExactlyOnceWith(
+        store,
+        guest.playerId,
+        roomId,
+        2_000_000,
+      );
+      expect(invalidNotice).toHaveBeenCalledExactlyOnceWith(
+        store,
+        guest.playerId,
+        roomId,
+        2_000_000,
+      );
+      expect(send).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["finished", "invalid"])(
+    "T12 accepts an unexpired %s notice using the real notice queries",
+    async (kind) => {
+      vi.useFakeTimers();
+      using db = new DatabaseSync(":memory:");
+      try {
+        vi.setSystemTime(2_000_000);
+        db.exec(`CREATE TABLE finished_notices (player_id TEXT, room_id TEXT, seat TEXT, ended_at INTEGER, result TEXT);
+          CREATE TABLE invalid_notices (player_id TEXT, room_id TEXT, ended_at INTEGER, reason TEXT)`);
+        const result =
+          kind === "finished" ? { ...settled, at: 200_001 } : { ...invalid, at: 200_001 };
+        if (kind === "finished")
+          db.prepare("INSERT INTO finished_notices VALUES (?, ?, 'B', ?, ?)").run(
+            guest.playerId,
+            roomId,
+            result.at,
+            JSON.stringify(result),
+          );
+        else
+          db.prepare("INSERT INTO invalid_notices VALUES (?, ?, ?, 'bothMissing')").run(
+            guest.playerId,
+            roomId,
+            result.at,
+          );
+        const store = sqlite(db) as unknown as D1Database;
+        const actualFinished =
+          await vi.importActual<typeof import("./accounts/finished.ts")>("./accounts/finished.ts");
+        const actualInvalid =
+          await vi.importActual<typeof import("./accounts/invalid.ts")>("./accounts/invalid.ts");
+        vi.mocked(finishedNotice).mockImplementation(actualFinished.finishedNotice);
+        vi.mocked(invalidNotice).mockImplementation(actualInvalid.invalidNotice);
+        vi.mocked(currentSeat).mockResolvedValueOnce(seat).mockResolvedValueOnce(null);
+        send.mockResolvedValueOnce(new Response(null, { status: 409 }));
+        const { server } = fakeUpgrade();
+        const response = await open(protocols, origin, store);
+        expect(response.status).toBe(101);
+        expect(server.send).toHaveBeenCalledExactlyOnceWith(
+          JSON.stringify({ type: "ended", result }),
+        );
+        expect(send).toHaveBeenCalledOnce();
+      } finally {
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("T17 待機操作は接続IDと認証済みのセッション・確定席だけを卓へ渡す", async () => {
     const connectionId = crypto.randomUUID();
     for (const type of ["ready", "leave"]) {

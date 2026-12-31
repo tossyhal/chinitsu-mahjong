@@ -124,20 +124,18 @@ pub fn advance(
     if decision == Decision::AgreeDraw && state.mode != Mode::Deathmatch {
         return Err(Error::InvalidAgreement);
     }
-    let final_balances = round::finalize(settlement.points, settlement.deposits)
+    let balances = round::validate_balances(settlement.points, settlement.deposits)
         .map_err(|_| Error::InvalidBalances)?;
-    if let Some(loser) = final_balances.bankrupt {
+    let bankrupt = balances.bankrupt();
+    if bankrupt.is_some() || decision == Decision::AgreeDraw {
+        let (winner, reason) = match bankrupt {
+            Some(loser) => (Some(loser.other()), EndReason::Bankruptcy { loser }),
+            None => (None, EndReason::AgreedDraw),
+        };
         return Ok(MatchProgress::Finished {
-            points: final_balances.points,
-            winner: Some(loser.other()),
-            reason: EndReason::Bankruptcy { loser },
-        });
-    }
-    if decision == Decision::AgreeDraw {
-        return Ok(MatchProgress::Finished {
-            points: final_balances.points,
-            winner: None,
-            reason: EndReason::AgreedDraw,
+            points: balances.finalize().points,
+            winner,
+            reason,
         });
     }
 
@@ -157,6 +155,7 @@ pub fn advance(
             || settlement.points[state.dealer.index()]
                 > settlement.points[state.dealer.other().index()])
     {
+        let final_balances = balances.finalize();
         let winner = match final_balances.points[0].cmp(&final_balances.points[1]) {
             std::cmp::Ordering::Greater => Some(Seat::First),
             std::cmp::Ordering::Less => Some(Seat::Second),
@@ -217,7 +216,8 @@ pub fn settlement_from_round(round: &Round) -> Result<Settlement, Error> {
         },
         _ => return Err(Error::WrongPhase),
     };
-    round::finalize(round.points(), round.deposits()).map_err(|_| Error::InvalidBalances)?;
+    round::validate_balances(round.points(), round.deposits())
+        .map_err(|_| Error::InvalidBalances)?;
     Ok(Settlement {
         points: round.points(),
         deposits: round.deposits(),
@@ -236,7 +236,7 @@ pub fn settle_exhaustive_draw(round: &Round, declarations: [bool; 2]) -> Result<
     }
     let mut points = round.points();
     let mut deposits = round.deposits();
-    round::finalize(points, deposits).map_err(|_| Error::InvalidBalances)?;
+    round::validate_balances(points, deposits).map_err(|_| Error::InvalidBalances)?;
     if points.iter().any(|&point| point < 0) {
         return Err(Error::InvalidBalances);
     }
@@ -266,10 +266,44 @@ pub fn settle_exhaustive_draw(round: &Round, declarations: [bool; 2]) -> Result<
         }
         SettledOutcome::Draw { declared_tenpai }
     };
-    round::finalize(points, deposits).map_err(|_| Error::InvalidBalances)?;
+    round::validate_balances(points, deposits).map_err(|_| Error::InvalidBalances)?;
     Ok(Settlement {
         points,
         deposits,
         outcome,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn advance_rejects_invalid_balances_before_continuing_or_finishing() {
+        let state = MatchState {
+            mode: Mode::Deathmatch,
+            hand: 1,
+            dealer: Seat::First,
+            honba: 0,
+        };
+        for (points, deposits) in [
+            ([100_000, 99_000], 0),
+            ([100_001, 99_999], 0),
+            ([-2_147_284_000, 2_147_483_000], 1),
+        ] {
+            let settlement = Settlement {
+                points,
+                deposits,
+                outcome: SettledOutcome::Draw {
+                    declared_tenpai: [false; 2],
+                },
+            };
+            for decision in [Decision::PlayOn, Decision::AgreeDraw] {
+                assert_eq!(
+                    advance(state, &settlement, decision),
+                    Err(Error::InvalidBalances)
+                );
+            }
+        }
+    }
 }

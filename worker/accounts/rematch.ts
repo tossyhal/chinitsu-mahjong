@@ -1,4 +1,9 @@
-import { admissibleCapacity, capacityBindings, createCapacity } from "./admission.ts";
+import {
+  admissibleCapacity,
+  capacityBindings,
+  createCapacity,
+  isRematchCapacityError,
+} from "./admission.ts";
 import type { Guest } from "./guests.ts";
 import type { RecoveryReservation } from "./recovery.ts";
 import type { GameMode } from "./seats.ts";
@@ -143,12 +148,7 @@ export async function respondToRematch(
       try {
         await request.run();
       } catch (error) {
-        if (
-          !(error instanceof Error) ||
-          (error.message !== "rematch capacity reached" &&
-            !error.message.startsWith("D1_ERROR: rematch capacity reached: SQLITE_CONSTRAINT"))
-        )
-          throw error;
+        if (!isRematchCapacityError(error)) throw error;
       }
     }
   }

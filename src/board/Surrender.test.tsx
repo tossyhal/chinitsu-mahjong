@@ -67,6 +67,19 @@ it("降参は確認まで送らず、取消後や連打では送らない", () =
   expect(surrenderTransition(sent.state, { type: "confirm", key }, context).effect).toBeUndefined();
 });
 
+it("keeps the confirmation open when the same context is synchronized again", () => {
+  const key = surrenderKey(context);
+  const open = surrenderTransition(initialSurrender, { type: "open", key }, context);
+  const duplicate = surrenderTransition(open.state, { type: "sync" }, { ...context });
+  expect(duplicate.state.phase).toBe("confirm");
+  expect(duplicate.effect).toBeUndefined();
+  expect(surrenderTransition(duplicate.state, { type: "confirm", key }, context).effect).toEqual({
+    matchId: "match",
+    handId: "hand",
+    version: 3,
+  });
+});
+
 it("局面・世代・接続が変われば確認を破棄し、古い操作では送らない", () => {
   const key = surrenderKey(context);
   const open = surrenderTransition(initialSurrender, { type: "open", key }, context);

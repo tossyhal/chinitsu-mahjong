@@ -45,7 +45,7 @@ impl.Bind(ref.component("gateway")) {
 
 impl.Bind(ref.component("client")) {
     code = [
-        impl.symbol("PasskeyConfirmationForm", "src/lobby/Lobby.tsx")
+        impl.symbol("PasskeyConfirmationForm", "src/lobby/AccountPanels.tsx")
         impl.symbol("passkeysAvailable", "src/passkeys.ts")
         impl.symbol("usePasskey", "src/passkeys.ts")
     ]

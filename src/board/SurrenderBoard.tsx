@@ -1,4 +1,4 @@
-import { createComputed, createSignal, Show } from "solid-js";
+import { createComputed, createMemo, createSignal, Show } from "solid-js";
 import { Board } from "./Board";
 import { decisionKey } from "./interaction";
 import type { BoardSnapshot, ConfirmedInput, SurrenderInput } from "./protocol";
@@ -32,21 +32,17 @@ export function SurrenderBoard(props: {
     ]),
     connected: props.connected,
   });
-  let epoch = 0;
-  let previous = "";
+  const key = createMemo(() => surrenderKey(context()));
+  const connected = createMemo(() => props.connected);
+  const renderId = createMemo(() => ({ key: key(), connected: connected() }));
   createComputed(() => {
     const current = context();
-    const identity = JSON.stringify([surrenderKey(current), current.connected]);
-    if (identity !== previous) {
-      previous = identity;
-      epoch += 1;
-    }
     setState((state) => surrenderTransition(state, { type: "sync" }, current).state);
     setError("");
   });
 
-  function dispatch(event: SurrenderEvent, renderedEpoch: number) {
-    if (epoch !== renderedEpoch) return;
+  function dispatch(event: SurrenderEvent, renderedId: ReturnType<typeof renderId>) {
+    if (renderId() !== renderedId) return;
     const next = surrenderTransition(state(), event, context());
     setState(next.state);
     if (!next.effect) return;
@@ -56,7 +52,7 @@ export function SurrenderBoard(props: {
     } catch {
       accepted = false;
     }
-    if (!accepted && epoch === renderedEpoch) {
+    if (!accepted && renderId() === renderedId) {
       setState((state) => ({ ...state, phase: "idle" }));
       setError("降参を送信できませんでした。接続を確認してください。");
     }
@@ -64,23 +60,22 @@ export function SurrenderBoard(props: {
 
   return (
     <>
-      <Show when={JSON.stringify([surrenderKey(context()), props.connected])} keyed>
-        {(_identity) => {
-          const key = surrenderKey(context());
-          const renderedEpoch = epoch;
+      <Show when={renderId()} keyed>
+        {(renderedId) => {
+          const key = renderedId.key;
           return (
             <section
               class="board-surrender"
               aria-label="対戦の終了"
               onKeyDown={(event) => {
-                if (event.key === "Escape") dispatch({ type: "cancel", key }, renderedEpoch);
+                if (event.key === "Escape") dispatch({ type: "cancel", key }, renderedId);
               }}
             >
               <button
                 type="button"
                 disabled={!state().connected || state().phase === "sent"}
                 aria-expanded={state().phase === "confirm"}
-                onClick={() => dispatch({ type: "open", key }, renderedEpoch)}
+                onClick={() => dispatch({ type: "open", key }, renderedId)}
               >
                 降参
               </button>
@@ -89,13 +84,13 @@ export function SurrenderBoard(props: {
                   <p>降参すると対戦に負けます。降参しますか？</p>
                   <button
                     type="button"
-                    onClick={() => dispatch({ type: "cancel", key }, renderedEpoch)}
+                    onClick={() => dispatch({ type: "cancel", key }, renderedId)}
                   >
                     取消
                   </button>
                   <button
                     type="button"
-                    onClick={() => dispatch({ type: "confirm", key }, renderedEpoch)}
+                    onClick={() => dispatch({ type: "confirm", key }, renderedId)}
                   >
                     降参を確定
                   </button>

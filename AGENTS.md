@@ -4,7 +4,7 @@
 
 ## 初回の準備
 
-リポジトリ直下で実行する。Linux（glibc、WSL含む）またはmacOSのx86_64・ARM64、Git、Bash、curl、tar、SHA-256検査コマンド、mise、Node.js 24を使用する。ゲーム用の依存関係は不要。
+リポジトリ直下で実行する。Linux（glibc、WSL含む）またはmacOSのx86_64・ARM64、Git、Bash、curl、tar、SHA-256検査コマンド、mise、Node.js 24を使用する。AELの検査だけを準備する場合はゲーム用の依存関係は不要。アプリ全体の起動やテストを行うセットアップは [README.md](README.md) を参照する。
 
 ```sh
 ./scripts/ael bootstrap
@@ -22,12 +22,12 @@ mise run spec
 
 ## 変更ごとの手順
 
-1. pstackで完了条件と検証方法を決める。`./scripts/ael map` で境界を確認し、編集前に `./scripts/ael contract <対象パス>` で所有者・禁止依存・関連テストを読む。
+1. 開発手法のpstack（リポジトリ付属のCLIや追加パッケージではない）に従い、完了条件と検証方法を決める。`./scripts/ael map` で境界を確認し、編集前に `./scripts/ael contract <対象パス>` で所有者・禁止依存・関連テストを読む。
 2. 仕様変更は§10の試験IDから追う。例：`./scripts/ael inspect requirement.t23` で双方切断の担当処理、`./scripts/ael inspect state.table::presence` で復帰時の遷移を確認する。
 3. 実装を追加するときは、同じ変更で `.ael/` に担当ファイル（`owns`）、主要な実装（`code`）、実在する試験（`verified_by`）を結ぶ。試験がない保証は `unverified` に理由を残す。`./scripts/ael vet` で未検証箇所と実際の依存を確認する。
 4. `mise run spec` を実行する。AELのエラー・警告、§10と要件のID・名称の不一致は失敗。条件本文の意味は自動比較しない。対応する動作試験を別途実行し、差分と実際の挙動を確認する。
 
-`.ael/requirements.k` は要件、`system.k` は依存境界と情報の所有者、`behavior.k` は操作・順序・接続状態、`policy.k` は制約・保証・設計判断を定義する。`ael.pins` は登録した検証ファイルなどのハッシュであり、試験実行の記録ではない。初期版で固定するのは受け入れ条件の照合タスクだけ。ゲームのソースがない間は実コードの依存検査は対象外。
+`.ael/requirements.k` は要件、`system.k` は依存境界と情報の所有者、`behavior.k` は操作・順序・接続状態、`policy.k` は制約・保証・設計判断を定義する。`ael.pins` は登録した検証ファイルや署名などのハッシュであり、試験実行の記録ではない。`mise run spec` では受け入れ条件の照合に加えて実装コードの依存境界・シンボル・アンカーも検査するが、AEL自体は試験の実行や意味の同一性を証明しない。
 
 ## 契約のレビュー
 

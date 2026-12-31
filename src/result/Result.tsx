@@ -1,9 +1,11 @@
 import { createComputed, createSignal, For, Show } from "solid-js";
 import type { Seat } from "../board/protocol";
-import { Settlement } from "../board/Board";
-import { AccountDeletionForm } from "../lobby/Lobby";
+import { Settlement } from "../board/Settlement";
+import { AccountDeletionForm } from "../lobby/AccountDeletionForm";
 import type { FinishedMatch } from "./protocol";
 import { Rematch, type RematchProps } from "./Rematch";
+import "../board/board.css";
+import "../lobby/lobby.css";
 import "./result.css";
 
 type ResultDeletion = {

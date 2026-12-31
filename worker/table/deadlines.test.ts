@@ -4,7 +4,9 @@ import {
   adjudicate,
   createClock,
   markSettled,
+  mayAdmitResume,
   nextDeadline,
+  shouldMarkFailedResume,
   type Clock,
   type ClockEvent,
   type Seat,
@@ -162,6 +164,256 @@ test("T11/T22 相手の現世代の接続が確認できないときは片側の
     assert.deepEqual(send(missingA, at, { ...missing, generation: 0 }).clock.result, lostA);
     assert.deepEqual(send(missingA, at, { ...missing, seat: "A" }).clock.result, lostA);
   }
+});
+
+test("beta resume admission uses the active disconnect deadline and generation", () => {
+  for (const seat of ["A", "B"] as const) {
+    const peer = seat === "A" ? "B" : "A";
+    const one = send(initial, 100, connection("disconnect", seat)).clock;
+    assert.equal(mayAdmitResume(one, 99, seat, 1), false);
+    assert.equal(mayAdmitResume(one, 60_099, seat, 1), true);
+    assert.equal(mayAdmitResume(one, 60_100, seat, 1), false);
+    assert.equal(mayAdmitResume(one, 60_101, seat, 1), false);
+    assert.equal(mayAdmitResume(one, 1_000, seat, 0), false);
+    const both = send(one, 58_900, connection("disconnect", peer)).clock;
+    assert.equal(mayAdmitResume(both, 60_100, seat, 1), true);
+    assert.equal(mayAdmitResume(both, 68_899, seat, 1), true);
+    assert.equal(mayAdmitResume(both, 68_900, seat, 1), false);
+    assert.equal(mayAdmitResume(markSettled(both, 59_000), 59_001, seat, 1), false);
+  }
+});
+
+test("a resume whose new socket never appears is distinct from a later close", () => {
+  const reconnected = send(missingA, 100, { ...reconnectA, resumePending: true }).clock;
+  assert.deepEqual(reconnected.connections.A, {
+    generation: 2,
+    disconnectedAt: null,
+    resumePending: true,
+  });
+  const missing = send(reconnected, 200, {
+    ...connection("disconnect", "A", 2),
+    type: "missingSocket",
+  }).clock;
+  assert.deepEqual(missing.connections.A, {
+    generation: 2,
+    disconnectedAt: 200,
+    failedResume: true,
+  });
+  assert.deepEqual(send(missing, 60_200).clock.result, {
+    kind: "invalid",
+    reason: "serviceFailure",
+    at: 60_200,
+  });
+  const failedClose = send(reconnected, 200, connection("disconnect", "A", 2)).clock;
+  assert.deepEqual(failedClose.connections.A, missing.connections.A);
+  assert.deepEqual(send(failedClose, 60_200).clock.result, {
+    kind: "invalid",
+    reason: "serviceFailure",
+    at: 60_200,
+  });
+  const confirmed = {
+    ...reconnected,
+    connections: { ...reconnected.connections, A: { generation: 2, disconnectedAt: null } },
+  };
+  const closed = send(confirmed, 200, connection("disconnect", "A", 2)).clock;
+  assert.deepEqual(closed.connections.A, { generation: 2, disconnectedAt: 200 });
+  assert.deepEqual(send(closed, 60_200).clock.result, {
+    kind: "disconnect",
+    loser: "A",
+    at: 60_200,
+  });
+});
+
+test("an unconfirmed both-missing resume retains the original absence in its new generation", () => {
+  for (const seat of ["A", "B"] as const) {
+    const peer = seat === "A" ? "B" : "A";
+    const one = send(initial, 100, connection("disconnect", seat)).clock;
+    const both = send(one, 200, connection("disconnect", peer)).clock;
+    const resumed = send(both, 10_199, {
+      ...connection("reconnect", seat),
+      resumePending: true,
+    }).clock;
+    assert.deepEqual(resumed.connections[seat], {
+      generation: 2,
+      disconnectedAt: null,
+      resumePending: { disconnectedAt: 100 },
+    });
+    assert.equal(resumed.connections[peer].disconnectedAt, 200);
+  }
+});
+
+test("an unconfirmed peer close at a due deadline cannot establish a disconnect loss", () => {
+  const absent = send(initial, 100, connection("disconnect", "A")).clock;
+  const both = send(absent, 55_100, connection("disconnect", "B")).clock;
+  const resumed = send(both, 59_000, {
+    ...connection("reconnect", "B"),
+    resumePending: true,
+  }).clock;
+  assert.deepEqual(send(resumed, 60_100, connection("disconnect", "B", 2)).clock.result, {
+    kind: "invalid",
+    reason: "serviceFailure",
+    at: 60_100,
+  });
+});
+
+test("failed resume before presentation remains a service failure after recovery", () => {
+  const before = send(initial, 100, connection("disconnect", "A")).clock;
+  const saved = before;
+  assert.equal(before.decision, null);
+  const failed: Clock = shouldMarkFailedResume(saved, before, 1_000, "A", 1)
+    ? {
+        ...saved,
+        connections: { ...saved.connections, A: { ...saved.connections.A, failedResume: true } },
+      }
+    : saved;
+  const recovered = send(failed, 20_100, response).clock;
+  assert.equal(recovered.decision?.openedAt, 20_100);
+  assert.deepEqual(send(recovered, 60_100).clock.result, {
+    kind: "invalid",
+    reason: "serviceFailure",
+    at: 60_100,
+  });
+});
+
+test("failed resume is marked only before the disconnect deadline, with or without a decision", () => {
+  for (const seat of ["A", "B"] as const) {
+    const disconnected = send(initial, 100, connection("disconnect", seat)).clock;
+    const presented = send(disconnected, 200, response).clock;
+    for (const clock of [disconnected, presented]) {
+      const unchanged = structuredClone(clock);
+      for (const at of [1_000, 60_099]) {
+        assert.equal(shouldMarkFailedResume(clock, clock, at, seat, 1), true);
+      }
+      for (const at of [99, 60_100, 60_101]) {
+        assert.equal(shouldMarkFailedResume(clock, clock, at, seat, 1), false);
+      }
+      assert.deepEqual(clock, unchanged);
+    }
+  }
+});
+
+test("failed resume rejects a different match, generation, disconnect or settled state", () => {
+  const before = send(initial, 100, connection("disconnect", "A")).clock;
+  const savedWith = (change: Partial<Clock["connections"]["A"]>): Clock => ({
+    ...before,
+    connections: { ...before.connections, A: { ...before.connections.A, ...change } },
+  });
+  const cases: { name: string; saved: Clock | null; original: Clock; generation: number }[] = [
+    { name: "no saved state", saved: null, original: before, generation: 1 },
+    {
+      name: "another match",
+      saved: { ...before, matchId: "other" },
+      original: before,
+      generation: 1,
+    },
+    { name: "stale request", saved: before, original: before, generation: 0 },
+    {
+      name: "new saved generation",
+      saved: savedWith({ generation: 2 }),
+      original: before,
+      generation: 1,
+    },
+    {
+      name: "different disconnect",
+      saved: savedWith({ disconnectedAt: 101 }),
+      original: before,
+      generation: 1,
+    },
+    {
+      name: "saved resume",
+      saved: savedWith({ disconnectedAt: null }),
+      original: before,
+      generation: 1,
+    },
+    { name: "originally connected", saved: initial, original: initial, generation: 1 },
+    { name: "saved result", saved: markSettled(before, 200), original: before, generation: 1 },
+    { name: "original result", saved: before, original: markSettled(before, 200), generation: 1 },
+  ];
+  for (const { name, saved, original, generation } of cases) {
+    assert.equal(shouldMarkFailedResume(saved, original, 1_000, "A", generation), false, name);
+  }
+});
+
+test("failed resume leaves both-missing priority and original disconnect times intact", () => {
+  const disconnected = send(initial, 100, connection("disconnect", "A")).clock;
+  const both = send(disconnected, 55_100, disconnectB).clock;
+  assert.equal(shouldMarkFailedResume(both, both, 65_099, "A", 1), true);
+  assert.equal(shouldMarkFailedResume(both, both, 65_100, "A", 1), false);
+  const flagged: Clock = {
+    ...both,
+    connections: { ...both.connections, A: { ...both.connections.A, failedResume: true } },
+  };
+  assert.deepEqual(nextDeadline(flagged), { ...invalid, at: 65_100 });
+  assert.deepEqual(send(flagged, 65_100).clock.result, { ...invalid, at: 65_100 });
+  const otherBack = send(flagged, 60_099, reconnectB).clock;
+  assert.deepEqual(nextDeadline(otherBack), {
+    kind: "invalid",
+    reason: "serviceFailure",
+    at: 60_100,
+  });
+  const back = send(flagged, 65_099, reconnectA).clock;
+  assert.deepEqual(back.connections.A, { generation: 2, disconnectedAt: null });
+  assert.deepEqual(nextDeadline(back), { kind: "disconnect", loser: "B", at: 115_100 });
+});
+
+test("a failed resume changes only the affected disconnect loss into service failure", () => {
+  const flagged: Clock = {
+    ...missingA,
+    connections: { ...missingA.connections, A: { ...missingA.connections.A, failedResume: true } },
+  };
+  const serviceFailure = { kind: "invalid", reason: "serviceFailure", at: 60_000 };
+  assert.deepEqual(nextDeadline(missingA), lostA);
+  assert.deepEqual(nextDeadline(flagged), serviceFailure);
+  assert.equal(send(flagged, 59_999).clock.result, null);
+  for (const at of [60_000, 60_001]) {
+    assert.deepEqual(send(flagged, at).clock.result, serviceFailure);
+    assert.deepEqual(send(flagged, at, reconnectA).clock.result, serviceFailure);
+  }
+  assert.deepEqual(send(flagged, 59_999, { ...reconnectA, generation: 0 }).clock, flagged);
+  const back = send(flagged, 59_999, reconnectA).clock;
+  assert.deepEqual(back.connections.A, { generation: 2, disconnectedAt: null });
+  const again = send(back, 60_001, connection("disconnect", "A", 2)).clock;
+  assert.deepEqual(nextDeadline(again), { kind: "disconnect", loser: "A", at: 120_001 });
+});
+
+test("failed resume preserves both-missing, decision, surrender and settled precedence", () => {
+  const flagged: Clock = {
+    ...missingA,
+    connections: { ...missingA.connections, A: { ...missingA.connections.A, failedResume: true } },
+  };
+  const both = send(flagged, 55_000, disconnectB).clock;
+  assert.deepEqual(nextDeadline(both), { ...invalid, at: 65_000 });
+  assert.deepEqual(send(both, 65_000).clock.result, { ...invalid, at: 65_000 });
+  assert.deepEqual(send(both, 62_000, reconnectB).clock.result, {
+    kind: "invalid",
+    reason: "serviceFailure",
+    at: 62_000,
+  });
+  const earlyBack = send(both, 59_999, reconnectB).clock;
+  assert.deepEqual(send(earlyBack, 60_000).clock.result, {
+    kind: "invalid",
+    reason: "serviceFailure",
+    at: 60_000,
+  });
+  const active = send(
+    { ...flagged, handId: receipt.handId, reserveMs: { A: 0, B: 40_000 } },
+    0,
+    response,
+  ).clock;
+  const earlier = timeout(active, 60_000);
+  assert.equal(earlier.expired.deadline, 20_000);
+  assert.deepEqual(send(earlier.clock, 60_000).clock.result, {
+    kind: "invalid",
+    reason: "serviceFailure",
+    at: 60_000,
+  });
+  assert.deepEqual(send(flagged, 59_999, connection("surrender", "B")).clock.result, {
+    kind: "surrender",
+    loser: "B",
+    at: 59_999,
+  });
+  const settled = markSettled(flagged, 1_000);
+  assert.deepEqual(send(settled, 60_000).clock, settled);
 });
 
 test("T11 59秒・59.999秒なら復帰。重複切断・旧世代通知では元の60秒期限を変えない", () => {

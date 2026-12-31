@@ -1,6 +1,7 @@
 import type { ReplayAction, RoundState } from "../../engine-wasm/src/bridge.ts";
 import type { Decision, Seat } from "./deadlines.ts";
 import type { AcceptedReceipt, AllowedAction } from "./receipts.ts";
+import { validTileIds } from "./tile-ids.ts";
 
 export type RoundDecision = {
   phase: "response" | "discard" | "afterCall" | "lastDiscard" | "robKan";
@@ -10,12 +11,7 @@ export type RoundDecision = {
 };
 
 function checkTileIds(tileIds: readonly string[]): void {
-  if (
-    !Array.isArray(tileIds) ||
-    tileIds.length !== 36 ||
-    Array.from(tileIds).some((id) => typeof id !== "string" || !/^[0-9a-f]{32}$/i.test(id)) ||
-    new Set(tileIds.map((id) => id.toLowerCase())).size !== 36
-  ) {
+  if (!validTileIds(tileIds)) {
     throw new Error("Invalid tile ID mapping");
   }
 }

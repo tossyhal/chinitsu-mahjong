@@ -50,8 +50,10 @@ export default function App() {
           };
         };
         const board = () => {
-          const { connection, snapshot } = current().board;
-          return connection === "replaced" || connection === "rejected" ? null : snapshot;
+          const { connection, snapshot, resyncing } = current().board;
+          return connection === "replaced" || connection === "rejected" || resyncing
+            ? null
+            : snapshot;
         };
         return (
           <Show
@@ -101,7 +103,7 @@ export default function App() {
               >
                 {(snapshot) => (
                   <div class="app-table">
-                    <Show when={!connected()}>
+                    <Show when={!connected() || current().board.recoverable}>
                       <div class="app-reconnect" role="status">
                         {current().error || "卓の状態を確認しています。"}
                         <button

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { test } from "node:test";
+import { migrate, sqlite } from "../../tests/account-fixtures.ts";
 import { admitStart, reserveNextHand } from "./admission.ts";
 import { finishMatch } from "./finished.ts";
 import { authenticateGuest, createGuest } from "./guests.ts";
@@ -25,43 +26,8 @@ function setup(applyGuard = true, path = ":memory:", mockClock = true) {
       return clock.now / 1_000;
     });
   }
-  const script = readFileSync(".mise/tasks/db-local", "utf8");
-  const migrations = [
-    ...script.matchAll(/^cp (worker\/accounts\/[^ ]+\.sql) "\$migrations\/(\d{4})_[^"]+"$/gm),
-  ].filter(([, , id]) => Number(id) <= 21);
-  assert.deepEqual(
-    migrations.map(([, , id]) => Number(id)),
-    Array.from({ length: 21 }, (_, i) => i + 1),
-  );
-  for (const [, path] of migrations) db.exec(readFileSync(path, "utf8"));
-  db.exec(readFileSync("worker/accounts/trial-budget.sql", "utf8"));
-  db.exec(readFileSync("worker/accounts/beta-capacity.sql", "utf8"));
-  if (applyGuard) db.exec(guardSql);
+  migrate(db, applyGuard ? 24 : 23);
   return { db, clock };
-}
-
-function sqlite(db: DatabaseSync) {
-  return {
-    prepare(sql: string) {
-      const statement = db.prepare(sql);
-      return {
-        bind(...values: SQLInputValue[]) {
-          return {
-            async run() {
-              statement.run(...values);
-            },
-            async first<T>() {
-              const row = statement.get(...values);
-              return row ? ({ ...row } as T) : null;
-            },
-            async all() {
-              return { results: statement.all(...values) };
-            },
-          };
-        },
-      };
-    },
-  };
 }
 
 function open(db: DatabaseSync, now: number) {

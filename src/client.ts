@@ -1,8 +1,19 @@
 import { createBoardChannel, type BoardChannelState } from "./board/channel";
 import type { ConfirmedInput, SurrenderInput } from "./board/protocol";
-import type { GameMode, Invitation, LobbyCommand, RoomPreview, RoomView } from "./lobby/protocol";
+import { createAccountCommands } from "./client-operations";
+import {
+  apiPath,
+  guestBeta,
+  invalidEnding,
+  isGameMode,
+  object,
+  post,
+  readSession,
+  roomFrom,
+  stale,
+} from "./client-session";
+import type { Invitation, LobbyCommand, RoomPreview, RoomView } from "./lobby/protocol";
 import { isStatistics, type StatisticsState } from "./lobby/statistics";
-import { passkeysAvailable, usePasskey } from "./passkeys";
 import { isMatchResult, sameMatchResult, type FinishedMatch } from "./result/protocol";
 import {
   createRematch,
@@ -11,6 +22,8 @@ import {
   type RematchView,
   type RematchChoice,
 } from "./result/rematch-state";
+
+export { guestBeta } from "./client-session";
 
 export type State = {
   session: {
@@ -37,17 +50,6 @@ type Invite = { token: string } | { code: string };
 const tokenPattern = /^[0-9a-f]{64}$/;
 const codePattern = /^\d{6}$/;
 const offline = "通信できませんでした。接続を確認して更新してください。";
-declare const __CHINITSU_BETA__: boolean;
-export const guestBeta = typeof __CHINITSU_BETA__ !== "undefined" && __CHINITSU_BETA__;
-
-function apiPath(path: `/api/${string}`) {
-  return guestBeta ? path.replace("/api/", "/api/beta/") : path;
-}
-
-function object(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 const connectionKey = guestBeta ? "chinitsu:beta:connection" : "chinitsu:connection";
 
 function rememberConnection(room?: RoomView, generation?: number | null) {
@@ -79,103 +81,6 @@ function previousGeneration(room: RoomView) {
   return null;
 }
 
-function readSession(data: Record<string, unknown>) {
-  const { nickname, nicknameVersion, sessionId } = data;
-  if (
-    typeof nickname !== "string" ||
-    typeof sessionId !== "string" ||
-    typeof nicknameVersion !== "number" ||
-    !Number.isSafeInteger(nicknameVersion) ||
-    nicknameVersion < 0
-  )
-    throw new Error();
-  return {
-    nickname,
-    nicknameVersion,
-    sessionId,
-    ...(data.registered === true && { registered: true }),
-  };
-}
-
-function isGameMode(value: unknown): value is GameMode {
-  return value === "deathmatch" || value === "east" || value === "half";
-}
-
-function isRoom(value: unknown): value is Omit<RoomView, "mode"> & { mode?: GameMode } {
-  return (
-    object(value) &&
-    typeof value.roomId === "string" &&
-    (value.mode === undefined || isGameMode(value.mode)) &&
-    (value.status === "waiting" ||
-      value.status === "starting" ||
-      value.status === "deleted" ||
-      value.status === "expired") &&
-    Number.isSafeInteger(value.expiresAt) &&
-    Number.isSafeInteger(value.revision) &&
-    (value.seat === "A" || value.seat === "B") &&
-    object(value.names) &&
-    typeof value.names.A === "string" &&
-    (value.names.B === null || typeof value.names.B === "string") &&
-    object(value.ready) &&
-    typeof value.ready.A === "boolean" &&
-    typeof value.ready.B === "boolean"
-  );
-}
-
-function roomFrom(value: unknown): RoomView | null {
-  if (!isRoom(value)) return null;
-  return { ...value, mode: value.mode ?? "deathmatch" };
-}
-
-// 準備だけでは版が進まない。同じ版で準備済みから未準備に戻る応答も古い。
-function stale(current: RoomView, next: RoomView) {
-  return (
-    next.mode !== current.mode ||
-    next.revision < current.revision ||
-    (current.status === "starting" && next.status === "waiting") ||
-    (next.revision === current.revision &&
-      ((current.ready.A && !next.ready.A) || (current.ready.B && !next.ready.B)))
-  );
-}
-
-function invalidEnding(result: unknown, releaseUnconfirmed = false) {
-  if (!object(result) || result.kind !== "invalid") return null;
-  let reason = "対戦を続行できないため無効試合です。";
-  if (result.reason === "serviceFailure") {
-    if (typeof result.at !== "number" || !Number.isSafeInteger(result.at) || result.at < 0)
-      return null;
-    reason = "サービス障害で対戦を続けられなかったため無効試合です。";
-  } else if (result.reason === "bothMissing") reason = "双方の切断が10秒続いたため無効試合です。";
-  if (releaseUnconfirmed)
-    return `${reason}戦績には反映されません。席の解放を確認できていないため、新しい対戦を始められない場合があります。少し待ってから画面を更新してください。`;
-  return result.reason === "serviceFailure" ? `${reason}戦績には反映されません。` : reason;
-}
-
-async function post(
-  path: `/api/${string}`,
-  body: object,
-  signal: AbortSignal,
-  cache?: RequestCache,
-  turnstileToken?: string,
-) {
-  const response = await fetch(apiPath(path), {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Chinitsu": "1",
-      ...(turnstileToken && { "X-Chinitsu-Turnstile": turnstileToken }),
-    },
-    body: JSON.stringify(body),
-    redirect: "error",
-    signal,
-    cache,
-  });
-  if (!response.ok) throw response;
-  const data: unknown = await response.json();
-  if (!object(data)) throw new Error();
-  return data;
-}
-
 export function createClient(onState: (state: State) => void) {
   let started = false;
   let disposed = false;
@@ -190,6 +95,8 @@ export function createClient(onState: (state: State) => void) {
   let startupRetry: ReturnType<typeof setTimeout> | undefined;
   let generation: number | null = null;
   let connectionId: string | null = null;
+  let connectionAttempt = 0;
+  let acceptedActions = 0;
   let invite: Invite | null = null;
   let pendingInvite: Invite | null = null;
   const usedGuestTokens = new Set<string>();
@@ -229,6 +136,20 @@ export function createClient(onState: (state: State) => void) {
   function cancelRequest() {
     request?.controller.abort();
     request = null;
+  }
+
+  function beginRequest(type: ClientCommand["type"]) {
+    request = { controller: new AbortController(), type };
+    const { signal } = request.controller;
+    update({ busy: true, error: "" });
+    return signal;
+  }
+
+  function endRequest(signal: AbortSignal) {
+    if (!signal.aborted) {
+      request = null;
+      update({ busy: false });
+    }
   }
 
   function cancelStatistics() {
@@ -379,349 +300,136 @@ export function createClient(onState: (state: State) => void) {
       return;
     }
     socket = ws;
-    ws.addEventListener("message", (event) => {
-      if (socket !== ws || !state.room || typeof event.data !== "string") return;
-      let message: unknown;
-      try {
-        message = JSON.parse(event.data);
-      } catch {
-        return;
-      }
-      if (!object(message)) return;
-      if (message.type === "pending" || message.type === "ended") {
-        if (isMatchResult(message.result)) {
-          if (
-            state.finished?.status === "pending" &&
-            !sameMatchResult(state.finished.result, message.result)
-          ) {
-            update({ error: "対戦結果を確認できません。状況を更新してください。" });
-            return;
-          }
-          if (message.type === "pending" && request?.type === "requestDeletion") return;
-          const finished: FinishedMatch = {
-            seat: room.seat,
-            result: message.result,
-            status: message.type === "pending" ? "pending" : "recorded",
-          };
-          // 切断前の局間から次局に進んだ可能性がある。受付のない精算は最終局に限る。
-          const view = state.board.snapshot;
-          const final = message.result.kind === "settled" && view?.decision === null;
-          const snapshot =
-            state.finished?.settlement ?? (generation !== null || final ? view : null);
-          if (
-            snapshot?.board.status === "win_settled" ||
-            snapshot?.board.status === "draw_settled" ||
-            snapshot?.board.status === "chombo"
-          )
-            finished.settlement = snapshot;
-          cancelRequest();
-          if (message.type === "pending") {
-            channel.clearPending();
-            update({ finished, busy: false, error: "" });
-          } else {
-            reset({ finished, busy: false, error: "" });
-            offerRematch(room.roomId);
-          }
-        } else if (message.type === "ended" && state.finished?.status !== "pending") {
-          const ended = invalidEnding(message.result, message.releaseUnconfirmed === true);
-          if (ended) {
+    connectionAttempt += 1;
+    channel.attach(ws, {
+      beforeMessage(message, event) {
+        if (socket !== ws || !state.room) return false;
+        if (message.type === "pending" || message.type === "ended") {
+          if (isMatchResult(message.result)) {
+            if (
+              state.finished?.status === "pending" &&
+              !sameMatchResult(state.finished.result, message.result)
+            ) {
+              update({ error: "対戦結果を確認できません。状況を更新してください。" });
+              return false;
+            }
+            if (message.type === "pending" && request?.type === "requestDeletion") return false;
+            const finished: FinishedMatch = {
+              seat: room.seat,
+              result: message.result,
+              status: message.type === "pending" ? "pending" : "recorded",
+            };
+            // 切断前の局間から次局に進んだ可能性がある。受付のない精算は最終局に限る。
+            const view = state.board.snapshot;
+            const final = message.result.kind === "settled" && view?.decision === null;
+            const snapshot =
+              state.finished?.settlement ?? (generation !== null || final ? view : null);
+            if (
+              snapshot?.board.status === "win_settled" ||
+              snapshot?.board.status === "draw_settled" ||
+              snapshot?.board.status === "chombo"
+            )
+              finished.settlement = snapshot;
             cancelRequest();
-            reset({ ended, busy: false, error: "" });
+            if (message.type === "pending") {
+              update({ board: channel.clearPending(), finished, busy: false, error: "" });
+            } else {
+              reset({ finished, busy: false, error: "" });
+              offerRematch(room.roomId);
+            }
+          } else if (message.type === "ended" && state.finished?.status !== "pending") {
+            const ended = invalidEnding(message.result, message.releaseUnconfirmed === true);
+            if (ended) {
+              cancelRequest();
+              reset({ ended, busy: false, error: "" });
+            }
           }
+          return false;
         }
-        return;
-      }
-      if (message.type !== "lobby" && message.type !== "snapshot") return;
-      const id = message.generation;
-      // 盤面チャネルは待機中の世代を知らないため、最初の局面もここで照合する。
-      const expected = generation ?? (previous === null ? null : previous + 1);
-      if (
-        typeof id !== "number" ||
-        !Number.isSafeInteger(id) ||
-        id < 1 ||
-        (expected !== null && id !== expected)
-      ) {
-        event.stopImmediatePropagation();
-        return;
-      }
-      if (message.type === "snapshot") {
-        const view = message.snapshot;
-        if (!object(view) || !object(view.board) || view.board.seat !== room.seat)
+        if (message.type !== "lobby" && message.type !== "snapshot") return true;
+        const id = message.generation;
+        // 盤面チャネルは待機中の世代を知らないため、最初の局面もここで照合する。
+        const expected = generation ?? (previous === null ? null : previous + 1);
+        if (
+          typeof id !== "number" ||
+          !Number.isSafeInteger(id) ||
+          id < 1 ||
+          (expected !== null && id !== expected)
+        ) {
           event.stopImmediatePropagation();
-        return;
-      }
-      const next = roomFrom(message.room);
-      if (
-        !next ||
-        next.roomId !== room.roomId ||
-        next.seat !== room.seat ||
-        stale(state.room, next) ||
-        state.board.snapshot
-      )
-        return;
-      if (next.status === "expired" || next.status === "deleted") {
-        cancelRequest();
-        reset({
-          busy: false,
-          error: next.status === "expired" ? "部屋の期限が切れました。" : "部屋が削除されました。",
-        });
-        return;
-      }
-      if (typeof message.connectionId !== "string" || !message.connectionId) {
-        ws.close(4000, "resync");
-        return;
-      }
-      if (generation !== id) rememberConnection(next, id);
-      generation = id;
-      connectionId = message.connectionId;
-      update({
-        room: next,
-        invitation: next.status === "waiting" ? state.invitation : null,
-        board: { snapshot: null, generation, connection: "connected" },
-        error: "",
-      });
-    });
-    channel.attach(ws);
-    ws.addEventListener("close", (event) => {
-      if (socket !== ws) return;
-      socket = null;
-      connectionId = null;
-      const last = generation ?? previous;
-      if (
-        last === null ||
-        (generation === null && (firstRetries >= 2 || state.board.connection === "held")) ||
-        event.code === 1008 ||
-        event.code === 4001
-      ) {
-        update({ error: offline });
-        return;
-      }
-      const retries = generation === null ? firstRetries + 1 : 0;
-      retry = setTimeout(() => connect(last, retries), 1000);
-      update({ error: "切断されました。再接続しています。" });
-    });
-  }
-
-  async function authenticate(type: "registerPasskey" | "loginPasskey") {
-    const { session } = state;
-    const register = type === "registerPasskey";
-    if (
-      state.room ||
-      state.preview ||
-      state.finished ||
-      !passkeysAvailable() ||
-      (register && (!session || session.registered))
-    )
-      return;
-    closeStatistics();
-    request = { controller: new AbortController(), type };
-    const { signal } = request.controller;
-    update({ busy: true, error: "" });
-    const start = {
-      type: register ? "register" : "login",
-      sessionId: session?.sessionId ?? null,
-    } as const;
-    let submitted = false;
-    try {
-      const options = await post("/api/passkey", start, signal, "no-store");
-      signal.throwIfAborted();
-      const proof = await usePasskey(start.type, options, signal);
-      submitted = true;
-      const next = readSession(
-        await post("/api/passkey", { ...start, ...proof }, signal, "no-store"),
-      );
-      signal.throwIfAborted();
-      if (!next.registered || next.sessionId === start.sessionId) throw new Error();
-      update({ session: next, ended: null });
-    } catch (error) {
-      if (signal.aborted) return;
-      const status = error instanceof Response ? error.status : 0;
-      const uncertain = submitted && (!status || status >= 500);
-      if (status === 401) {
-        reset({ session: null, error: "セッションが変わりました。更新してください。" });
-        return;
-      }
-      if (uncertain && session) {
-        // 確定後に応答だけを失った場合、失効したセッションで操作を続けない。
-        try {
-          const current = readSession(
-            await post("/api/session", { type: "resume" }, signal, "no-store"),
-          );
-          if (current.sessionId === start.sessionId) {
-            update({ error: "パスキーの手続きが完了しませんでした。もう一度お試しください。" });
-            return;
-          }
-        } catch {
-          if (signal.aborted) return;
+          return false;
         }
-        reset({
-          session: null,
-          error: "結果を確認できませんでした。更新し、必要ならパスキーでログインしてください。",
-        });
-        return;
-      }
-      if (!uncertain) {
-        if (status === 429) update({ error: "少し待ってからもう一度お試しください。" });
-        else if (register && submitted && (status === 400 || status === 409))
-          update({
+        if (message.type === "snapshot") {
+          const view = message.snapshot;
+          if (!object(view) || !object(view.board) || view.board.seat !== room.seat) {
+            event.stopImmediatePropagation();
+            return false;
+          }
+          return true;
+        }
+        const next = roomFrom(message.room);
+        if (
+          !next ||
+          next.roomId !== room.roomId ||
+          next.seat !== room.seat ||
+          stale(state.room, next) ||
+          state.board.snapshot
+        )
+          return false;
+        if (next.status === "expired" || next.status === "deleted") {
+          cancelRequest();
+          reset({
+            busy: false,
             error:
-              "登録できませんでした。端末に保存されたパスキーは使えない場合があります。登録状況を確認してください。",
+              next.status === "expired" ? "部屋の期限が切れました。" : "部屋が削除されました。",
           });
-        else if (status === 409)
-          update({ error: "着席中、または状態が変わったため手続きできません。更新してください。" });
-        else update({ error: "パスキーの手続きを完了できませんでした。" });
-        return;
-      }
-    } finally {
-      if (!signal.aborted) {
-        request = null;
-        update({ busy: false });
-      }
-    }
-    // 未ログイン時の応答消失でも、招待は残して初期表示をやり直す。認証自体は再送しない。
-    await run({ type: "refresh" });
-    if (!state.session && !state.error)
-      update({ error: "ログインを確認できません。もう一度お試しください。" });
-  }
-
-  async function manageKeys(command: LobbyCommand) {
-    const { session, keySlots } = state;
-    if (
-      !session?.registered ||
-      !passkeysAvailable() ||
-      state.room ||
-      state.preview ||
-      state.finished
-    )
-      return;
-    if (
-      command.type === "removePasskey" &&
-      (!keySlots?.includes(command.slot) || keySlots.length < 2)
-    )
-      return;
-    if (command.type === "addPasskey" && (!keySlots || keySlots.length >= 8)) return;
-    closeStatistics();
-    request = { controller: new AbortController(), type: command.type };
-    const { signal } = request.controller;
-    const send = async (body: object) => {
-      const data = await post("/api/passkey", body, signal, "no-store");
-      signal.throwIfAborted();
-      return data;
-    };
-    let sessionId = session.sessionId;
-    let submitted = false;
-    const rotate = (data: unknown) => {
-      if (!object(data)) throw new Error();
-      const next = readSession(data);
-      if (!next.registered || next.sessionId === sessionId) throw new Error();
-      sessionId = next.sessionId;
-      submitted = false;
-      update({ session: next });
-    };
-    update({ busy: true, error: "" });
-    try {
-      if (command.type === "addPasskey" || command.type === "removePasskey") {
-        const start =
-          command.type === "removePasskey"
-            ? { type: "remove", sessionId, slot: command.slot }
-            : { type: "add", sessionId };
-        const proof = await usePasskey("login", await send(start), signal);
-        submitted = true;
-        const verified = await send({ ...start, ...proof });
-        if (command.type === "addPasskey") {
-          rotate(verified.session);
-          if (!object(verified.options)) throw new Error();
-          const addition = await usePasskey("register", verified.options, signal);
-          submitted = true;
-          rotate(await send({ type: "finishAdd", sessionId, ...addition }));
-        } else rotate(verified);
-        update({ keySlots: null });
-      }
-      const { slots } = await send({ type: "list", sessionId });
-      if (
-        !Array.isArray(slots) ||
-        !slots.length ||
-        slots.length > 8 ||
-        new Set(slots).size !== slots.length ||
-        !slots.every((n) => Number.isSafeInteger(n) && n > 0)
-      )
-        throw new Error();
-      update({ keySlots: slots });
-    } catch (cause) {
-      if (signal.aborted) return;
-      const status = cause instanceof Response ? cause.status : 0;
-      if (status === 401 || (submitted && (!status || status >= 500))) {
-        reset({
-          session: null,
-          error: "現在の登録状況を確認できません。更新し、必要ならパスキーでログインしてください。",
-        });
-      } else if (status === 409)
-        update({ keySlots: null, error: "状態が変わりました。更新して確認してください。" });
-      else if (status === 429) update({ error: "少し待ってからもう一度お試しください。" });
-      else if (command.type === "listPasskeys" || !state.keySlots)
-        update({ error: "パスキーの一覧を取得できません。もう一度一覧を開いてください。" });
-      else update({ error: "パスキーを変更できませんでした。登録状況を確認してください。" });
-    } finally {
-      if (!signal.aborted) {
-        request = null;
-        update({ busy: false });
-      }
-    }
-  }
-
-  async function deleteAccount(type: "deleteAccount" | "requestDeletion") {
-    const { session, room, preview, finished, keySlots } = state;
-    if (!session || preview || keySlots || (session.registered && !passkeysAvailable())) return;
-    const pending = type === "requestDeletion";
-    if (pending ? !room || finished?.status !== "pending" : room || finished) return;
-    closeStatistics();
-    const start = pending
-      ? { roomId: room?.roomId, sessionId: session.sessionId }
-      : { type, sessionId: session.sessionId };
-    request = { controller: new AbortController(), type };
-    const { signal } = request.controller;
-    update({ busy: true, error: "" });
-    let submitted = false;
-    try {
-      const path = pending ? "/api/deletion" : session.registered ? "/api/passkey" : "/api/session";
-      let confirmation: object = { confirmed: true };
-      if (session.registered) {
-        const options = await post(path, start, signal, "no-store");
-        signal.throwIfAborted();
-        confirmation = await usePasskey("login", options, signal);
-      }
-      signal.throwIfAborted();
-      submitted = true;
-      const result = await post(path, { ...start, ...confirmation }, signal, "no-store");
-      signal.throwIfAborted();
-      if ((pending ? result.pending : result.deleted) !== true) throw new Error();
-      reset({
-        session: null,
-        error: "",
-        ended: pending
-          ? "削除の申請を受け付けました。戦績の反映後にアカウントを削除します。"
-          : "アカウントを削除しました。",
-      });
-    } catch (cause) {
-      if (signal.aborted) return;
-      const status = cause instanceof Response ? cause.status : 0;
-      if (status === 401 || (submitted && (!status || status >= 500)))
-        reset({ session: null, error: "削除結果を確認できません。画面を更新してください。" });
-      else if (status === 409)
+          return false;
+        }
+        if (typeof message.connectionId !== "string" || !message.connectionId) {
+          ws.close(4000, "resync");
+          return false;
+        }
+        if (generation !== id) rememberConnection(next, id);
+        generation = id;
+        connectionId = message.connectionId;
         update({
-          error: pending
-            ? "状況を更新してください。戦績に反映済みの場合はロビーの設定から削除できます。"
-            : "着席中か、状態が変わったため削除できません。画面を更新してください。",
+          room: next,
+          invitation: next.status === "waiting" ? state.invitation : null,
+          board: { snapshot: null, generation, connection: "connected" },
+          error: "",
         });
-      else if (status === 429) update({ error: "少し待ってからもう一度お試しください。" });
-      else update({ error: "アカウントの削除を完了できませんでした。" });
-    } finally {
-      if (!signal.aborted) {
-        request = null;
-        update({ busy: false });
-      }
-    }
+        return false;
+      },
+      afterClose(event) {
+        if (socket !== ws) return;
+        socket = null;
+        connectionId = null;
+        const last = generation ?? previous;
+        if (
+          last === null ||
+          (generation === null && (firstRetries >= 2 || state.board.connection === "held")) ||
+          event.code === 1008 ||
+          event.code === 4001
+        ) {
+          update({ error: offline });
+          return;
+        }
+        const retries = generation === null ? firstRetries + 1 : 0;
+        retry = setTimeout(() => connect(last, retries), 1000);
+        update({ error: "切断されました。再接続しています。" });
+      },
+    });
   }
+
+  const account = createAccountCommands({
+    current: () => state,
+    closeStatistics,
+    begin: beginRequest,
+    end: endRequest,
+    update,
+    reset,
+    refresh: () => run({ type: "refresh" }),
+  });
 
   async function run(
     command: ClientCommand,
@@ -746,20 +454,32 @@ export function createClient(onState: (state: State) => void) {
     clearTimeout(startupRetry);
     const { type } = command;
     const { room, preview, session } = state;
+    const refreshOrigin =
+      type === "refresh" && startupAttempt === undefined && room
+        ? {
+            socket,
+            channel,
+            attempt: connectionAttempt,
+            acceptedActions,
+            hasUnresolvedAction: channel.hasUnresolvedAction,
+            settledSnapshots: channel.settledSnapshots,
+            board: state.board,
+          }
+        : null;
     if (rematch) {
       if (type === "refresh") await rematch.respond("status");
       return;
     }
-    if (type === "requestDeletion" || type === "deleteAccount") return deleteAccount(type);
+    if (type === "requestDeletion" || type === "deleteAccount") return account.deleteAccount(type);
     if (state.finished?.status === "pending" && type !== "refresh") return;
     if (type === "closePasskeys") {
       update({ keySlots: null, error: "" });
       return;
     }
     if (type === "listPasskeys" || type === "addPasskey" || type === "removePasskey")
-      return manageKeys(command);
+      return account.manageKeys(command);
     if (state.keySlots) update({ keySlots: null });
-    if (type === "registerPasskey" || type === "loginPasskey") return authenticate(type);
+    if (type === "registerPasskey" || type === "loginPasskey") return account.authenticate(type);
     if (type === "cancelPreview") {
       invite = null;
       update({ preview: null, error: "" });
@@ -791,9 +511,7 @@ export function createClient(onState: (state: State) => void) {
       invite = { code: command.code };
     }
     closeStatistics();
-    request = { controller: new AbortController(), type };
-    const { signal } = request.controller;
-    update({ busy: true, error: "" });
+    const signal = beginRequest(type);
     let creatingGuest = false;
     try {
       let sessionId = session?.sessionId;
@@ -969,6 +687,32 @@ export function createClient(onState: (state: State) => void) {
       }
       const sameSeat = room?.roomId === next.roomId && room.seat === next.seat;
       if (sameSeat && state.room && stale(state.room, next)) return;
+      const original = refreshOrigin?.board;
+      const current = state.board;
+      const resync =
+        sameSeat &&
+        refreshOrigin &&
+        refreshOrigin.socket === socket &&
+        refreshOrigin.channel === channel &&
+        refreshOrigin.attempt === connectionAttempt &&
+        refreshOrigin.acceptedActions === acceptedActions &&
+        original &&
+        original.generation === current.generation &&
+        refreshOrigin.settledSnapshots === channel.settledSnapshots &&
+        (refreshOrigin.hasUnresolvedAction
+          ? channel.hasUnresolvedAction ||
+            current.connection === "held" ||
+            current.connection === "rejected"
+          : (original.connection === current.connection &&
+              (!refreshOrigin.socket ||
+                original.connection === "connecting" ||
+                (original.recoverable && current.recoverable) ||
+                (original.connection === "connected" &&
+                  !original.snapshot &&
+                  !current.snapshot &&
+                  next.status === "starting"))) ||
+            ((original.connection === "held" || original.connection === "rejected") &&
+              (current.connection === "held" || current.connection === "rejected")));
       const info = data.invitation;
       let invitation: Invitation | null = null;
       if (next.seat === "A" && next.status === "waiting") {
@@ -981,26 +725,39 @@ export function createClient(onState: (state: State) => void) {
             invitation = { code, token };
         }
       }
+      const inviteStartup = firstOnly || invite !== null || pendingInvite !== null;
       const nickname = next.names[next.seat];
       if (nickname === null || !state.session) throw new Error();
       const member = { ...state.session, nickname };
-      if (
-        !sameSeat ||
-        channel.state.connection === "disposed" ||
-        channel.state.connection === "held" ||
-        state.finished?.status === "pending"
-      )
+      const restartFinished = state.finished?.status === "pending";
+      if (!sameSeat || channel.state.connection === "disposed" || restartFinished)
         reset({
           session: member,
           room: next,
           invitation,
           finished: sameSeat ? state.finished : null,
         });
-      else update({ session: member, room: next, invitation });
+      else {
+        if (resync) {
+          clearTimeout(retry);
+          const previous = socket;
+          socket = null;
+          connectionId = null;
+          generation = null;
+          channel.resync();
+          previous?.close();
+        }
+        update({ session: member, room: next, invitation });
+      }
       if (startupAttempt !== undefined) {
         // 自動再照会では、別タブで進んだ世代を無条件に引き継がない。
-        connect(previousGeneration(next) ?? (retried || firstOnly ? 0 : null));
-      } else if (type === "create" || type === "join" || type === "refresh") connect(null);
+        connect(previousGeneration(next) ?? (retried || inviteStartup ? 0 : null));
+      } else if (
+        type === "create" ||
+        type === "join" ||
+        (type === "refresh" && (!sameSeat || resync || restartFinished))
+      )
+        connect(null);
     } catch (cause) {
       if (signal.aborted) return;
       let status = cause instanceof Response ? cause.status : 0;
@@ -1082,10 +839,7 @@ export function createClient(onState: (state: State) => void) {
         update({ error: "ニックネームは1〜12文字で入力してください。" });
       } else update({ error: offline });
     } finally {
-      if (!signal.aborted) {
-        request = null;
-        update({ busy: false });
-      }
+      endRequest(signal);
     }
   }
 
@@ -1169,17 +923,24 @@ export function createClient(onState: (state: State) => void) {
       started = true;
       window.addEventListener("hashchange", onHashChange);
       invite = readInvite();
-      await run({ type: "refresh" }, 0);
+      await run({ type: "refresh" }, 0, invite !== null);
     },
     run: (command: ClientCommand, turnstileToken?: string) =>
       run(command, undefined, false, command.type === "guest" ? turnstileToken : undefined),
     openStatistics,
     closeStatistics,
     confirm(input: ConfirmedInput) {
-      return state.finished ? false : channel.confirm(input);
+      const accepted = !state.finished && channel.confirm(input);
+      if (accepted) acceptedActions += 1;
+      return accepted;
     },
     surrender(input: SurrenderInput) {
-      return state.finished ? false : channel.surrender(input);
+      const accepted =
+        !state.finished &&
+        !(request?.type === "refresh" && state.board.recoverable) &&
+        channel.surrender(input);
+      if (accepted) acceptedActions += 1;
+      return accepted;
     },
     rematch(choice: RematchChoice) {
       return rematch?.respond(choice);

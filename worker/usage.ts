@@ -24,6 +24,17 @@ function isNonnegativeNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
+function isRetryable(error: unknown): boolean {
+  try {
+    return (
+      ((typeof error === "object" && error !== null) || typeof error === "function") &&
+      (error as { retryable?: unknown }).retryable === true
+    );
+  } catch {
+    return false;
+  }
+}
+
 export async function readUsage(
   analytics: AnalyticsSQLBinding,
   now: number,
@@ -34,16 +45,37 @@ export async function readUsage(
     start: new Date(now - (now % 86_400_000)).toISOString(),
     end: new Date(now).toISOString(),
   };
+  const timeoutMs = 10_000;
+  const retryDelayMs = 100;
+  const deadline = performance.now() + timeoutMs;
+  let expired = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(Error()), 10_000);
+    timer = setTimeout(() => {
+      expired = true;
+      reject(Error());
+    }, timeoutMs);
   });
   const results = await Promise.allSettled(
-    queries.map(async ({ sql }) =>
-      Promise.race([analytics.query({ query: sql, params }), timeout]),
-    ),
+    queries.map(async ({ sql }) => {
+      const query = async () => {
+        let response: unknown;
+        try {
+          response = await analytics.query({ query: sql, params });
+        } catch (error) {
+          if (expired || performance.now() + retryDelayMs >= deadline || !isRetryable(error))
+            throw error;
+          await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+          // A delayed timer must not start a query after the shared deadline.
+          if (expired || performance.now() >= deadline) throw error;
+          response = await analytics.query({ query: sql, params });
+        }
+        return { response, expired: performance.now() >= deadline };
+      };
+      return Promise.race([query(), timeout]);
+    }),
   );
-  clearTimeout(timer);
+  if (timer !== undefined) clearTimeout(timer);
   let unknown = false;
   let limit = false;
   for (const [index, result] of results.entries()) {
@@ -52,7 +84,8 @@ export async function readUsage(
       continue;
     }
     try {
-      const response: unknown = result.value;
+      if (result.value.expired) unknown = true;
+      const response = result.value.response;
       if (!isRecord(response) || !Array.isArray(response.data) || response.data.length !== 1) {
         unknown = true;
         continue;

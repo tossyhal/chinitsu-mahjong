@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { migrate, sqlite } from "../../tests/account-fixtures.ts";
 import { admitStart, reserveNextHand } from "./admission.ts";
 import { finishMatch } from "./finished.ts";
 import { authenticateGuest, createGuest } from "./guests.ts";
@@ -22,43 +23,8 @@ function setup(retention = true) {
     assert.equal(precision, "subsec");
     return clock.now;
   });
-  const script = readFileSync(".mise/tasks/db-local", "utf8");
-  const migrations = [
-    ...script.matchAll(/^cp (worker\/accounts\/[^ ]+\.sql) "\$migrations\/(\d{4})_[^"]+"$/gm),
-  ].filter(([, , id]) => Number(id) <= 21);
-  assert.deepEqual(
-    migrations.map(([, , id]) => Number(id)),
-    Array.from({ length: 21 }, (_, i) => i + 1),
-  );
-  for (const [, path] of migrations) db.exec(readFileSync(path, "utf8"));
-  for (const name of ["trial-budget", "beta-capacity", "usage-guard"])
-    db.exec(readFileSync(`worker/accounts/${name}.sql`, "utf8"));
-  if (retention) db.exec(readFileSync("worker/accounts/guest-retention.sql", "utf8"));
+  migrate(db, retention ? 25 : 24);
   return { db, clock };
-}
-
-function sqlite(db: DatabaseSync) {
-  return {
-    prepare(sql: string) {
-      const statement = db.prepare(sql);
-      return {
-        bind(...values: SQLInputValue[]) {
-          return {
-            async run() {
-              statement.run(...values);
-            },
-            async first<T>() {
-              const row = statement.get(...values);
-              return row ? ({ ...row } as T) : null;
-            },
-            async all() {
-              return { results: statement.all(...values) };
-            },
-          };
-        },
-      };
-    },
-  };
 }
 
 function markerCount(db: DatabaseSync) {

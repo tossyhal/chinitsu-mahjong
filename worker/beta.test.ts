@@ -1,4 +1,7 @@
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
+import { migrate, sqlite } from "../tests/account-fixtures.ts";
 import { purgeExpired, purgeInactiveGuests } from "./accounts/retention.ts";
 import { nextRecoveryBatch } from "./accounts/recovery.ts";
 import { recordUsage, rollTrialBudget } from "./accounts/trial-budget.ts";
@@ -110,7 +113,11 @@ function fixture() {
   const find = vi.fn(async () => null);
   const insert = vi.fn();
   const prepare = vi.fn((sql: string) => {
-    if (sql === "SELECT id FROM beta_release WHERE id = 1") return { first };
+    if (
+      sql ===
+      "SELECT b.id FROM beta_release b JOIN beta_receipt_release r ON r.id = b.id WHERE b.id = 1"
+    )
+      return { first };
     if (sql.includes("FROM sessions")) return { bind: () => ({ first: find }) };
     if (sql.includes("INSERT INTO new_guests")) return { bind: () => ({ run: insert }) };
     throw Error("Unexpected DB access");
@@ -214,6 +221,44 @@ it("復帰用予備枠もβのCookieだけを対象とし、重複、旧タブ�
   expect(find).not.toHaveBeenCalled();
   expect((await beta.fetch(resume(`${old}; ${current}`), env, ctx)).status).toBe(401);
   expect(find).toHaveBeenCalledOnce();
+});
+
+it("requires the receipt migration for beta API and cron, not trial or 0026 alone", async () => {
+  for (const through of [24, 26, "partial", 27] as const) {
+    using db = new DatabaseSync(":memory:");
+    migrate(db, through === "partial" ? 26 : through);
+    if (through === "partial") {
+      const migration = readFileSync("worker/accounts/resume-receipts.sql", "utf8");
+      const marker = "INSERT INTO beta_receipt_release (id) VALUES (1);";
+      const position = migration.lastIndexOf(marker);
+      expect(position).toBeGreaterThan(0);
+      expect(migration.slice(position).trim()).toBe(marker);
+      db.exec(migration.slice(0, position));
+      expect(db.prepare("SELECT id FROM beta_release").get()?.id).toBe(1);
+    }
+    const adapter = sqlite(db);
+    const { env, ctx } = fixture();
+    env.DB = {
+      prepare(sql: string) {
+        return {
+          ...adapter.prepare(sql),
+          async first() {
+            const row = db.prepare(sql).get();
+            return row ? { ...row } : null;
+          },
+        };
+      },
+    } as unknown as D1Database;
+    vi.mocked(nextRecoveryBatch).mockResolvedValue([]);
+    const response = await beta.fetch(request("/api/beta/health"), env, ctx);
+    expect(response.status, `migration ${through}`).toBe(through === 27 ? 200 : 503);
+    if (through === 27)
+      await expect(beta.scheduled({} as ScheduledController, env, ctx)).resolves.toBeUndefined();
+    else
+      await expect(beta.scheduled({} as ScheduledController, env, ctx)).rejects.toThrow(
+        /^Beta database unavailable$/,
+      );
+  }
 });
 
 it("専用DBでなければAPIも巡回も止める。識別照会の障害も同様", async () => {

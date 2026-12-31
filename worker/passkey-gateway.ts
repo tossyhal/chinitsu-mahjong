@@ -32,7 +32,7 @@ import {
   registerPasskey,
 } from "./accounts/passkeys.ts";
 import { currentSeat } from "./accounts/seats.ts";
-import type { DeletionCommand } from "./table/room.ts";
+import { deletionRequest, loginRequest, type DeletionCommand } from "./table/ingress.ts";
 import { command, passkeyOrigin, reply, sessionView, type TableContext } from "./gateway.ts";
 
 const rpID = new URL(passkeyOrigin).hostname;
@@ -247,13 +247,7 @@ export async function pendingDeletion(
   if (!seat?.confirmed || seat.roomId !== roomId) return reply(409);
   const { reservationId } = seat;
   const table = ctx.exports.GameTable.getByName(roomId);
-  const submit = (action: DeletionCommand) =>
-    table.fetch(
-      new Request("https://table.invalid/deletion", {
-        method: "POST",
-        body: JSON.stringify(action),
-      }),
-    );
+  const submit = (action: DeletionCommand) => table.fetch(deletionRequest(action));
   if (start) {
     const keys = await deletionKeys(db, guest, reservationId, Date.now());
     if (!keys.length) return reply(409);
@@ -346,12 +340,7 @@ export async function passkey(
     const pending = await prepareSeatLogin(db, guest, key, newCounter, seat, Date.now());
     if (!pending) return reply(409);
     const table = ctx.exports.GameTable.getByName(seat.roomId);
-    const response = await table.fetch(
-      new Request("https://table.invalid/login", {
-        method: "POST",
-        body: JSON.stringify(pending.login),
-      }),
-    );
+    const response = await table.fetch(loginRequest(pending.login));
     if (!response.ok) return reply(response.status);
     const current = await authenticateGuest(db, pending.cookie.split(";", 1)[0], Date.now());
     if (!current || current.sessionId !== pending.login.sessionId) return reply(409);

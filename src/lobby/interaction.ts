@@ -88,12 +88,21 @@ export const initialInteraction: LobbyState = {
   management: null,
 };
 
-const segmenter = new Intl.Segmenter("ja", { granularity: "grapheme" });
+const segmenter =
+  typeof Intl.Segmenter === "function"
+    ? new Intl.Segmenter("ja", { granularity: "grapheme" })
+    : undefined;
 
 export function validNickname(name: string): boolean {
   if (!/[^\p{White_Space}\p{Default_Ignorable_Code_Point}\p{Mark}]/u.test(name)) return false;
   if (/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]|(?!\p{Join_Control})\p{Cf}/u.test(name)) return false;
-  return Array.from(segmenter.segment(name)).length <= 12;
+  // Non-ASCII grapheme counts are left to the server when segmentation is unavailable.
+  if (!segmenter) return !/^[\x20-\x7e]{13,}$/.test(name);
+  let count = 0;
+  for (const _ of segmenter.segment(name)) {
+    if (++count > 12) return false;
+  }
+  return true;
 }
 
 export function roomKey(room: RoomView | null): string {
