@@ -61,6 +61,13 @@ CREATE TABLE resume_receipts (
     )
 ) WITHOUT ROWID;
 
+CREATE TABLE absence_observations (
+    reservation_id TEXT PRIMARY KEY NOT NULL REFERENCES seat_reservations (reservation_id) ON DELETE CASCADE,
+    match_id TEXT CHECK (match_id IS NULL OR (typeof(match_id) = 'text' AND length(match_id) > 0)),
+    generation INTEGER NOT NULL CHECK (typeof(generation) = 'integer' AND generation BETWEEN 0 AND 9007199254740991),
+    observed_at INTEGER NOT NULL CHECK (typeof(observed_at) = 'integer' AND observed_at BETWEEN 0 AND 9007199254740991)
+) WITHOUT ROWID;
+
 CREATE TABLE beta_receipt_release (id INTEGER PRIMARY KEY CHECK (id = 1));
 CREATE TRIGGER beta_receipt_release_no_delete BEFORE DELETE ON beta_receipt_release
 BEGIN

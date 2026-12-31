@@ -45,7 +45,7 @@ impl.Bind(ref.component("gateway").operation("admit")) {
 }
 
 impl.Bind(ref.component("accounts")) {
-    owns = [impl.glob("worker/accounts/beta-capacity.sql"), impl.glob("worker/accounts/usage-guard.sql"), impl.glob("worker/accounts/beta-release.sql"), impl.glob("worker/accounts/resume-receipts.sql"), impl.glob("worker/accounts/resume-receipts.ts")]
+    owns = [impl.glob("worker/accounts/beta-capacity.sql"), impl.glob("worker/accounts/usage-guard.sql"), impl.glob("worker/accounts/beta-release.sql"), impl.glob("worker/accounts/resume-receipts.sql"), impl.glob("worker/accounts/resume-receipts.ts"), impl.glob("worker/accounts/absence-observations.ts")]
     code = [
         impl.file("worker/accounts/beta-capacity.sql", "ゲストと待機室の新設件数を、各作成と同じSQL文でUTC日ごとに計上する。")
         impl.file("worker/accounts/usage-guard.sql", "停止中と監視失効時は新規ゲスト・部屋作成・開始・再戦同意を書き込み時に拒否する。")
@@ -56,10 +56,13 @@ impl.Bind(ref.component("accounts")) {
         impl.symbol("readDecisiveResume", "worker/accounts/resume-receipts.ts")
         impl.symbol("readResumeWindow", "worker/accounts/resume-receipts.ts")
         impl.symbol("advanceResumeWindow", "worker/accounts/resume-receipts.ts")
+        impl.symbol("recordAbsences", "worker/accounts/absence-observations.ts")
+        impl.symbol("readAbsences", "worker/accounts/absence-observations.ts")
         impl.symbol("recordUsage", "worker/accounts/trial-budget.ts")
     ]
     verified_by = [
         impl.file("worker/accounts/resume-receipts.test.ts", "Verify SQLite authorization, versioned window races, exact decisive compare-and-set, both-missing fencing, retry, failure and seat release.")
+        impl.file("worker/accounts/absence-observations.test.ts", "Check atomic observations, stale writes, failures and seat release in SQLite.")
     ]
 }
 
@@ -74,6 +77,7 @@ impl.Bind(ref.requirement("t22")) {
         impl.file("worker/accounts/beta-release.test.ts", "移行の順序・初期状態、日替わりと手動再開、既存対戦の継続を検査する。")
         impl.file("worker/accounts/usage-guard.test.ts", "監視の停止が新規受付と再戦同意を拒否し、既存卓の復帰・次局・精算・解放を妨げないことを確認する。")
         impl.file("worker/accounts/resume-receipts.test.ts", "Keep admitted receipts and fenced decisions retryable through independent SQLite failures.")
+        impl.file("worker/accounts/absence-observations.test.ts", "Surface observation read and write failures and retain committed values.")
         impl.file("worker/abuse.test.ts", "復帰用の頻度制限が故障したときは本人確認に進む。")
     ]
 }

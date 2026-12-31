@@ -83,7 +83,11 @@ impl.Bind(ref.requirement("t17")) {
 }
 
 impl.Bind(ref.requirement("t23")) {
-    verified_by = [impl.file("worker/accounts/resume-receipts.test.ts", "Fence each candidate disconnect against delayed registration for its seat and generation.")]
+    verified_by = [
+        impl.file("worker/accounts/resume-receipts.test.ts", "Fence each candidate disconnect against delayed registration for its seat and generation.")
+        impl.file("worker/accounts/absence-observations.test.ts", "Retain the earliest observation for each recorded seat generation.")
+    ]
+    unverified = [impl.Gap { reason = "DO validation and recovery using these observations are not tested here." }]
 }
 
 impl.Bind(ref.requirement("t22")) {

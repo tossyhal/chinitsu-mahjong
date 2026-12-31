@@ -500,6 +500,9 @@
         "worker/abuse.test.ts": {
           "content_hash": "c41d7a0479961bd750a9ee6ba31db23e4a71029b91f7bdb1677ce59e1db387c1"
         },
+        "worker/accounts/absence-observations.test.ts": {
+          "content_hash": "89c61ff47e9867f51b67943cfd86123ddd296fd9c6f361cc0198252fd2c8e9b1"
+        },
         "worker/accounts/admission.test.ts": {
           "content_hash": "1095be89eb8d73d67113e40284caabd5a24a282e5fd087c088e2e3b32f67f60f"
         },
@@ -560,6 +563,9 @@
         },
         "tests/table.test.mjs": {
           "content_hash": "150ff2fa5075dc34b83f4b5fa2ba2dca021b3812d5601c3f96ad3a332fba761c"
+        },
+        "worker/accounts/absence-observations.test.ts": {
+          "content_hash": "89c61ff47e9867f51b67943cfd86123ddd296fd9c6f361cc0198252fd2c8e9b1"
         },
         "worker/accounts/invalid.test.ts": {
           "content_hash": "5247253c789327e1fdf0bb8c0a450abaaf1a650fc59c94a2c7a50b0a1fa8fb9f"
@@ -711,6 +717,14 @@
     },
     "component.accounts": {
       "signatures": {
+        "worker::accounts::absence-observations::readAbsences": {
+          "file": "worker/accounts/absence-observations.ts",
+          "signature_hash": "a70ccfce1375939fe4a6dba4fc12e2284c8d0d202bd8533b474df0fc3d0534ef"
+        },
+        "worker::accounts::absence-observations::recordAbsences": {
+          "file": "worker/accounts/absence-observations.ts",
+          "signature_hash": "7bcf3570d14c6621f2b94207bb551f0c6e0b10219163cb1edc4dab5312f631c6"
+        },
         "worker::accounts::admission::admitStart": {
           "file": "worker/accounts/admission.ts",
           "signature_hash": "5917f1f22a2f17f79815f8cd61f32a5928b249fcca1d7458bc92540ab1f3e59d"
@@ -818,6 +832,9 @@
         },
         "tests/table.test.mjs": {
           "content_hash": "150ff2fa5075dc34b83f4b5fa2ba2dca021b3812d5601c3f96ad3a332fba761c"
+        },
+        "worker/accounts/absence-observations.test.ts": {
+          "content_hash": "89c61ff47e9867f51b67943cfd86123ddd296fd9c6f361cc0198252fd2c8e9b1"
         },
         "worker/accounts/beta-capacity.test.ts": {
           "content_hash": "7b01c7646681c5a139c250b71d96e2b91458caf75025a60614f981a9b7897293"
