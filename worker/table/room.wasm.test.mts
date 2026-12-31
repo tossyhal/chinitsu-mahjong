@@ -215,6 +215,11 @@ function fixture(t: TestContext, beta: boolean | "restricted" = false) {
     afterDecisiveRead: null as (() => Promise<void>) | null,
     afterFence: null as (() => Promise<void>) | null,
     receiptStatements: 0,
+    absenceReads: 0,
+    absenceWrites: 0,
+    absenceReadError: false,
+    absenceWriteError: false,
+    loseAbsenceResponse: false,
     acceptError: false,
     attachmentError: false,
     includeClosed: false,
@@ -402,7 +407,11 @@ function fixture(t: TestContext, beta: boolean | "restricted" = false) {
       const gate = receipt && sql.includes("FROM sessions s JOIN players");
       const fence = receipt && !gate && /\b(?:INSERT|UPDATE)\b/i.test(sql);
       const read = receipt && !gate && !fence;
+      const absenceWrite = sql.includes("INSERT INTO absence_observations");
+      const absenceRead = !absenceWrite && sql.includes("absence_observations");
       if (receipt) faults.receiptStatements++;
+      if (absenceWrite) faults.absenceWrites++;
+      if (absenceRead) faults.absenceReads++;
       return {
         bind(...values: Parameters<ReturnType<typeof realDb.prepare>["bind"]>) {
           const bound = statement.bind(...values);
@@ -413,9 +422,11 @@ function fixture(t: TestContext, beta: boolean | "restricted" = false) {
                 faults.resultWrites++;
                 if (faults.resultError) throw Error("synthetic result failure");
               }
+              if (absenceRead && faults.absenceReadError) throw Error("absence unavailable");
               return bound.all();
             },
             async first<T>() {
+              if (absenceWrite && faults.absenceWriteError) throw Error("absence unavailable");
               if (
                 (receipt && faults.receiptError) ||
                 (gate && faults.gateError) ||
@@ -424,6 +435,7 @@ function fixture(t: TestContext, beta: boolean | "restricted" = false) {
               )
                 throw Error("receipt unavailable");
               const row = await bound.first<T>();
+              if (absenceWrite && faults.loseAbsenceResponse) throw Error("absence response lost");
               if (read && faults.afterDecisiveRead) {
                 const afterRead = faults.afterDecisiveRead;
                 faults.afterDecisiveRead = null;
@@ -2909,15 +2921,15 @@ test("T11/T22: failed socket confirmation preserves pending recovery", async (t)
           assert.equal((await f.recreate().fetch(f.recover(peer))).status, 204);
           assert.deepEqual(f.saved().clock.connections[seat], {
             generation: 2,
-            disconnectedAt: 600,
+            disconnectedAt: 500,
             failedResume: true,
           });
-          f.advance(60_600);
+          f.advance(60_500);
           await assert.rejects(f.recreate().alarm(), /synthetic cleanup failure/);
           assert.deepEqual(f.saved().clock.result, {
             kind: "invalid",
             reason: "serviceFailure",
-            at: 60_600,
+            at: 60_500,
           });
           assert.equal(finalizations, 0);
           assert.equal(
@@ -2996,4 +3008,267 @@ test("T11/T22: an already completed match keeps its result", async (t) => {
   assert.equal((await f.table.fetch(f.request("A"))).status, 200);
   assert.deepEqual(f.saved(), finished);
   assert.equal(f.transactionCount(), 0);
+});
+
+const absenceCases = (["public", "restricted"] as const).flatMap((mode) =>
+  (["A", "B"] as const).map((seat) => ({
+    mode,
+    seat,
+    peer: seat === "A" ? ("B" as const) : ("A" as const),
+    name: `${mode}, ${seat}`,
+  })),
+);
+type AbsenceCase = (typeof absenceCases)[number];
+
+// 500での切断は起きたが、卓の保存に失敗して巡回もまだ来ていない状態を作る。
+async function lostClose(t: TestContext, { mode, seat, peer }: AbsenceCase) {
+  const f = fixture(t, mode === "public" ? true : mode);
+  f.hand.clock.decision = { ...f.hand.clock.decision!, openedAt: 11_000, deadline: 71_000 };
+  f.saveHand(f.hand);
+  const other = f.socket(peer);
+  const ws = f.socket(seat);
+  f.advance(500);
+  f.faults.allWrites = true;
+  ws.close();
+  await assert.rejects(f.table.webSocketClose(ws), /synthetic transaction failure/);
+  assert.equal(f.saved().clock.connections[seat].disconnectedAt, null);
+  f.faults.allWrites = false;
+  return { ...f, other };
+}
+type AbsenceFixture = Awaited<ReturnType<typeof lostClose>>;
+
+async function settleAt(f: AbsenceFixture, at: number, run: () => Promise<unknown>) {
+  f.advance(at);
+  try {
+    await run();
+  } catch (error) {
+    assert.match(String(error), /synthetic cleanup failure/);
+  }
+}
+
+function assertResult(f: AbsenceFixture, result: Hand["clock"]["result"]) {
+  assert.deepEqual(f.saved().clock.result, result);
+  const losses = result?.kind === "disconnect" ? 1 : 0;
+  assert.equal(finalizations, losses);
+  assert.equal(f.accountDb!.prepare("SELECT count(*) AS n FROM result_receipts").get()!.n, losses);
+}
+const interrupted = (at: number) => ({ kind: "invalid", reason: "serviceFailure", at }) as const;
+
+test("T11/T22/T23: a close lost by the table keeps its first observed time", async (t) => {
+  for (const item of absenceCases) {
+    const { seat, peer } = item;
+    for (const patrol of [false, true]) {
+      await t.test(`${item.name}, patrol ${patrol}`, async (t) => {
+        const prepare = async () => {
+          finalizations = 0;
+          const f = await lostClose(t, item);
+          if (patrol) {
+            f.advance(900);
+            assert.equal((await f.recreate().fetch(f.recover(peer))).status, 204);
+            assert.equal(f.saved().clock.connections[seat].disconnectedAt, 500);
+          }
+          return f;
+        };
+        await t.test("resume before the deadline", async () => {
+          const f = await prepare();
+          f.advance(59_000);
+          assert.equal((await f.recreate().fetch(f.request(seat))).status, 200);
+          assert.equal(f.saved().clock.connections[seat].disconnectedAt, null);
+          assertResult(f, null);
+        });
+        await t.test("resume after the deadline", async () => {
+          const f = await prepare();
+          await settleAt(f, 60_600, () => f.recreate().fetch(f.request(seat)));
+          assertResult(f, { kind: "disconnect", loser: seat, at: 60_500 });
+        });
+        await t.test("deadline", async () => {
+          const f = await prepare();
+          await settleAt(f, 60_500, () => f.recreate().alarm());
+          assertResult(f, { kind: "disconnect", loser: seat, at: 60_500 });
+        });
+      });
+    }
+  }
+});
+
+test("T11/T22/T23: a peer close is judged against the corrected deadline", async (t) => {
+  for (const item of absenceCases) {
+    const { seat } = item;
+    for (const at of [60_499, 60_500, 60_501]) {
+      await t.test(`${item.name}, ${at}`, async (t) => {
+        const f = await lostClose(t, item);
+        f.other.close();
+        await settleAt(f, at, () => f.recreate().webSocketClose(f.other));
+        if (at < 60_500) {
+          assertResult(f, null);
+          await settleAt(f, 70_499, () => f.recreate().alarm());
+          assertResult(f, { kind: "invalid", reason: "bothMissing", at: 70_499 });
+        } else assertResult(f, { kind: "disconnect", loser: seat, at: 60_500 });
+      });
+    }
+    await t.test(`${item.name}, peer found by patrol`, async (t) => {
+      const f = await lostClose(t, item);
+      f.other.close();
+      await settleAt(f, 60_501, () => f.recreate().alarm());
+      assert.equal(f.saved().clock.result?.kind, "invalid");
+      assert.equal(finalizations, 0);
+    });
+  }
+});
+
+test("T11/T22/T23: a receipt accepted against another clock voids the match", async (t) => {
+  for (const item of absenceCases) {
+    const { seat, peer } = item;
+    for (const first of [500, 850]) {
+      await t.test(`${item.name}, ${first}`, async (t) => {
+        const f = await lostClose(t, item);
+        const { playerId, reservationId } = f.member(seat);
+        f.accountDb!.prepare("UPDATE absence_observations SET observed_at = ?").run(first);
+        const hand = f.saved();
+        hand.clock.connections[seat].disconnectedAt = 900;
+        f.saveHand(hand);
+        assert.equal(
+          await admitReceipt(sqlite(f.accountDb!), {
+            playerId,
+            reservationId,
+            roomId: "room",
+            seat,
+            matchId: "match",
+            generation: 1,
+            sessionId: `session-${seat}`,
+            sessionGeneration: 1,
+            disconnectedAt: 900,
+            receivedAt: 60_600,
+          }),
+          true,
+        );
+        await settleAt(f, 60_700, () => f.recreate().fetch(f.recover(peer)));
+        assertResult(f, interrupted(Math.min(first + 60_000, 60_700)));
+      });
+    }
+  }
+});
+
+test("T11/T22/T23: an accepted resume survives consecutive table save failures", async (t) => {
+  for (const item of absenceCases) {
+    const { seat } = item;
+    await t.test(item.name, async (t) => {
+      const f = await lostClose(t, item);
+      f.advance(59_000);
+      f.faults.allWrites = true;
+      assert.equal((await f.recreate().fetch(f.request(seat))).status, 503);
+      f.faults.allWrites = false;
+      const receipt = f
+        .accountDb!.prepare("SELECT disconnected_at, received_at FROM resume_receipts")
+        .get()!;
+      assert.deepEqual({ ...receipt }, { disconnected_at: 500, received_at: 59_000 });
+      await settleAt(f, 61_000, () => f.recreate().alarm());
+      assertResult(f, interrupted(60_500));
+    });
+  }
+});
+
+test("T11/T22/T23: an unavailable absence store never decides a loss early", async (t) => {
+  for (const item of absenceCases) {
+    const { mode, seat, peer } = item;
+    await t.test(`${item.name}, lost response`, async (t) => {
+      const f = fixture(t, mode === "public" ? true : mode);
+      f.socket(peer);
+      const ws = f.socket(seat);
+      f.advance(500);
+      f.faults.loseAbsenceResponse = true;
+      f.faults.allWrites = true;
+      ws.close();
+      await assert.rejects(f.table.webSocketClose(ws), /synthetic transaction failure/);
+      f.faults.allWrites = false;
+      f.advance(900);
+      assert.equal((await f.recreate().fetch(f.recover(peer))).status, 204);
+      assert.equal(f.saved().clock.connections[seat].disconnectedAt, 500);
+    });
+    await t.test(`${item.name}, failed write`, async (t) => {
+      const f = fixture(t, mode === "public" ? true : mode);
+      f.socket(peer);
+      const ws = f.socket(seat);
+      f.advance(500);
+      f.faults.absenceWriteError = true;
+      ws.close();
+      await f.table.webSocketClose(ws);
+      assert.equal(f.saved().clock.connections[seat].disconnectedAt, 500);
+    });
+    await t.test(`${item.name}, failed read`, async (t) => {
+      const f = await lostClose(t, item);
+      f.faults.absenceReadError = true;
+      f.advance(900);
+      assert.equal((await f.recreate().fetch(f.recover(peer))).status, 204);
+      assert.equal(f.saved().clock.connections[seat].disconnectedAt, 900);
+      f.advance(59_000);
+      assert.equal((await f.recreate().fetch(f.request(seat))).status, 503);
+      f.advance(60_900);
+      await assert.rejects(f.recreate().alarm(), /Unchecked disconnect time/);
+      assertResult(f, null);
+      f.faults.absenceReadError = false;
+      await settleAt(f, 61_000, () => f.recreate().alarm());
+      assertResult(f, { kind: "disconnect", loser: seat, at: 60_500 });
+    });
+  }
+});
+
+test("T22/T29: absence evidence is read once per disconnect and never while both seats are connected", async (t) => {
+  for (const item of absenceCases) {
+    const { mode, seat, peer } = item;
+    await t.test(item.name, async (t) => {
+      const f = fixture(t, mode === "public" ? true : mode);
+      const other = f.socket(peer);
+      const ws = f.socket(seat);
+      f.advance(500);
+      for (let i = 0; i < 3; i++) await f.table.webSocketMessage(other, "{}");
+      const { faults } = f;
+      assert.deepEqual(
+        [faults.absenceReads, faults.absenceWrites, faults.receiptStatements],
+        [0, 0, 0],
+      );
+      ws.close();
+      await f.table.webSocketClose(ws);
+      f.advance(600);
+      for (let i = 0; i < 3; i++) await f.table.webSocketMessage(other, "{}");
+      assert.deepEqual(
+        [faults.absenceReads, faults.absenceWrites, faults.receiptStatements],
+        [1, 1, 0],
+      );
+    });
+  }
+});
+
+test("T11/T22/T23: a corrected clock decides a crossed resume that the table could not save", async (t) => {
+  for (const item of absenceCases) {
+    const { seat, peer } = item;
+    for (const patrol of [false, true]) {
+      for (const times of [[59_000], [59_000, 60_600]]) {
+        await t.test(`${item.name}, patrol ${patrol}, ${times.join("/")}`, async (t) => {
+          const f = await lostClose(t, item);
+          if (patrol) {
+            f.advance(900);
+            assert.equal((await f.recreate().fetch(f.recover(peer))).status, 204);
+          }
+          f.advance(55_100);
+          f.other.close();
+          await f.recreate().webSocketClose(f.other);
+          assert.equal(f.saved().clock.connections[seat].disconnectedAt, 500);
+          assert.equal(f.saved().clock.connections[peer].disconnectedAt, 55_100);
+          f.faults.allWrites = true;
+          for (const at of times) {
+            f.advance(at);
+            assert.equal((await f.recreate().fetch(f.request(peer))).status, 503);
+          }
+          f.faults.allWrites = false;
+          await settleAt(f, 60_701, () => f.recreate().fetch(f.request(peer)));
+          assertResult(f, {
+            kind: "disconnect",
+            loser: seat,
+            at: times.length === 2 ? 60_600 : 60_701,
+          });
+        });
+      }
+    }
+  }
 });

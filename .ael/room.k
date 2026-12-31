@@ -26,7 +26,7 @@ impl.Bind(ref.component("gateway").operation("admit")) {
 impl.Bind(ref.component("table")) {
     owns = [impl.glob("worker/table/room.ts"), impl.glob("worker/table/transport.ts"), impl.glob("worker/table/ingress.ts"), impl.glob("worker/table/completion.ts"), impl.glob("worker/table/delivery.ts")]
     code = [
-        impl.file("worker/table/room.ts", "SQLite-backed DO で待機と現局を保存し、認証済み接続・操作・Alarm を直列処理する。 Enforce socket limits before storage and discard stale events before window updates. Eligible beta resumes commit an authenticated receipt before table changes; provisional disconnect losses are fenced before saving. Compare and seal critical resume windows before later inputs or clock changes. Replay an earlier decisive resume or held presence event before later inputs.")
+        impl.file("worker/table/room.ts", "SQLite-backed DO で待機と現局を保存し、認証済み接続・操作・Alarm を直列処理する。 Enforce socket limits before storage and discard stale events before window updates. Eligible beta resumes commit an authenticated receipt before table changes; provisional disconnect losses are fenced before saving. Compare and seal critical resume windows before later inputs or clock changes. Replay an earlier decisive resume or held presence event before later inputs. Start recording absences in D1 before saving the table, correct later saved times from D1 before any loss, and interrupt without a loss when the order cannot be proven.")
         impl.symbol("completeMatch", "worker/table/completion.ts")
         impl.symbol("ensureCleanupAlarm", "worker/table/completion.ts")
         impl.symbol("deliveryTarget", "worker/table/delivery.ts")
@@ -55,7 +55,7 @@ impl.Bind(ref.component("table").operation("presence_changed")) {
     code = [impl.file("worker/table/room.ts", "復帰保存後に現世代の接続がなければ、受け入れ失敗時・巡回・切断通知・Alarm・再接続・ログイン時に照合する。")]
     verified_by = [
         impl.file("tests/table.test.mjs", "一時環境で復帰保存後に同期応答を失わせ、旧世代に操作権を戻さず接続状態を復旧する。")
-        impl.file("worker/table/room.wasm.test.mts", "Check beta resume admission, synchronous confirmation, held close and alarm events, decisive resumes and disconnect loss fencing. Test both-seat window CAS races, stale admission rejection and original event-time ordering. Restore the original both-missing start before later inputs when confirmation fails; retain the saved generation.")
+        impl.file("worker/table/room.wasm.test.mts", "Check beta resume admission, synchronous confirmation, held close and alarm events, decisive resumes and disconnect loss fencing. Test both-seat window CAS races, stale admission rejection and original event-time ordering. Restore the original both-missing start before later inputs when confirmation fails; retain the saved generation. Correct absence times lost by failed saves, retry unavailable observations, and interrupt on contradictory receipts or unproven peer presence.")
     ]
 }
 

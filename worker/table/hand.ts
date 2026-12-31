@@ -439,6 +439,17 @@ export function createHandFlow(
     return true;
   }
 
+  /** 切断の経過を立証できない対戦を、敗北を記録せずに終える。 */
+  async function interrupt(saved: Hand, at: number) {
+    const hand = { ...saved };
+    delete hand.pendingPresence;
+    await stop(hand, {
+      ...hand.clock,
+      decision: null,
+      result: { kind: "invalid", reason: "serviceFailure", at },
+    });
+  }
+
   async function resolveHeld(hand: Hand, at: number) {
     if (!unpresented(hand)) return "ignored" as const;
     const step = adjudicate(hand.clock, at, { type: "alarm" });
@@ -636,5 +647,16 @@ export function createHandFlow(
     if (saved.clock.result && step.kind === "timeout") return "ended" as const;
     return result === "ended" || result === "held" ? result : applied;
   }
-  return { start, receive, presence, alarm, recover, resolveHeld, resolveLoginHold, view, outcome };
+  return {
+    start,
+    receive,
+    presence,
+    alarm,
+    recover,
+    interrupt,
+    resolveHeld,
+    resolveLoginHold,
+    view,
+    outcome,
+  };
 }

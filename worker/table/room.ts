@@ -18,6 +18,11 @@ import {
   resolveDisconnect,
 } from "../accounts/resume-receipts.ts";
 import {
+  contradictsReceipts,
+  readAbsences,
+  recordAbsences,
+} from "../accounts/absence-observations.ts";
+import {
   activeSeatSession,
   commitSeatLogin,
   reconcileSeatLogin,
@@ -73,6 +78,11 @@ function windowPeer(seat: WindowSeat) {
   };
 }
 
+function absenceKey({ matchId, connections }: Hand["clock"], seat: Seat) {
+  const { generation, disconnectedAt } = connections[seat];
+  return `${matchId}:${generation}:${disconnectedAt}`;
+}
+
 function handGeneration(hand: Hand | null, room: Room, seat: Seat) {
   return hand?.clock.connections[seat].generation ?? room.generations[seat];
 }
@@ -126,6 +136,9 @@ export class GameTable extends DurableObject<{ DB: D1Database; CHINITSU_BETA?: s
     },
   );
 
+  // D1の記録と照合し終えた切断。卓を再起動すると照合し直す。
+  private checkedAbsences: Partial<Record<Seat, string>> = {};
+
   private beta() {
     return this.env.CHINITSU_BETA === "public" || this.env.CHINITSU_BETA === "restricted";
   }
@@ -164,6 +177,12 @@ export class GameTable extends DurableObject<{ DB: D1Database; CHINITSU_BETA?: s
       !other.resumePending
     )
       await this.savePresenceHold(saved, { kind: "alarm", at: end.at });
+    // 復帰の確定に失敗した席は敗北しない。それ以外は照合前に敗北を確定しない。
+    if (
+      !connection.failedResume &&
+      this.checkedAbsences[end.loser] !== absenceKey(hand.clock, end.loser)
+    )
+      throw Error("Unchecked disconnect time");
     const result = await resolveDisconnect(this.env.DB, {
       playerId: member.playerId,
       reservationId: member.reservationId,
@@ -302,7 +321,14 @@ export class GameTable extends DurableObject<{ DB: D1Database; CHINITSU_BETA?: s
     return true;
   }
 
-  private async preparePresence(at: number, socket = false, saved = this.store.load()) {
+  private async preparePresence(
+    at: number,
+    socket = false,
+    stored = this.store.load(),
+    closing?: Seat,
+  ) {
+    const saved = await this.correctAbsences(stored, at, socket, closing);
+    if (saved === "ended") return { hand: stored, prior: true as const };
     const prior = await this.priorPresence(saved, at, socket);
     if (prior) return { hand: saved, prior };
     const hand = await this.restorePendingResumes(saved);
@@ -310,6 +336,140 @@ export class GameTable extends DurableObject<{ DB: D1Database; CHINITSU_BETA?: s
       hand,
       prior: hand === saved ? false : await this.priorPresence(hand, at, socket),
     };
+  }
+
+  private connected(seat: Seat, generation: number) {
+    return this.ctx
+      .getWebSockets(seat)
+      .some((ws) => ws.readyState === WebSocket.OPEN && attachment(ws)?.generation === generation);
+  }
+
+  private absenceSeat(room: Room | undefined, seat: Seat, generation: number) {
+    const member = room?.lobby.members[seat];
+    if (!member) throw Error("Missing absence seat");
+    return { seat, generation, playerId: member.playerId, reservationId: member.reservationId };
+  }
+
+  // 卓の保存に失敗すると出力ゲートがD1への送信も止め得るため、保存より先に送信を始める。
+  private async withAbsence<T>(
+    hand: Hand,
+    seat: Seat,
+    at: number,
+    save: () => Promise<T>,
+  ): Promise<T> {
+    if (!this.beta()) return save();
+    const room = this.room();
+    const { matchId, connections } = hand.clock;
+    const recording = recordAbsences(this.env.DB, {
+      roomId: room?.lobby.roomId ?? "",
+      matchId,
+      observations: [
+        { ...this.absenceSeat(room, seat, connections[seat].generation), observedAt: at },
+      ],
+    }).then(
+      () => {},
+      () => console.warn("Absence observation unavailable"),
+    );
+    try {
+      return await save();
+    } catch (error) {
+      await recording;
+      throw error;
+    }
+  }
+
+  // 卓に保存できなかった切断時刻をD1の記録で補う。両席の接続中はD1を読まない。
+  private async correctAbsences(
+    hand: Hand | null,
+    at: number,
+    socket: boolean,
+    closing?: Seat,
+  ): Promise<Hand | null | "ended"> {
+    if (!this.beta() || !hand || hand.clock.result) return hand;
+    const { matchId, connections } = hand.clock;
+    const pending = hand.pendingPresence;
+    const absent = seats.filter(
+      (seat) =>
+        seat !== closing &&
+        (connections[seat].disconnectedAt !== null ||
+          !this.connected(seat, connections[seat].generation)),
+    );
+    const unchecked = absent.filter(
+      (seat) =>
+        typeof connections[seat].resumePending !== "object" &&
+        (!pending || connections[seat].disconnectedAt !== null) &&
+        this.checkedAbsences[seat] !== absenceKey(hand.clock, seat),
+    );
+    if (!unchecked.length) return hand;
+    const room = this.room();
+    const roomId = room?.lobby.roomId ?? "";
+    let times: Awaited<ReturnType<typeof readAbsences>>;
+    try {
+      times = await readAbsences(this.env.DB, {
+        roomId,
+        matchId,
+        seats: unchecked.map((seat) => this.absenceSeat(room, seat, connections[seat].generation)),
+      });
+    } catch (error) {
+      // 片側の不在は後の照合でも時刻を直せる。未照合のまま敗北は確定しない。
+      if (!socket && (pending || absent.length === 1)) return hand;
+      throw error;
+    }
+    const next = { ...connections };
+    for (const seat of unchecked) {
+      const { generation, disconnectedAt, resumePending, failedResume } = connections[seat];
+      const seen = times[seat];
+      if (seen === undefined || seen > at || (disconnectedAt !== null && disconnectedAt <= seen))
+        continue;
+      next[seat] = {
+        generation,
+        disconnectedAt: seen,
+        ...(resumePending || failedResume ? { failedResume: true as const } : {}),
+      };
+    }
+    let current = hand;
+    if (unchecked.some((seat) => next[seat] !== connections[seat])) {
+      current = { ...hand, clock: { ...hand.clock, connections: next } };
+      const absences = seats.map((seat) => {
+        const { disconnectedAt, resumePending } = next[seat];
+        return typeof resumePending === "object" ? resumePending.disconnectedAt : disconnectedAt;
+      });
+      const [a, b] = absences;
+      const due = Math.min(...absences.filter((time) => time !== null)) + 60_000;
+      if (pending?.kind === "alarm")
+        current.pendingPresence = { kind: "alarm", at: Math.min(pending.at, due) };
+      // 先の席の期限まで相手が接続していたか、別の時計で受け付けた復帰が有効だったかは
+      // 立証できない。敗北を記録せず、障害による無効とする。
+      if (
+        (a !== null && b !== null && Math.abs(a - b) >= 60_000) ||
+        (await contradictsReceipts(this.env.DB, {
+          matchId,
+          seats: seats.map((seat) => ({
+            ...this.absenceSeat(room, seat, next[seat].generation),
+            disconnectedAt: next[seat].disconnectedAt,
+          })),
+        }))
+      ) {
+        await this.flow.interrupt(hand, Math.min(at, due));
+        const notice = await this.finish(hand);
+        if (!notice || notice.type === "pending" || notice.releaseUnconfirmed)
+          throw Error("Interrupted completion incomplete");
+        return "ended";
+      }
+    }
+    for (const seat of unchecked)
+      if (next[seat].disconnectedAt !== null)
+        this.checkedAbsences[seat] = absenceKey(current.clock, seat);
+    if (current !== hand) {
+      try {
+        await this.store.save(current);
+      } catch (error) {
+        // 復帰の受付は卓を保存できなくても、訂正した時刻でD1に残す。
+        if (socket) return current;
+        throw error;
+      }
+    }
+    return current;
   }
 
   private async savePresenceHold(
@@ -518,7 +678,10 @@ export class GameTable extends DurableObject<{ DB: D1Database; CHINITSU_BETA?: s
           continue;
         // 同期応答を失った場合、読み戻した世代だけを根拠に旧接続を失効させない。
         await this.ctx.storage.sync();
-        await this.flow.presence(hand, at, { seat, generation }, "missingSocket");
+        const missing = hand;
+        await this.withAbsence(missing, seat, at, () =>
+          this.flow.presence(missing, at, { seat, generation }, "missingSocket"),
+        );
         for (const ws of sockets) replace(ws);
       }
       hand = this.store.load()!;
@@ -842,13 +1005,18 @@ export class GameTable extends DurableObject<{ DB: D1Database; CHINITSU_BETA?: s
     return room;
   }
 
-  private async openSocket(access: TableAccess, at: number, window?: ResumeWindow) {
+  private async openSocket(
+    access: TableAccess,
+    at: number,
+    window?: ResumeWindow,
+    prepared?: Hand | null,
+  ) {
     const room = this.room();
     if (!room || (!window && (await this.expire(room, at)))) return blocked();
     const beta = this.beta();
     if (!beta && !(await activeSeatSession(this.env.DB, access, at))) return blocked(403);
     const { seat, previous, ...identity } = access;
-    const hand = this.store.load();
+    const hand = prepared === undefined ? this.store.load() : prepared;
     const current = handGeneration(hand, room, seat);
     if (
       !isCurrent(
@@ -1012,11 +1180,13 @@ export class GameTable extends DurableObject<{ DB: D1Database; CHINITSU_BETA?: s
       try {
         const route = tableRoute(request);
         let window: ResumeWindow | undefined;
+        let prepared: Hand | null | undefined;
         if (this.beta()) {
-          const { prior } = await this.preparePresence(at, route === "socket");
+          const { hand, prior } = await this.preparePresence(at, route === "socket");
           if (prior === true)
             return route === "recover" ? new Response(null, { status: 204 }) : blocked();
           if (prior) window = prior;
+          prepared = hand;
           if (route === "socket" && this.room()?.login) return blocked(503);
         }
         await this.reconcileLogin(at);
@@ -1027,6 +1197,7 @@ export class GameTable extends DurableObject<{ DB: D1Database; CHINITSU_BETA?: s
             JSON.parse(request.headers.get(tableAccessHeader)!),
             at,
             window,
+            prepared,
           );
         if (route === "recover") {
           await this.recover(await request.json<RecoveryReservation>(), at);
@@ -1140,25 +1311,39 @@ export class GameTable extends DurableObject<{ DB: D1Database; CHINITSU_BETA?: s
         )
           return;
       }
-      const prepared = beta ? await this.preparePresence(at, false, saved) : null;
-      if (prepared?.prior) return;
-      let hand = prepared?.hand ?? null;
-      const loginPending = !!beforeLogin?.login;
-      const room = await this.reconcileLogin(at, beforeLogin);
-      if (!beta || loginPending) hand = this.store.load();
-      if (!hand || hand.clock.result || !room) return;
-      const member = room.lobby.members[link.seat];
-      if (
-        hand.clock.connections[link.seat].generation !== link.generation ||
-        (member?.sessionGeneration !== undefined &&
-          member.sessionGeneration !== link.sessionGeneration)
-      )
-        return;
-      if (this.beta()) await this.holdClose(hand, at, link);
-      await this.reconcileSockets(hand, at, link);
-      await this.finish(hand);
+      const close = () => this.closeSeat(link, at, saved, beforeLogin);
+      if (beta && saved && beforeLogin && !saved.clock.result)
+        await this.withAbsence(saved, link.seat, at, close);
+      else await close();
     });
   }
+
+  private async closeSeat(
+    link: Attachment,
+    at: number,
+    saved: Hand | null,
+    beforeLogin: Room | undefined,
+  ) {
+    const beta = this.beta();
+    const prepared = beta ? await this.preparePresence(at, false, saved, link.seat) : null;
+    if (prepared?.prior) return;
+    let hand = prepared?.hand ?? null;
+    const loginPending = !!beforeLogin?.login;
+    const room = await this.reconcileLogin(at, beforeLogin);
+    if (!beta || loginPending) hand = this.store.load();
+    if (!hand || hand.clock.result || !room) return;
+    const member = room.lobby.members[link.seat];
+    if (
+      hand.clock.connections[link.seat].generation !== link.generation ||
+      (member?.sessionGeneration !== undefined &&
+        member.sessionGeneration !== link.sessionGeneration)
+    )
+      return;
+    if (beta) await this.holdClose(hand, at, link);
+    await this.reconcileSockets(hand, at, link);
+    await this.finish(hand);
+  }
+
   webSocketError(ws: WebSocket) {
     return this.webSocketClose(ws);
   }

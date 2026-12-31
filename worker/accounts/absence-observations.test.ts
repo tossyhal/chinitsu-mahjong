@@ -5,7 +5,12 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { migrate, sqlite } from "../../tests/account-fixtures.ts";
-import { type AbsenceObservation, readAbsences, recordAbsences } from "./absence-observations.ts";
+import {
+  type AbsenceObservation,
+  contradictsReceipts,
+  readAbsences,
+  recordAbsences,
+} from "./absence-observations.ts";
 
 const a: AbsenceObservation = {
   seat: "A",
@@ -516,4 +521,51 @@ test("each pair recording and read uses exactly one primary statement and leaves
   assert.deepEqual(await readAbsences(counted, query([seat(a), seat(b)])), { A: 55_100, B: 500 });
   assert.equal(prepared, 2);
   assert.deepEqual(db.prepare("SELECT * FROM resume_receipts").all(), receipts);
+});
+
+test("receipts contradict a corrected clock only when the same generation used another time", async () => {
+  const clock = (at: number | null, peer: number | null) => ({
+    matchId: "match",
+    seats: [
+      { ...seat(a), disconnectedAt: at },
+      { ...seat(b), disconnectedAt: peer },
+    ],
+  });
+  const own = "generation, disconnected_at, received_at";
+  const decisive =
+    "generation, window_version, decisive_generation, decisive_disconnected_at, decisive_received_at, decisive_peer_reservation_id, decisive_peer_generation, decisive_peer_disconnected_at, decisive_epoch";
+  const both =
+    "generation, window_version, both_generation, both_disconnected_at, both_peer_reservation_id, both_peer_generation, both_peer_disconnected_at";
+  for (const [columns, values, at, peer, expected] of [
+    [own, "3, 500, 900", 500, null, false],
+    [own, "3, 900, 1000", 500, null, true],
+    [own, "2, 900, 1000", 500, null, false],
+    [own, "3, NULL, 400", 500, null, false],
+    [own, "3, NULL, 600", 500, null, true],
+    [decisive, "3, 1, 3, 55000, 60000, 'reservation-b', 7, 500, 0", 55_000, 500, false],
+    [decisive, "3, 1, 3, 55000, 60000, 'reservation-b', 7, 500, 0", 54_000, 500, true],
+    [decisive, "3, 1, 3, 55000, 60000, 'reservation-b', 7, 500, 0", 55_000, 0, true],
+    [decisive, "3, 1, 2, 55000, 60000, 'reservation-b', 6, 500, 0", 0, 0, false],
+    [both, "3, 1, 3, 500, 'reservation-b', 7, 55000", 500, 55_000, false],
+    [both, "3, 1, 3, 500, 'reservation-b', 7, 55000", 400, 55_000, true],
+    [both, "3, 1, 3, 500, 'reservation-b', 7, 55000", 500, 54_000, true],
+  ] as const) {
+    const { db, store } = setup();
+    using _close = db;
+    assert.equal(await contradictsReceipts(store, clock(at, peer)), false);
+    db.exec(`INSERT INTO resume_receipts (reservation_id, match_id, ${columns})
+      VALUES ('reservation-a', 'match', ${values})`);
+    assert.equal(await contradictsReceipts(store, clock(at, peer)), expected, `${values} ${at}`);
+    const swapped = clock(at, peer);
+    swapped.seats.reverse();
+    assert.equal(await contradictsReceipts(store, swapped), expected);
+    assert.equal(
+      await contradictsReceipts(store, { ...clock(at, peer), matchId: "other-match" }),
+      true,
+    );
+  }
+  const { db, store } = setup();
+  using _close = db;
+  await assert.rejects(contradictsReceipts(store, { ...clock(1, 2), seats: [] }));
+  await assert.rejects(contradictsReceipts(store, clock(-1, null)));
 });

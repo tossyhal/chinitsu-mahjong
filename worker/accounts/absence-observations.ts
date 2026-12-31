@@ -200,3 +200,45 @@ export async function readAbsences(
   }
   return times;
 }
+
+/** 訂正後と異なる切断時刻で復帰を受け付けた、または敗北を判定した記録が残っているか。 */
+export async function contradictsReceipts(
+  db: AbsenceDatabase,
+  input: { matchId: string; seats: readonly (Seat & { disconnectedAt: number | null })[] },
+): Promise<boolean> {
+  if (!input || !identifier(input.matchId) || input.seats?.length !== 2)
+    throw Error("Invalid absence context");
+  checkSeats(input.seats);
+  const [a, b] = input.seats;
+  for (const { disconnectedAt } of input.seats)
+    if (disconnectedAt !== null && !integer(disconnectedAt)) throw Error("Invalid absence time");
+  const row = await db
+    .prepare(
+      `WITH clock(id, generation, at, peer_id, peer_generation, peer_at) AS
+         (VALUES (?2, ?3, ?4, ?5, ?6, ?7), (?5, ?6, ?7, ?2, ?3, ?4))
+       SELECT count(*) AS conflicts FROM clock c
+       JOIN resume_receipts x ON x.reservation_id = c.id
+       WHERE x.match_id <> ?1
+         OR (x.generation = c.generation AND (
+           (x.disconnected_at IS NOT NULL AND x.disconnected_at IS NOT c.at)
+           OR (x.disconnected_at IS NULL AND x.received_at > c.at)))
+         OR (x.decisive_generation = c.generation AND x.decisive_disconnected_at IS NOT c.at)
+         OR (x.both_generation = c.generation AND x.both_disconnected_at IS NOT c.at)
+         OR (x.decisive_peer_reservation_id = c.peer_id AND x.decisive_peer_generation = c.peer_generation
+           AND x.decisive_peer_disconnected_at IS NOT c.peer_at)
+         OR (x.both_peer_reservation_id = c.peer_id AND x.both_peer_generation = c.peer_generation
+           AND x.both_peer_disconnected_at IS NOT c.peer_at)`,
+    )
+    .bind(
+      input.matchId,
+      a.reservationId,
+      a.generation,
+      a.disconnectedAt,
+      b.reservationId,
+      b.generation,
+      b.disconnectedAt,
+    )
+    .first<{ conflicts: number }>();
+  if (!row || !integer(row.conflicts)) throw Error("Invalid receipt comparison");
+  return row.conflicts > 0;
+}

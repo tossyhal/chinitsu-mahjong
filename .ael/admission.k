@@ -86,8 +86,9 @@ impl.Bind(ref.requirement("t23")) {
     verified_by = [
         impl.file("worker/accounts/resume-receipts.test.ts", "Fence each candidate disconnect against delayed registration for its seat and generation.")
         impl.file("worker/accounts/absence-observations.test.ts", "Retain the earliest observation for each recorded seat generation.")
+        impl.file("worker/table/room.wasm.test.mts", "Restore the first observed absence after failed table saves; never record a loss when the order of absences or resumes cannot be proven.")
     ]
-    unverified = [impl.Gap { reason = "DO validation and recovery using these observations are not tested here." }]
+    unverified = [impl.Gap { reason = "If both the D1 observation and the table save fail, the first absence time is lost and the grace period starts at the next detection." }]
 }
 
 impl.Bind(ref.requirement("t22")) {

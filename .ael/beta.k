@@ -58,11 +58,12 @@ impl.Bind(ref.component("accounts")) {
         impl.symbol("advanceResumeWindow", "worker/accounts/resume-receipts.ts")
         impl.symbol("recordAbsences", "worker/accounts/absence-observations.ts")
         impl.symbol("readAbsences", "worker/accounts/absence-observations.ts")
+        impl.symbol("contradictsReceipts", "worker/accounts/absence-observations.ts")
         impl.symbol("recordUsage", "worker/accounts/trial-budget.ts")
     ]
     verified_by = [
         impl.file("worker/accounts/resume-receipts.test.ts", "Verify SQLite authorization, versioned window races, exact decisive compare-and-set, both-missing fencing, retry, failure and seat release.")
-        impl.file("worker/accounts/absence-observations.test.ts", "Check atomic observations, stale writes, failures and seat release in SQLite.")
+        impl.file("worker/accounts/absence-observations.test.ts", "Check atomic observations, stale writes, receipt contradictions, failures and seat release in SQLite.")
     ]
 }
 
